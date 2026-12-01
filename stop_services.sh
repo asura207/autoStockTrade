@@ -32,9 +32,15 @@ for pid_file in logs/.backend.pid logs/backend.pid logs/.frontend.pid logs/front
     fi
 done
 
-# 포트 기준 잔여 프로세스 방어 종료
+# 포트 기준 및 고아 프로세스 방어 종료 (포트 미바인딩 잔류 백엔드/워커 포함)
 fuser -k -n tcp "$BACKEND_PORT" 2>/dev/null || true
 fuser -k -n tcp "$FRONTEND_PORT" 2>/dev/null || true
+pkill -f "backend/node_server.mjs" 2>/dev/null || true
+pkill -f "backend/python/llm_filter_worker.py" 2>/dev/null || true
+pkill -f "autoStockTrader/frontend/node_modules/.bin/vite" 2>/dev/null || true
+pkill -f "scripts/frontend_server.mjs" 2>/dev/null || true
+sleep 0.5
+pkill -9 -f "backend/node_server.mjs" 2>/dev/null || true
 
 echo "========================================================"
 echo "✅ 모든 서비스(백엔드: $BACKEND_PORT, 프론트엔드: $FRONTEND_PORT)가 안전하게 종료되었습니다."

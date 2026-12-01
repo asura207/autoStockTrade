@@ -1,6 +1,15 @@
+/* [Antigravity-Comment]
+   파일명: styles.css
+   역할: AutoStockTrader 프론트엔드 전역 스타일시트. 다크 네이비 테마 기반의 2:8 사이드바-메인 레이아웃,
+         한국 증시 손익 색상 표준(상승 빨강 / 하락 파랑), 실전 vs 가상 모드 시각적 구분,
+         트레이딩 테이블·뉴스 보드·리더보드 카드·모달 및 모바일/태블릿 반응형 규칙(900px/480px)을 정의한다.
+   아키텍처 위치: frontend/src/styles.css (앱 엔트리에서 전역 로드되어 모든 컴포넌트의 className 스타일을 담당) */
+
 /* ========================================================
    Pretendard & Global Variables
    ======================================================== */
+/* [Antigravity-Comment] 전역 CSS 커스텀 프로퍼티: 다크 테마 색상 팔레트 및 한국 증시 손익 컬러 토큰.
+   이 변수 값을 변경하면 사이드바, 카드, 테이블, 손익 수치 등 전체 UI 테마가 일괄 변경된다. */
 :root {
   --bg-main: #0b0f19;
   --bg-sidebar: #0e1424;
@@ -15,6 +24,7 @@
   --text-subtle: #64748b;
   
   /* Domestic Korean Stock Market Color Standard: Profit Red / Loss Blue */
+  /* [Antigravity-Comment] 한국 증시 관례에 따라 상승/수익은 빨강(#ef4444), 하락/손실은 파랑(#3b82f6) 사용 */
   --kr-up: #ef4444;
   --kr-up-bg: rgba(239, 68, 68, 0.12);
   --kr-down: #3b82f6;
@@ -29,12 +39,14 @@
   --danger: #ef4444;
 }
 
+/* [Antigravity-Comment] 브라우저 기본 여백 제거 및 모든 요소에 border-box 박스 사이징 통일 */
 * {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
 }
 
+/* [Antigravity-Comment] 기본 폰트(Pretendard 우선), 전역 배경/글자색 및 가로 스크롤 방지 */
 body {
   font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui, Roboto, sans-serif;
   background-color: var(--bg-main);
@@ -47,12 +59,14 @@ body {
 /* ========================================================
    Layout: 2:8 Split (Sidebar 20%, Main 80%)
    ======================================================== */
+/* [Antigravity-Comment] 데스크톱 기본 2:8 좌우 분할 컨테이너 (900px 이하에서는 세로 스택으로 전환) */
 .app-container {
   display: flex;
   min-height: 100vh;
   width: 100%;
 }
 
+/* [Antigravity-Comment] 좌측 고정 내비게이션 사이드바: 화면 20% 폭(최소 240px ~ 최대 300px 제한) */
 .sidebar {
   width: 20%;
   min-width: 240px;
@@ -65,6 +79,7 @@ body {
   user-select: none;
 }
 
+/* [Antigravity-Comment] 우측 메인 콘텐츠 영역: 뷰포트 높이(100vh) 내에서 독립 세로 스크롤 및 하단 푸터 자동 밀어내기(flex column) */
 .main-content {
   flex: 1;
   background-color: var(--bg-main);
@@ -78,6 +93,7 @@ body {
 /* ========================================================
    Sidebar Components
    ======================================================== */
+/* [Antigravity-Comment] 사이드바 최상단 서비스 로고·브랜드 헤더 */
 .brand {
   display: flex;
   align-items: center;
@@ -119,6 +135,7 @@ body {
   text-transform: uppercase;
 }
 
+/* [Antigravity-Comment] 사이드바 내 엔진·API·시장 연결 상태를 보여주는 요약 패널 및 상태 알약(pill) */
 .status-panel {
   background-color: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--border-color);
@@ -151,6 +168,7 @@ body {
   gap: 5px;
 }
 
+/* [Antigravity-Comment] status-pill 색상 변형: 정상(green), 주의(yellow), 오류/차단(red), 대기/비활성(gray) */
 .status-pill.green {
   background-color: rgba(16, 185, 129, 0.15);
   color: #34d399;
@@ -175,6 +193,7 @@ body {
   border: 1px solid rgba(148, 163, 184, 0.3);
 }
 
+/* [Antigravity-Comment] 사이드바 메뉴 목록: flex: 1로 남은 세로 공간을 차지하여 .sidebar-footer를 최하단에 고정 */
 .nav-menu {
   display: flex;
   flex-direction: column;
@@ -221,6 +240,7 @@ body {
 /* ========================================================
    Gate Screen
    ======================================================== */
+/* [Antigravity-Comment] 대시보드 진입 전 패스코드/인증 게이트 화면 중앙 정렬 레이아웃 */
 .gate-screen {
   min-height: 100vh;
   display: flex;
@@ -305,6 +325,7 @@ body {
 /* ========================================================
    Top Market AI Briefing Banner
    ======================================================== */
+/* [Antigravity-Comment] 대시보드 최상단 실시간 AI 시황 브리핑 배너 및 스트리밍 커서/로딩 회전 애니메이션 */
 .top-briefing-box {
   background: linear-gradient(135deg, rgba(30, 41, 59, 0.7), rgba(15, 23, 42, 0.8));
   border: 1px solid rgba(139, 92, 246, 0.3);
@@ -344,6 +365,7 @@ body {
   margin-left: 2px;
 }
 
+/* [Antigravity-Comment] 스트리밍 텍스트 커서 깜빡임 (하단 .mode-pulse-dot용 blink에서 scale 효과가 추가 재정의됨) */
 @keyframes blink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0; }
@@ -366,6 +388,7 @@ body {
 /* ========================================================
    Tabs & Header Controls
    ======================================================== */
+/* [Antigravity-Comment] 섹션 공통 헤더 및 BotCard의 봇 선택 탭 컨테이너/버튼 스타일 */
 .section-header {
   display: flex;
   align-items: center;
@@ -416,6 +439,7 @@ body {
   color: #60a5fa;
 }
 
+/* [Antigravity-Comment] 거래 모드 배지: 가상(에메랄드 녹색)과 실전(주의 환기용 적색 글로우 펄스)을 명확히 구분 */
 .badge-mode {
   font-size: 11px;
   font-weight: 700;
@@ -450,6 +474,7 @@ body {
 /* ========================================================
    Mode Banner & Indicators (실전 vs 가상 명확한 색상 구분)
    ======================================================== */
+/* [Antigravity-Comment] 실전 매매 중 오작동·혼동을 방지하기 위해 화면 상단 배너·펄스 도트·필터·활성 봇 탭 색상을 적색(실전)/녹색(가상)으로 분리 */
 .mode-banner {
   display: flex;
   align-items: center;
@@ -501,6 +526,7 @@ body {
 }
 
 /* Mode Filter Bar */
+/* [Antigravity-Comment] 거래 모드(전체/실전/가상) 전환 필터 바 */
 .mode-filter-bar {
   display: flex;
   align-items: center;
@@ -550,6 +576,7 @@ body {
 }
 
 /* Bot tab active states with distinct color border */
+/* [Antigravity-Comment] 기본 .bot-tab-btn.active(파랑)보다 모드별 활성 색상이 우선 적용되도록 !important 명시 */
 .bot-tab-btn.real-mode.active {
   border-color: #ef4444 !important;
   background: rgba(239, 68, 68, 0.15) !important;
@@ -565,6 +592,7 @@ body {
 }
 
 /* Budget Quick Buttons & Messages */
+/* [Antigravity-Comment] 설정 화면의 실전 투자금 빠른 비율/금액 선택 버튼, 유효성 오류 배너, 봇 자본 배분 카드 */
 .budget-quick-btns {
   display: flex;
   gap: 6px;
@@ -613,6 +641,7 @@ body {
 }
 
 /* Security Cards for Masked API Credentials */
+/* [Antigravity-Comment] 마스킹 처리된 API 키/시크릿 연동 상태 카드 그리드 */
 .security-card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
@@ -662,6 +691,7 @@ body {
 /* ========================================================
    Control Action Bar
    ======================================================== */
+/* [Antigravity-Comment] 봇 제어 액션 바 및 공통 액션 버튼(.btn-action) 상태별(success/danger/warning) 스타일 */
 .bot-action-bar {
   display: flex;
   align-items: center;
@@ -717,6 +747,7 @@ body {
 /* ========================================================
    Metric Summary Cards
    ======================================================== */
+/* [Antigravity-Comment] 4열 반응형 지표 요약 카드: 숫자 자릿수 흔들림 방지를 위해 고정폭 숫자(tnum) 적용 */
 .metrics-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -758,6 +789,7 @@ body {
 /* ========================================================
    Tables (Trading Board, Holdings, Stats)
    ======================================================== */
+/* [Antigravity-Comment] HybridBoard, PositionsTable, TradesTable 등에서 공용으로 사용하는 카드 및 테이블 스타일 */
 .board-card {
   background-color: var(--bg-card);
   border: 1px solid var(--border-color);
@@ -820,6 +852,7 @@ body {
 }
 
 /* Numbers in Red (Profit) / Blue (Loss) / Zero (Gray) */
+/* [Antigravity-Comment] 인라인 스타일보다 우선 적용되도록 !important로 한국형 손익 수치 색상 강제 */
 .num-up {
   color: var(--kr-up) !important;
   font-weight: 600;
@@ -837,6 +870,7 @@ body {
 /* ========================================================
    Menu 4: News Board Table (Exact Row Height = 48px)
    ======================================================== */
+/* [Antigravity-Comment] 뉴스 보드 테이블: 제목 길이에 따른 레이아웃 출렁임을 막기 위해 table-layout: fixed 및 행 높이 48px 고정 */
 .news-board-table {
   table-layout: fixed;
   width: 100%;
@@ -895,6 +929,7 @@ body {
   text-decoration: underline;
 }
 
+/* [Antigravity-Comment] 뉴스 감성 분석 배지: 강세(BULLISH, 빨강), 약세(BEARISH, 파랑), 중립(NEUTRAL, 회색) */
 .sentiment-badge {
   font-size: 11px;
   font-weight: 700;
@@ -931,6 +966,7 @@ body {
 /* ========================================================
    Pagination
    ======================================================== */
+/* [Antigravity-Comment] 뉴스 보드 및 리스트 화면용 공통 페이지네이션 버튼 스타일 */
 .pagination-container {
   display: flex;
   align-items: center;
@@ -975,6 +1011,7 @@ body {
 /* ========================================================
    News Collapsible Accordion Box
    ======================================================== */
+/* [Antigravity-Comment] 접이식 아코디언 카드 컨테이너 (뉴스 요약/필터 등 확장 패널용) */
 .collapsible-box {
   background-color: var(--bg-card);
   border: 1px solid var(--border-color);
@@ -1006,6 +1043,7 @@ body {
 /* ========================================================
    Leaderboard Battle Cards (Menu 2)
    ======================================================== */
+/* [Antigravity-Comment] 가상 아레나 순위/실전 선발 봇 3대 비교용 3열 배틀 카드 그리드 */
 .leaderboard-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1108,6 +1146,7 @@ body {
 /* ========================================================
    Modal Dialog
    ======================================================== */
+/* [Antigravity-Comment] 확인/경고/가상 리셋 등 모달 오버레이 (z-index: 1000으로 sticky 사이드바 100보다 최상위 배치) */
 .modal-overlay {
   position: fixed;
   inset: 0;
@@ -1159,6 +1198,7 @@ body {
 /* ========================================================
    Form & Input Controls
    ======================================================== */
+/* [Antigravity-Comment] 설정·필터 폼 요소 및 둥근 알약형 필터 버튼 */
 .form-group {
   margin-bottom: 16px;
   display: flex;
@@ -1199,11 +1239,13 @@ body {
 /* ========================================================
    Mobile & Tablet Responsive System (Max-Width: 900px)
    ======================================================== */
+/* [Antigravity-Comment] 데스크톱에서는 모바일 전용 헤더 액션 버튼을 숨기고, 900px 이하 뷰포트에서 활성화한다. */
 .mobile-header-actions {
   display: none;
 }
 
 @media (max-width: 900px) {
+  /* [Antigravity-Comment] 900px 이하 반응형 전환: 좌우 2:8 분할을 상하 스택으로 바꾸고, 사이드바를 상단 sticky 네비게이션 바로 재구성 */
   /* 1. Layout Transformation: Stack sidebar on top, main content gets 100% full width */
   .app-container {
     flex-direction: column !important;
@@ -1277,6 +1319,7 @@ body {
     cursor: pointer !important;
   }
 
+  /* [Antigravity-Comment] 모바일에서 공간 절약을 위해 상태 패널/푸터는 기본 숨김, .mobile-open 클래스 토글 시에만 표시 */
   /* Collapsible Status Panel on mobile */
   .status-panel {
     display: none !important;
@@ -1300,6 +1343,7 @@ body {
     animation: fadeIn 0.2s ease-in-out;
   }
 
+  /* [Antigravity-Comment] 모바일 상단 메뉴: 스크롤바를 숨긴 가로 스와이프 탭으로 전환 */
   /* Horizontal swipeable mobile navigation tabs */
   .nav-menu {
     flex-direction: row !important;
@@ -1325,6 +1369,7 @@ body {
   }
 
   /* Main Content Area: Takes Full 100% Width on Mobile */
+  /* [Antigravity-Comment] 모바일에서는 내부 고정 높이 스크롤을 해제(max-height: none)하여 문서 전체 스크롤 사용 */
   .main-content {
     width: 100% !important;
     min-width: 100% !important;
@@ -1378,6 +1423,7 @@ body {
     font-size: 15px !important;
   }
 
+  /* [Antigravity-Comment] 모바일에서는 4열 메트릭 그리드를 2열(2x2)로 압축 배치 */
   /* Metrics Grid (2 columns on mobile instead of 4) */
   .metrics-grid {
     grid-template-columns: repeat(2, 1fr) !important;
@@ -1416,6 +1462,7 @@ body {
   }
 
   /* Bot Selection Tabs */
+  /* [Antigravity-Comment] 봇 선택 탭이 많아도 줄바꿈 대신 가로 스와이프 가능하도록 설정 */
   .bot-tabs-container {
     overflow-x: auto !important;
     flex-wrap: nowrap !important;
@@ -1454,6 +1501,7 @@ body {
   }
 
   /* Table Horizontal Scrolling */
+  /* [Antigravity-Comment] 모바일에서 다중 컬럼 테이블 깨짐 방지를 위해 최소 폭 620px 유지 + 터치 가로 스크롤 허용 */
   .table-wrapper {
     overflow-x: auto !important;
     -webkit-overflow-scrolling: touch !important;
@@ -1495,6 +1543,7 @@ body {
     padding: 28px 18px !important;
   }
 
+  /* [Antigravity-Comment] 모바일 .main-content 패딩(10px/40px)에 맞춰 푸터 음수 마진 재보정 */
   .app-footer {
     margin-left: -10px !important;
     margin-right: -10px !important;
@@ -1504,6 +1553,7 @@ body {
   }
 }
 
+/* [Antigravity-Comment] 480px 이하 초소형 모바일 기기용 폰트/여백 미세 축소 */
 @media (max-width: 480px) {
   .metric-value {
     font-size: 15px !important;
@@ -1522,6 +1572,8 @@ body {
 /* ========================================================
    App Footer (Always at Bottom)
    ======================================================== */
+/* [Antigravity-Comment] 메인 콘텐츠 최하단에 항상 붙도록 margin-top: auto를 사용하며,
+   .main-content의 좌우(32px)·하단(24px) 패딩을 음수 마진으로 상쇄해 화면 끝까지 꽉 차게 배치한다. */
 .app-footer {
   margin-top: auto;
   padding-top: 36px;
@@ -1569,6 +1621,304 @@ body {
   color: #cbd5e1;
   line-height: 1.6;
   font-weight: 500;
+}
+
+/* ========================================================
+   Overseas Stock Dividends Menu (해외 주식 배당)
+   ======================================================== */
+.dividend-panel-wrapper {
+  display: flex;
+  flex-direction: column;
+}
+
+.dividend-header-card {
+  border-color: rgba(56, 189, 248, 0.32);
+  background: linear-gradient(135deg, rgba(19, 27, 46, 0.96), rgba(14, 20, 36, 0.96));
+}
+
+.dividend-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.dividend-sync-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.dividend-sync-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.dividend-banner {
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dividend-banner.success {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: #a7f3d0;
+}
+
+.dividend-banner.error {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+}
+
+.dividend-banner-close {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 14px;
+  padding: 2px 6px;
+  opacity: 0.8;
+}
+
+.dividend-banner-close:hover {
+  opacity: 1;
+}
+
+.dividend-chart-card {
+  border-color: rgba(56, 189, 248, 0.25);
+}
+
+.dividend-year-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(11, 15, 25, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 8px;
+  padding: 3px 6px 3px 10px;
+}
+
+.dividend-year-select-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.dividend-year-select {
+  background-color: #131b2e;
+  color: #f8fafc;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  outline: none;
+  font-family: inherit;
+}
+
+.dividend-year-select:focus {
+  border-color: #38bdf8;
+}
+
+.dividend-board-ticker-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(11, 15, 25, 0.85);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: 8px;
+  padding: 4px 7px 4px 10px;
+}
+
+.dividend-board-ticker-select {
+  max-width: 240px;
+}
+
+.dividend-chart-ticker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
+.dividend-chart-ticker-clear {
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.dividend-chart-ticker-clear:hover {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fecaca;
+}
+
+.dividend-currency-toggle {
+  display: inline-flex;
+  background: rgba(11, 15, 25, 0.75);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 4px;
+}
+
+.dividend-toggle-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.dividend-toggle-btn:hover {
+  color: #fff;
+}
+
+.dividend-toggle-btn.active {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #38bdf8;
+}
+
+.dividend-toggle-btn.active.krw {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #34d399;
+}
+
+.dividend-chart-tooltip-bar {
+  min-height: 30px;
+  margin-bottom: 10px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+  color: #cbd5e1;
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.dividend-search-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dividend-search-input {
+  width: 250px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.dividend-ticker-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(59, 130, 246, 0.16);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  color: #60a5fa;
+  letter-spacing: 0.3px;
+}
+
+.dividend-ticker-badge.clickable {
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.dividend-ticker-badge.clickable:hover {
+  background: rgba(56, 189, 248, 0.26);
+  border-color: #38bdf8;
+  color: #f8fafc;
+}
+
+.dividend-ticker-badge.selected {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.dividend-currency-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #cbd5e1;
+}
+
+.dividend-pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color);
+}
+
+.dividend-pagination-info {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  font-feature-settings: "tnum";
+}
+
+@media (max-width: 900px) {
+  .dividend-search-form {
+    width: 100%;
+  }
+
+  .dividend-search-input {
+    flex: 1;
+    min-width: 160px;
+  }
+
+  .dividend-pagination-bar {
+    flex-direction: column;
+    align-items: center;
+  }
 }
 
 

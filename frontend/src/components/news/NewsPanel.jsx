@@ -1,3 +1,21 @@
+/**
+ * [Antigravity-Comment]
+ * @file NewsPanel.jsx
+ * @description
+ * 국내·해외 증시 뉴스 게시판 및 실시간 AI(Gemini Flash/Pro) 종합 시장 판단 브리핑 패널 컴포넌트입니다.
+ *
+ * [아키텍처 내 위치]
+ * - 뉴스 탭 최상위 패널로, 상단에 AI 시황 브리핑 아코디언 카드(SSE 실시간 스트리밍, 한·미 시장 체제 요약,
+ *   LLM 매매 판정 현황, TTS 음성 듣기, 웹푸시 알림, Gemini API 키 인라인 등록)를 제공하고,
+ *   하단에 날짜·키워드·해시태그 검색 필터와 페이지네이션이 적용된 뉴스 테이블을 렌더링합니다.
+ *
+ * [주요 의존 모듈 / 외부 연동]
+ * - `../../services/api`: 브리핑 조회(`getAiBriefing`) 및 Gemini API 키 저장(`saveAiKey`)
+ * - `/api/ai/stream-analyze` (fetch ReadableStream SSE): 수동 AI 시황·뉴스 종합 분석 실시간 스트리밍 엔드포인트
+ * - `../layout/MarketBanner` (`MarkdownViewer`): 스트리밍/저장된 마크다운 시황 본문 렌더링
+ * - `../../services/notificationService`: 브라우저 웹푸시 알림 권한 요청 및 분석 완료 알림 발송
+ * - `window.speechSynthesis`: 한국장/미국장 종합 판단 요약 텍스트 음성(TTS) 낭독
+ */
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '../../services/api';
 import { MarkdownViewer } from '../layout/MarketBanner';
@@ -8,9 +26,17 @@ import {
   testMarketAnalysisNotification,
 } from '../../services/notificationService';
 
+/**
+ * [Antigravity-Comment]
+ * ISO 타임스탬프 또는 날짜 문자열을 한국 표준시(Asia/Seoul) 형식의 읽기 쉬운 문자열로 변환합니다.
+ *
+ * @param {string|Date} isoOrStr - 변환할 날짜/시간 값
+ * @returns {string} KST 기준 포맷 문자열 (빈 값이면 `''`, 파싱 실패 시 원본 문자열 반환)
+ */
 function formatKstTimestamp(isoOrStr) {
   if (!isoOrStr) return '';
   const d = new Date(isoOrStr);
+  // [Antigravity-Comment] 이미 포맷된 문자열 등 Date 파싱이 불가능한 경우 원본 문자열 그대로 폴백
   if (isNaN(d.getTime())) return String(isoOrStr);
   return new Intl.DateTimeFormat('ko-KR', {
     timeZone: 'Asia/Seoul',
@@ -24,6 +50,31 @@ function formatKstTimestamp(isoOrStr) {
   }).format(d);
 }
 
+/**
+ * [Antigravity-Comment]
+ * AI 시황 브리핑(자동 폴링 + 수동 SSE 스트리밍)과 증시 뉴스 검색/목록을 통합 제공하는 React 컴포넌트.
+ *
+ * @param {Object} props
+ * @param {Array<Object>} props.newsList - 현재 페이지에 표시할 뉴스 기사 목록
+ * @param {Object} props.newsCounts - 감성별 뉴스 건수 (`{ total, bullish, bearish, neutral }`)
+ * @param {Object} props.newsPagination - 페이지네이션 메타데이터 (`{ page, totalPages }`)
+ * @param {string} props.newsQuery - 검색창 입력 텍스트 상태
+ * @param {Function} props.setNewsQuery - 검색어 상태 setter
+ * @param {string} props.selectedTag - 선택된 인기 테마 해시태그 필터
+ * @param {Function} props.setSelectedTag - 테마 태그 상태 setter
+ * @param {string} props.startDate - 조회 시작일 (`YYYY-MM-DD`)
+ * @param {Function} props.setStartDate - 시작일 setter
+ * @param {string} props.endDate - 조회 종료일 (`YYYY-MM-DD`)
+ * @param {Function} props.setEndDate - 종료일 setter
+ * @param {Function} props.onFetchNews - 지정 페이지 번호(`pageNum`)로 뉴스 재조회 콜백
+ * @param {Function} props.onRefreshNews - 최신 증시 뉴스 즉시 크롤링/수집 요청 콜백
+ * @param {Object} props.aiQuota - Gemini 무료 API 일일 잔여 호출 한도 및 다음 자동 실행 시각 정보
+ * @param {Object} [props.latestAnalysis] - 부모 컴포넌트가 보유한 최신 시장 체제·분석 결과(로컬 조회 전 폴백용)
+ * @param {Function} [props.onQuotaUpdate] - API 쿼터 변경 시 부모 상태를 동기화하는 콜백
+ * @param {Function} [props.onShowModal] - 안내/경고/오류 모달 표시 콜백
+ * @param {Function} [props.onRefreshAiDecisions] - AI 분석 완료 후 종목별 매매 판단 데이터를 갱신하는 콜백
+ * @returns {JSX.Element} 뉴스 및 AI 시황 브리핑 패널 UI
+ */
 export default function NewsPanel({
   newsList,
   newsCounts,
@@ -44,9 +95,11 @@ export default function NewsPanel({
   onShowModal,
   onRefreshAiDecisions,
 }) {
+  // [Antigravity-Comment] AI 종합 시장 판단 아코디언 카드 펼침 여부 (뉴스 탭 진입 시 바로 핵심 시황을 확인할 수 있도록 기본값 true)
   // 뉴스 메뉴 진입 시 AI 종합 시장 판단 아코디언 기본 펼침(true) 상태
   const [isAccordionOpen, setIsAccordionOpen] = useState(true);
 
+  // [Antigravity-Comment] 최신 AI 브리핑 레코드, 로컬 레짐 분석 결과, 및 인라인 Gemini API 키 설정 UI 상태
   // 30분(Flash) 및 60분(Pro) 다중 LLM 자동 분석 및 수동 분석 브리핑 상태
   const [aiBriefing, setAiBriefing] = useState(null);
   const [localLatestAnalysis, setLocalLatestAnalysis] = useState(null);
@@ -56,11 +109,13 @@ export default function NewsPanel({
   const [keyInput, setKeyInput] = useState('');
   const [isSavingKey, setIsSavingKey] = useState(false);
 
+  // [Antigravity-Comment] 브라우저 알림 권한 상태 및 중복 푸시 알림/신규 자동 브리핑 감지를 위한 ref
   // 웹푸시(Web Push) 알림 상태
   const [pushPermission, setPushPermission] = useState(() => getNotificationPermission());
   const hasNotifiedRef = useRef(false);
   const lastBriefingIdRef = useRef(null);
 
+  // [Antigravity-Comment] SSE 스트리밍 상태, 타이프라이터 출력 대기 큐(문자열 버퍼), 18ms 타이머 ID, 스트림 종료 플래그, fetch 중단 컨트롤러
   // SSE 실시간 스트리밍 및 18ms 적응형 타이프라이터 엔진 상태
   const [aiStreaming, setAiStreaming] = useState(false);
   const [streamStage, setStreamStage] = useState(''); // 'CONNECTING' | 'STREAMING'
@@ -69,12 +124,21 @@ export default function NewsPanel({
   const isStreamDoneRef = useRef(false);
   const abortControllerRef = useRef(null);
 
+  /**
+   * [Antigravity-Comment]
+   * 백엔드에서 최신 AI 브리핑·시장 체제·API 키 등록 여부·쿼터 상태를 조회하여 동기화합니다.
+   * 스트리밍 진행 중에는 타이프라이터 본문을 덮어쓰지 않도록 조회를 건너뛰며,
+   * 기존 브리핑 ID와 다른 신규 브리핑이 감지되면 완료 웹푸시 알림을 발송합니다.
+   *
+   * @returns {Promise<void>}
+   */
   // 초기 및 15초 주기 브리핑 상태 동기화 (30분 Flash & 60분 Pro 자동 분석 결과 즉시 반영)
   const loadBriefingState = useCallback(async () => {
     if (aiStreaming) return;
     try {
       const data = await api.getAiBriefing();
       if (data.latest) {
+        // [Antigravity-Comment] 최초 로드가 아니고 브리핑 ID가 변경되었으면 백그라운드 자동/타 세션 분석 완료로 판단해 웹푸시 발송
         if (lastBriefingIdRef.current && data.latest.id && data.latest.id !== lastBriefingIdRef.current) {
           sendMarketAnalysisPushNotification({
             title: '시황 분석이 끝났습니다',
@@ -98,12 +162,14 @@ export default function NewsPanel({
     } catch {}
   }, [aiStreaming, onQuotaUpdate]);
 
+  // [Antigravity-Comment] 마운트 즉시 브리핑 상태를 조회하고, 15초(15000ms) 주기로 백그라운드 자동 분석 결과를 폴링
   useEffect(() => {
     loadBriefingState();
     const timer = setInterval(loadBriefingState, 15000);
     return () => clearInterval(timer);
   }, [loadBriefingState]);
 
+  // [Antigravity-Comment] 컴포넌트 언마운트 시 실행 중인 타이프라이터 interval과 SSE 네트워크 요청을 안전하게 정리
   useEffect(() => {
     return () => {
       if (typingTimerRef.current) clearInterval(typingTimerRef.current);
@@ -111,6 +177,14 @@ export default function NewsPanel({
     };
   }, []);
 
+  /**
+   * [Antigravity-Comment]
+   * 18ms 간격으로 `typewriterQueueRef`에서 문자를 꺼내 브리핑 텍스트에 이어 붙이는 적응형 타이프라이터 엔진을 시작합니다.
+   * 큐에 쌓인 잔여 글자 수에 따라 틱당 출력 글자 수(80자 초과: 4자, 30자 초과: 2자, 이하: 1자)를 동적으로 조절해
+   * 스트리밍 지연 없이 자연스러운 실시간 타이핑 효과를 유지합니다.
+   *
+   * @returns {void}
+   */
   // 18ms 적응형 큐 기반 타이프라이터(Typewriter) 엔진
   const startTypewriter = useCallback(() => {
     if (typingTimerRef.current) return;
@@ -125,6 +199,7 @@ export default function NewsPanel({
           briefing_text: ((prev && prev.briefing_text) || '') + nextChars,
         }));
       } else if (isStreamDoneRef.current) {
+        // [Antigravity-Comment] 큐를 모두 소진하고 SSE 스트림도 종료(done)되었으면 타이머 및 스트리밍 상태 해제
         clearInterval(typingTimerRef.current);
         typingTimerRef.current = null;
         setAiStreaming(false);
@@ -141,6 +216,12 @@ export default function NewsPanel({
     }, 18);
   }, []);
 
+  /**
+   * [Antigravity-Comment]
+   * 웹푸시 알림 권한을 요청하고 테스트 알림을 발송한 뒤, 권한 결과에 따라 안내 또는 차단 해제 방법 모달을 표시합니다.
+   *
+   * @returns {Promise<void>}
+   */
   // 웹푸시 테스트 및 권한 요청 핸들러
   const handleTestPushNotification = async () => {
     const res = await testMarketAnalysisNotification();
@@ -164,8 +245,18 @@ export default function NewsPanel({
     }
   };
 
+  /**
+   * [Antigravity-Comment]
+   * [AI 종합 시장·뉴스 분석 요청] 버튼 클릭 시 수동 SSE 스트리밍 분석을 실행합니다.
+   * - 일일 수동 무료 API 잔여 횟수 검사 및 429 한도 초과 응답 처리
+   * - 사용자 클릭 제스처 시점에 브라우저 웹푸시 권한 선제 요청
+   * - `ReadableStream`으로 SSE 프레임(`data: {...}\n\n`)을 파싱하여 `meta`/`chunk`/`done` 이벤트별 상태 및 타이프라이터 큐 갱신
+   *
+   * @returns {Promise<void>}
+   */
   // [⚡ AI 종합 시장·뉴스 분석 요청] 수동 스트리밍 실행 핸들러
   const handleRequestStreamAnalyze = async () => {
+    // [Antigravity-Comment] 백엔드 쿼터 필드의 구/신 네이밍 호환 처리 (미수신 시 기본 한도 14건 폴백)
     const remainingCalls = aiQuota?.remaining_calls ?? aiQuota?.remainingManualCalls ?? 14;
     if (remainingCalls <= 0) {
       if (onShowModal) {
@@ -180,6 +271,7 @@ export default function NewsPanel({
 
     if (aiStreaming) return;
 
+    // [Antigravity-Comment] 브라우저는 사용자 제스처 이벤트 내부에서 권한 요청 시 UX 차단 없이 알림 허용 팝업을 띄울 수 있음
     // 사용자 제스처(버튼 클릭) 시점에 브라우저 알림 권한 선제 요청
     if (pushPermission === 'default') {
       requestNotificationPermission().then((granted) => {
@@ -190,6 +282,7 @@ export default function NewsPanel({
     hasNotifiedRef.current = false;
     setIsAccordionOpen(true);
 
+    // [Antigravity-Comment] 이전 스트리밍에서 남은 타이머/네트워크 요청이 있으면 중단 후 새 스트림 초기화
     if (typingTimerRef.current) {
       clearInterval(typingTimerRef.current);
       typingTimerRef.current = null;
@@ -219,6 +312,7 @@ export default function NewsPanel({
         signal: controller.signal,
       });
 
+      // [Antigravity-Comment] 서버 측 레이트 리밋/일일 무료 한도 초과(429) 시 쿼터 동기화 후 안내 모달 표시
       if (response.status === 429) {
         const errData = await response.json().catch(() => ({}));
         setAiStreaming(false);
@@ -246,8 +340,10 @@ export default function NewsPanel({
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
+        // [Antigravity-Comment] 멀티바이트 UTF-8 문자가 청크 경계에서 깨지지 않도록 `{ stream: true }`로 디코딩 후 누적 버퍼링
         buffer += decoder.decode(value, { stream: true });
 
+        // [Antigravity-Comment] SSE 메시지 구분자(\n\n) 기준으로 완성된 프레임을 분리하고 미완성 꼬리 부분은 다음 청크로 이월
         const parts = buffer.split('\n\n');
         buffer = parts.pop() || '';
 
@@ -262,6 +358,7 @@ export default function NewsPanel({
             try {
               const payload = JSON.parse(jsonStr);
               if (payload.type === 'meta') {
+                // [Antigravity-Comment] 본문 스트리밍 전 한·미 지수, 이동평균, 레짐, 환율, LLM 매매 판정 메타데이터 선반영
                 setAiBriefing((prev) => ({
                   ...(prev || {}),
                   kr_index_price: payload.kr_index_price,
@@ -281,9 +378,11 @@ export default function NewsPanel({
                   onQuotaUpdate(payload.quota);
                 }
               } else if (payload.type === 'chunk' && payload.text) {
+                // [Antigravity-Comment] 수신된 텍스트 청크를 타이프라이터 큐에 적재하고 출력 루프 가동
                 typewriterQueueRef.current += payload.text;
                 startTypewriter();
               } else if (payload.type === 'done') {
+                // [Antigravity-Comment] 서버 스트림 완료 수신: 완료 플래그 설정, 웹푸시 발송, DB 저장 메타 반영 및 연관 상태 재동기화
                 isStreamDoneRef.current = true;
                 if (!hasNotifiedRef.current) {
                   hasNotifiedRef.current = true;
@@ -317,9 +416,11 @@ export default function NewsPanel({
         }
       }
 
+      // [Antigravity-Comment] 'done' 이벤트 없이 EOF로 스트림이 닫히더라도 잔여 큐를 마저 출력한 뒤 종료되도록 보장
       isStreamDoneRef.current = true;
       startTypewriter();
     } catch (err) {
+      // [Antigravity-Comment] 사용자/언마운트에 의한 의도적 요청 취소(AbortError)는 오류 모달을 띄우지 않고 조용히 종료
       if (err.name === 'AbortError') return;
       isStreamDoneRef.current = true;
       setAiStreaming(false);
@@ -334,6 +435,13 @@ export default function NewsPanel({
     }
   };
 
+  /**
+   * [Antigravity-Comment]
+   * 인라인 폼에 입력된 Gemini API 키를 백엔드에 저장하고 키 등록 상태 및 쿼터를 갱신합니다.
+   *
+   * @param {React.FormEvent} e - 폼 제출 이벤트
+   * @returns {Promise<void>}
+   */
   // 인라인 API 키 저장 핸들러
   const handleSaveApiKey = async (e) => {
     e.preventDefault();
@@ -366,8 +474,16 @@ export default function NewsPanel({
     }
   };
 
+  /**
+   * [Antigravity-Comment]
+   * 브라우저 Web Speech API를 이용해 한국장/미국장 종합 판단 요약 텍스트를 한국어(1.05배속)로 낭독합니다.
+   *
+   * @param {string} text - 낭독할 시황 요약 문자열
+   * @returns {void}
+   */
   const speakText = (text) => {
     if (!('speechSynthesis' in window) || !text) return;
+    // [Antigravity-Comment] 이전 음성이 재생 중일 때 겹치지 않도록 대기열을 초기화한 뒤 새 발화 실행
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = 'ko-KR';
@@ -375,10 +491,12 @@ export default function NewsPanel({
     window.speechSynthesis.speak(utterance);
   };
 
+  // [Antigravity-Comment] 무료 API 일일 수동 호출 잔여 건수/한도/다음 자동 분석 시각 계산 (기본 일일 수동 한도: 14건)
   const remainingCalls = aiQuota?.remaining_calls ?? aiQuota?.remainingManualCalls ?? 14;
   const manualLimit = aiQuota?.manual_limit ?? aiQuota?.manualDailyLimit ?? 14;
   const nextScheduledAt = aiQuota?.next_scheduled_at || aiQuota?.nextAutoSlotLabel || '00:00';
 
+  // [Antigravity-Comment] 잔여 API 호출 횟수에 따른 뱃지 색상(0건 이하: 빨강, 3건 이하: 노랑, 4건 이상: 초록)
   const quotaColor =
     remainingCalls <= 0 ? '#f87171' : remainingCalls <= 3 ? '#fbbf24' : '#34d399';
   const quotaBg =
@@ -394,11 +512,14 @@ export default function NewsPanel({
       ? 'rgba(245, 158, 11, 0.45)'
       : 'rgba(16, 185, 129, 0.4)';
 
+  // [Antigravity-Comment] 로컬 폴링으로 가져온 최신 분석 데이터를 우선 사용하되, 없을 경우 부모 props 데이터로 폴백
   const mergedLatestAnalysis = localLatestAnalysis || parentLatestAnalysis;
+  // [Antigravity-Comment] 한국(KRX) 시장 레짐 상태 판별: 신규 매수 차단(HOLD_CASH/HALT_NEW_BUYS) 또는 비중 축소(REDUCE_SIZE/multiplier<1)
   const krAction = mergedLatestAnalysis?.krRegime?.action || mergedLatestAnalysis?.llm_algo_status?.kr?.statusCode || aiBriefing?.kr_regime_status;
   const isKrHold = krAction === 'HOLD_CASH' || krAction === 'HALT_NEW_BUYS';
   const isKrReduced = !isKrHold && (krAction === 'REDUCE_SIZE' || (mergedLatestAnalysis?.krRegime?.multiplier > 0 && mergedLatestAnalysis?.krRegime?.multiplier < 1.0));
 
+  // [Antigravity-Comment] 미국(US) 시장 레짐 상태 판별
   const usAction = mergedLatestAnalysis?.usRegime?.action || mergedLatestAnalysis?.llm_algo_status?.us?.statusCode || aiBriefing?.us_regime_status;
   const isUsHold = usAction === 'HOLD_CASH' || usAction === 'HALT_NEW_BUYS';
   const isUsReduced = !isUsHold && (usAction === 'REDUCE_SIZE' || (mergedLatestAnalysis?.usRegime?.multiplier > 0 && mergedLatestAnalysis?.usRegime?.multiplier < 1.0));
@@ -415,6 +536,7 @@ export default function NewsPanel({
     ? `🟡 비중 ${Math.round((mergedLatestAnalysis?.usRegime?.multiplier || 0.5) * 100)}% 축소 매매`
     : '🟢 정상 매매';
 
+  // [Antigravity-Comment] 한·미 대표 지수, 20일/60분 이동평균, 원/달러 환율 (초기 로딩 중 UI 공백 방지를 위한 기본 기준값 폴백 포함)
   const krPrice = aiBriefing?.kr_index_price ?? 2580;
   const kr20Ma = aiBriefing?.kr_daily_20ma ?? 2565;
   const kr60Ma = aiBriefing?.kr_intraday_60ma ?? 2572;
@@ -427,6 +549,7 @@ export default function NewsPanel({
   const triggerType = aiBriefing?.trigger_type || 'AUTO';
   const createdAtStr = formatKstTimestamp(aiBriefing?.created_at);
 
+  // [Antigravity-Comment] LLM 판단 알고리즘 매매 진행 상태 및 종목별 BUY/HOLD/SELL 시그널 카운트 요약
   const llmAlgo = aiBriefing?.llm_algo_status || {};
   const isAlgoProceeding = llmAlgo.is_proceeding !== false;
   const algoStatusCode = llmAlgo.status_code || 'ACTIVE';
@@ -440,6 +563,7 @@ export default function NewsPanel({
     ? llmAlgo.top_buy_stocks.slice(0, 3).join(', ')
     : '엔비디아(NVDA), QQQ, SK하이닉스';
 
+  // [Antigravity-Comment] 백엔드 요약 문구가 없을 때 현재 지수·이동평균·레짐 값으로 조합하는 한·미 시장 기본 요약 텍스트
   const krOverview =
     mergedLatestAnalysis?.krMarketOverview ||
     `[🇰🇷 한국 시장(KRX: KOSPI/KOSDAQ)] KOSPI ${Number(krPrice).toLocaleString()}pt (일봉 20MA ${Number(kr20Ma).toLocaleString()}pt) 기준 ${isKrHold ? '신규 매수 차단(HOLD_CASH)' : isKrReduced ? '비중 50% 축소 매매(REDUCE_SIZE)' : '정상 매수 허용(NORMAL)'} 체제입니다. 국내 대표 반도체·자동차·금융 대형주의 외국인/기관 수급과 뉴스 호재·악재를 반영해 1주 온주 매매를 운용합니다.`;
@@ -447,6 +571,7 @@ export default function NewsPanel({
     mergedLatestAnalysis?.usMarketOverview ||
     `[🇺🇸 미국 시장(US: NYSE/NASDAQ)] 나스닥100(QQQ) $${Number(usPrice).toLocaleString()} (일봉 20MA $${Number(us20Ma).toLocaleString()}) 및 원/달러 환율 ${Number(usdKrwRate).toLocaleString()}원 기준 ${isUsHold ? '신규 매수 차단(HOLD_CASH)' : isUsReduced ? '비중 50% 축소 매매(REDUCE_SIZE)' : '정상 매수 허용(NORMAL)'} 체제입니다. 미국 AI·빅테크 주도주(NVDA, AAPL, MSFT, QQQ 등)를 중심으로 소수점 예약 및 정규장 매매를 병행합니다.`;
 
+  // [Antigravity-Comment] 뉴스 목록 빠른 필터링용 인기 테마 해시태그 상수 목록
   const POPULAR_TAGS = [
     '#반도체', '#2차전지', '#바이오', '#AI/로봇', '#자동차',
     '#실적발표', '#금리/연준', '#환율', '#외국인수급', '#공시/계약',
@@ -454,6 +579,7 @@ export default function NewsPanel({
 
   return (
     <div>
+      {/* [Antigravity-Comment] 최상단 섹션 헤더 및 최신 증시뉴스 즉시 수집 버튼 */}
       <div className="section-header">
         <div className="section-title">📰 국내·해외 증시 뉴스 & 실시간 AI 종합 시장 판단</div>
         <button className="btn-action" onClick={onRefreshNews}>
@@ -461,6 +587,7 @@ export default function NewsPanel({
         </button>
       </div>
 
+      {/* [Antigravity-Comment] AI 종합 시장 판단 아코디언 카드: 헤더 뱃지/액션 버튼, 인라인 키 폼, 한·미 시장 진단 및 마크다운 브리핑 본문 */}
       {/* ====================================================================
           AI 종합 시장 판단 & 다중 LLM(30분 Flash · 60분 Pro) 한·미 증시 뉴스 통합 브리핑
           ==================================================================== */}
@@ -727,6 +854,7 @@ export default function NewsPanel({
           </div>
         </div>
 
+        {/* [Antigravity-Comment] 설정 버튼으로 토글되는 인라인 Gemini API 키 입력 및 저장 폼 */}
         {/* 인라인 API 키 입력 폼 */}
         {showKeyForm && (
           <form
@@ -773,6 +901,7 @@ export default function NewsPanel({
           </form>
         )}
 
+        {/* [Antigravity-Comment] 아코디언 펼침 시 표시되는 3단 본문 (1. 메타 요약 바, 2. 한·미 시장 분리 진단 카드, 3. 마크다운 상세 브리핑) */}
         {/* 펼쳐졌을 때 본문 영역 */}
         {isAccordionOpen && (
           <div style={{ marginTop: '14px', paddingTop: '14px', borderTop: '1px solid rgba(148, 163, 184, 0.2)' }}>
@@ -1008,6 +1137,7 @@ export default function NewsPanel({
         )}
       </div>
 
+      {/* [Antigravity-Comment] 날짜 범위, 통합 검색어, 인기 테마 해시태그 기반 뉴스 필터링 바 */}
       {/* News Filters & Search */}
       <div className="board-card" style={{ padding: '16px', marginBottom: '20px' }}>
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1048,6 +1178,7 @@ export default function NewsPanel({
             className="btn-action"
             style={{ padding: '8px 14px', fontSize: '13px' }}
             onClick={() => {
+              // [Antigravity-Comment] 비동기 React state 초기화가 반영된 후 1페이지 재조회되도록 50ms 지연 호출
               setNewsQuery('');
               setSelectedTag('');
               setStartDate('');
@@ -1066,6 +1197,7 @@ export default function NewsPanel({
               key={tag}
               className={`filter-badge-btn ${selectedTag === tag ? 'active' : ''}`}
               onClick={() => {
+                // [Antigravity-Comment] 동일 태그 재클릭 시 선택 해제 토글 후 50ms 뒤 1페이지 재조회
                 const nextTag = selectedTag === tag ? '' : tag;
                 setSelectedTag(nextTag);
                 setTimeout(() => onFetchNews(1), 50);
@@ -1077,6 +1209,7 @@ export default function NewsPanel({
         </div>
       </div>
 
+      {/* [Antigravity-Comment] 고정 행 높이(48px) 뉴스 게시판 테이블: 감성 배지, 테마 태그, 원문 링크(XSS 방지 프로토콜 검증), 언론사, 보도일시 */}
       {/* News Board Table (Strict 48px Fixed Row Height) */}
       <div className="board-card" style={{ padding: '0', overflow: 'hidden' }}>
         <table className="news-board-table">
@@ -1097,7 +1230,16 @@ export default function NewsPanel({
                 </td>
               </tr>
             ) : (
-              newsList.map((n) => (
+              newsList.map((n) => {
+                // [Antigravity-Comment] javascript: 등 위험 프로토콜 차단(XSS 방지)을 위해 http/https 스킴만 유효 URL로 허용
+                let safeHref = '#';
+                try {
+                  const parsed = new URL(String(n.link || ''));
+                  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                    safeHref = parsed.toString();
+                  }
+                } catch {}
+                return (
                 <tr key={n.id}>
                   <td>
                     <span className={`sentiment-badge ${n.sentiment}`}>
@@ -1108,8 +1250,9 @@ export default function NewsPanel({
                     <span className="news-tag">{n.keywords || '#국내증시'}</span>
                   </td>
                   <td className="cell-ellipsis">
+                    {safeHref !== '#' ? (
                     <a
-                      href={n.link}
+                      href={safeHref}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="news-title-link"
@@ -1117,18 +1260,25 @@ export default function NewsPanel({
                     >
                       {n.title}
                     </a>
+                    ) : (
+                    <span className="news-title-link" title={`[${n.title}]\n\n${n.summary || ''}`}>
+                      {n.title}
+                    </span>
+                    )}
                   </td>
                   <td className="cell-ellipsis" style={{ color: '#94a3b8' }}>{n.source}</td>
                   <td style={{ color: '#64748b', fontSize: '12px' }}>
                     {n.published_at ? n.published_at.slice(0, 16).replace('T', ' ') : '-'}
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
 
+      {/* [Antigravity-Comment] 뉴스 목록 페이지네이션 컨트롤 (현재 페이지 중심 최대 7개 번호 슬라이딩 윈도우 표시) */}
       {/* Pagination Controls */}
       <div className="pagination-container">
         <button
@@ -1147,6 +1297,7 @@ export default function NewsPanel({
         </button>
 
         {Array.from({ length: Math.min(7, newsPagination.totalPages) }, (_, i) => {
+          // [Antigravity-Comment] 현재 페이지를 중앙에 두되 1~totalPages 경계를 넘지 않도록 시작 페이지 번호 계산
           const startP = Math.max(1, Math.min(newsPagination.page - 3, newsPagination.totalPages - 6));
           const pageNum = startP + i;
           if (pageNum > newsPagination.totalPages) return null;
@@ -1179,4 +1330,3 @@ export default function NewsPanel({
     </div>
   );
 }
-

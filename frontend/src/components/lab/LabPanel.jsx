@@ -1,3 +1,19 @@
+/**
+ * [Antigravity-Comment]
+ * @file LabPanel.jsx
+ * @description
+ * 퀀트 알고리즘 가상 경쟁 아레나(Lab / Virtual Arena) 대시보드 패널 컴포넌트입니다.
+ *
+ * [아키텍처 내 위치]
+ * - 상위 컴포넌트(App 또는 탭 컨테이너)로부터 봇 목록, 가상 포지션, 가상 거래 내역, 주간 로테이션 상태 및
+ *   제어 콜백(실전 봇 확정, 주간 1위 선출, 백테스팅, 초기화 등)을 props로 전달받아 렌더링합니다.
+ * - 하단 상세 영역에 `PositionsTable`과 `TradesTable`을 재사용하여 선택된 가상 봇의 보유 포지션과 체결 내역을 표시합니다.
+ *
+ * [주요 의존 모듈 / 외부 연동]
+ * - `../trading/PositionsTable`: 선택된 봇의 실시간 가상 보유 포지션 테이블 렌더링
+ * - `../trading/TradesTable`: 선택된 봇의 완료된 가상 매매 체결 내역 렌더링
+ * - `../../utils/strategyFamilies`: 3대 전략군(BREAKOUT, TREND, REVERSION) 분류 메타데이터, 집계 유틸, 배지 컴포넌트
+ */
 import React, { useState, useEffect } from 'react';
 import PositionsTable from '../trading/PositionsTable';
 import TradesTable from '../trading/TradesTable';
@@ -10,6 +26,29 @@ import {
   StrategyFamilyBadge,
 } from '../../utils/strategyFamilies';
 
+/**
+ * [Antigravity-Comment]
+ * 퀀트 봇 가상 경쟁 아레나 및 실전 봇 선출 UI를 제공하는 React 컴포넌트.
+ *
+ * @param {Object} props
+ * @param {Array<Object>} [props.bots=[]] - 가상 경쟁에 참여 중인 전체 퀀트 봇 데이터 배열
+ * @param {Array<string>} [props.selectedIds] - 부모에서 제어(controlled)하는 실전 담당 봇 ID 목록 (미전달 시 내부 state 사용)
+ * @param {Function} [props.setSelectedIds] - 부모에서 전달하는 선택 봇 ID 목록 setter
+ * @param {boolean} [props.isSelecting=false] - 실전 담당 봇 확정 API 요청 진행 중 여부
+ * @param {Array<Object>} [props.virtualPositions=[]] - 전체 봇의 실시간 가상 보유 포지션 목록
+ * @param {Array<Object>} [props.virtualTrades=[]] - 전체 봇의 완료된 가상 거래 내역 목록
+ * @param {Function} [props.onSelectRealBots] - 실전 담당 봇(1~3개) 선택 확정 또는 3개 초과 선택 경고 트리거 콜백
+ * @param {Object} [props.weeklyRotation] - 주간 전략군별 1위 자동 로테이션 설정 및 최근 실행 요약 객체
+ * @param {boolean} [props.isRotatingWeekly=false] - 주간 1위 선출 및 실전 교체 요청 진행 중 여부
+ * @param {Function} [props.onRotateWeeklyTopBots] - 전략군별 주간 1위 봇 3대 즉시 선출·교체 핸들러
+ * @param {Function} [props.onToggleWeeklyAuto] - 주간 자동 로테이션(매주 월 08:30 KST) ON/OFF 토글 핸들러
+ * @param {Function} [props.onFastReplay] - 과거 30영업일 실데이터 백테스팅 실행 핸들러
+ * @param {Function} [props.onResetVirtualAll] - 가상 아레나 원장 전체 초기화 핸들러
+ * @param {boolean} [props.isReplaying=false] - 백테스팅 실행 중 여부
+ * @param {Object|null} [props.replayResult=null] - 백테스팅 완료 후 수신된 성과 요약 리포트 (`evaluatedAt`, `recommendation`)
+ * @param {Function} [props.onRefreshLeaderboard] - 리더보드 데이터 수동 새로고침 핸들러
+ * @returns {JSX.Element} 가상 경쟁 아레나 전체 UI
+ */
 export default function LabPanel({
   bots = [],
   selectedIds: parentSelectedIds,
@@ -28,40 +67,60 @@ export default function LabPanel({
   replayResult = null,
   onRefreshLeaderboard,
 }) {
+  // [Antigravity-Comment] 부모가 selectedIds를 내려주지 않는 독립 실행(uncontrolled) 모드용 선택 봇 ID 배열 (기본값: 빈 배열)
   const [internalSelectedIds, setInternalSelectedIds] = useState([]);
+  // [Antigravity-Comment] 제어(controlled) 모드와 비제어(uncontrolled) 모드를 모두 지원하기 위해 부모 props가 있으면 우선 사용
   const selectedIds = parentSelectedIds ?? internalSelectedIds;
   const setSelectedIds = parentSetSelectedIds ?? setInternalSelectedIds;
 
+  // [Antigravity-Comment] 하단 포지션/거래 내역 테이블에 상세 조회할 단일 가상 봇 ID (기본값: '' -> 최초 로드 시 1번 봇 자동 지정)
   const [selectedArenaBotId, setSelectedArenaBotId] = useState('');
+  // [Antigravity-Comment] 리더보드 전략군 필터 ('ALL' | 'BREAKOUT' | 'TREND' | 'REVERSION', 기본값: 전체 보기 'ALL')
   const [familyFilter, setFamilyFilter] = useState('ALL');
+  // [Antigravity-Comment] 리더보드 정렬 기준 ('WEEKLY': 최근 7일 복합점수·수익률 우선 | 'TOTAL': 누적 수익률 기준)
   const [sortBy, setSortBy] = useState('WEEKLY'); // 'WEEKLY' | 'TOTAL'
 
+  // [Antigravity-Comment] 독립 실행 시 봇 목록 최초 1회 로드 시점에만 초기 선택값을 복원하고, 이후 재렌더링 시 사용자 선택을 덮어쓰지 않도록 방지하는 플래그
   // parentSelectedIds가 주어지지 않은 독립 실행 시에만 1회 초기화
   const isInternalInitRef = React.useRef(false);
   useEffect(() => {
+    // [Antigravity-Comment] 상세 보기 대상 봇이 미지정 상태이고 봇 목록이 존재하면 첫 번째 봇을 기본 선택
     if (bots.length > 0 && !selectedArenaBotId) {
       setSelectedArenaBotId(bots[0].bot_id);
     }
+    // [Antigravity-Comment] 부모 컴포넌트가 선택 상태를 직접 관리하면 내부 초기화를 수행하지 않음
     if (parentSelectedIds !== undefined) return;
     if (!isInternalInitRef.current && bots.length > 0) {
+      // [Antigravity-Comment] 백엔드 DB에 실전 담당으로 저장된 봇(`is_real_selected === 1`) 우선 추출
       const initSelected = bots
         .filter((b) => Number(b.is_real_selected) === 1)
         .map((b) => b.bot_id);
       if (initSelected.length >= 1 && initSelected.length <= 3) {
+        // [Antigravity-Comment] 기존 실전 선택이 유효 범위(1~3개)라면 그대로 복원
         setInternalSelectedIds(initSelected);
         isInternalInitRef.current = true;
       } else if (bots.length >= 3) {
+        // [Antigravity-Comment] 기존 선택이 없거나 3개 초과 등 비정상 상태면 상위 3개 봇을 기본값으로 선택
         setInternalSelectedIds([bots[0].bot_id, bots[1].bot_id, bots[2].bot_id]);
         isInternalInitRef.current = true;
       }
     }
   }, [bots, parentSelectedIds, selectedArenaBotId]);
 
+  /**
+   * [Antigravity-Comment]
+   * 특정 봇의 실전 담당 선택 체크박스를 토글합니다. (최대 3개 선택 제한)
+   *
+   * @param {string} botId - 토글할 봇의 고유 식별자
+   * @returns {void}
+   * @sideEffects `selectedIds` 상태를 갱신하거나, 3개 초과 선택 시 `onSelectRealBots([])`를 호출해 부모에게 상한 초과 안내를 위임합니다.
+   */
   const toggleBotSelection = (botId) => {
     if (selectedIds.includes(botId)) {
       setSelectedIds(selectedIds.filter((id) => id !== botId));
     } else {
       if (selectedIds.length >= 3) {
+        // [Antigravity-Comment] 이미 3개가 선택된 상태에서 추가 선택 시 빈 배열 전달로 부모 측 제한 알림/검증 로직을 트리거하고 추가를 차단
         onSelectRealBots && onSelectRealBots([]);
         return;
       }
@@ -69,6 +128,7 @@ export default function LabPanel({
     }
   };
 
+  // [Antigravity-Comment] 정렬 기준에 따라 전체 봇 순위를 산출 (WEEKLY: 1차 주간 복합점수 -> 2차 주간 수익률 -> 3차 누적 수익률 내림차순)
   const rankedBots = [...bots].sort((a, b) => {
     if (sortBy === 'WEEKLY') {
       return (
@@ -79,19 +139,26 @@ export default function LabPanel({
     }
     return Number(b.virtual_return_pct || 0) - Number(a.virtual_return_pct || 0);
   });
+  // [Antigravity-Comment] 전략군 필터를 적용해도 각 봇의 전체 리그 순위(#1~#N)를 유지해 표시하기 위한 lookup Map (1-based)
   const overallRankMap = new Map(rankedBots.map((b, i) => [b.bot_id, i + 1]));
+  // [Antigravity-Comment] 전체 봇 기준 3대 전략군(BREAKOUT/TREND/REVERSION)별 마릿수 집계
   const totalFamilyCounts = summarizeFamilyCounts(bots);
+  // [Antigravity-Comment] 현재 실전 담당으로 체크된 봇 객체 목록 및 전략군 분포 계산 (전략 다각화 배지 표시용)
   const selectedBotObjs = bots.filter((b) => selectedIds.includes(b.bot_id));
   const selectedFamilyCounts = summarizeFamilyCounts(selectedBotObjs);
+  // [Antigravity-Comment] 선택된 봇들이 3대 전략군 중 몇 개 전략군을 커버하는지 계산 (3: 균형 조합, 2: 2전략, 1: 단일 전략 편중)
   const coveredFamiliesCount = STRATEGY_FAMILY_ORDER.filter((f) => (selectedFamilyCounts[f] || 0) > 0).length;
+  // [Antigravity-Comment] 전략군 필터('ALL' 또는 특정 전략군 코드)에 따라 테이블에 실제로 렌더링할 봇 목록
   const filteredRankedBots = familyFilter === 'ALL'
     ? rankedBots
     : rankedBots.filter((b) => getBotStrategyFamily(b) === familyFilter);
+  // [Antigravity-Comment] 주간 자동 로테이션은 명시적으로 false가 아닌 한 활성(true)으로 간주
   const autoEnabled = weeklyRotation?.enabled !== false;
   const lastSummary = weeklyRotation?.lastSummary;
 
   return (
     <div className="virtual-arena-wrap">
+      {/* [Antigravity-Comment] 상단 배너 카드: 아레나 개요, 주요 액션 버튼(주간 1위 선출/자동 로테이션/수동 확정/백테스팅/새로고침/초기화), 최근 로테이션 이력 */}
       {/* Top Banner Card */}
       <div className="board-card" style={{ borderColor: '#8b5cf6', background: 'linear-gradient(135deg, #101526, #1e1b4b)', marginBottom: '20px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px' }}>
@@ -142,7 +209,7 @@ export default function LabPanel({
                 onClick={onToggleWeeklyAuto}
                 title="매주 월요일 오전 08:30 KST(개장 30분 전) 전략군별 주간 1위 자동 로테이션 활성 여부"
               >
-                🔄 매주 월요일 08:30 자동 교체: {autoEnabled ? 'ON' : 'OFF'}
+                🔄 자동 로테이션 ON/OFF: {autoEnabled ? '🟢 ON (월 08:30)' : '⚪ OFF'}
               </button>
             )}
             <button
@@ -168,8 +235,9 @@ export default function LabPanel({
               className="btn-action"
               onClick={onFastReplay}
               disabled={isReplaying}
+              title="실제 과거 30영업일 KRX 일봉 OHLCV 차트(사전 65봉 지표 워밍업 포함)로 11대 알고리즘 백테스팅 수행 및 가상 원장 반영"
             >
-              {isReplaying ? '⚡ 계산 중...' : '⚡ 30일 고속 시뮬레이션'}
+              {isReplaying ? '📊 백테스팅 중...' : '📊 과거 30영업일 실데이터 백테스팅'}
             </button>
             {onRefreshLeaderboard && (
               <button className="btn-action" onClick={onRefreshLeaderboard}>
@@ -182,6 +250,7 @@ export default function LabPanel({
           </div>
         </div>
 
+        {/* [Antigravity-Comment] 최근 주간 로테이션 실행 결과(선출 날짜, 트리거 방식, 전략군별 1위 봇 및 자본 배분 비중) 및 다음 스케줄 안내 스트립 */}
         {/* 최근 주간 로테이션 요약 스트립 */}
         <div style={{ marginTop: '12px', padding: '9px 12px', borderRadius: '8px', background: 'rgba(15, 23, 42, 0.55)', border: '1px solid rgba(148, 163, 184, 0.2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', fontSize: '11.5px', color: '#cbd5e1' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -211,17 +280,39 @@ export default function LabPanel({
               <span style={{ color: '#94a3b8' }}>아직 주간 로테이션 이력이 없습니다. 상단 버튼으로 즉시 1위 3대 봇을 선출할 수 있습니다.</span>
             )}
           </div>
-          <span style={{ color: autoEnabled ? '#34d399' : '#94a3b8', fontWeight: 600 }}>
-            ⏰ 다음 자동 스케줄: {autoEnabled ? (weeklyRotation?.nextScheduledKst || '매주 월요일 08:30 KST') : '일시 중지(OFF)'}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <span style={{ color: autoEnabled ? '#34d399' : '#94a3b8', fontWeight: 600 }}>
+              ⏰ 다음 자동 스케줄: {autoEnabled ? (weeklyRotation?.nextScheduledKst || '매주 월요일 08:30 KST') : '일시 중지(OFF)'}
+            </span>
+            {onToggleWeeklyAuto && (
+              <button
+                type="button"
+                onClick={onToggleWeeklyAuto}
+                style={{
+                  cursor: 'pointer',
+                  padding: '3px 10px',
+                  borderRadius: '999px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  background: autoEnabled ? 'rgba(16, 185, 129, 0.22)' : 'rgba(71, 85, 105, 0.6)',
+                  color: autoEnabled ? '#34d399' : '#cbd5e1',
+                  border: autoEnabled ? '1px solid rgba(52, 211, 153, 0.55)' : '1px solid rgba(148, 163, 184, 0.4)',
+                }}
+              >
+                자동 로테이션 {autoEnabled ? 'ON 🟢' : 'OFF ⚪'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
+      {/* [Antigravity-Comment] 11대 퀀트 봇 실시간 수익률 리그 리더보드 카드 */}
       {/* 11 Bots Arena Table */}
       <div className="board-card" style={{ marginBottom: '24px' }}>
         <div className="card-title-row" style={{ flexWrap: 'wrap', gap: '10px' }}>
           <div className="card-title">🏆 {bots?.length || 11}대 퀀트 알고리즘 실시간 수익률 리그 리더보드</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            {/* [Antigravity-Comment] 현재 선택된 봇들의 전략군(돌파/추세/회귀) 분포 및 다각화 균형 상태 표시 */}
             <span style={{ fontSize: '12px', color: '#cbd5e1', background: 'rgba(15, 23, 42, 0.7)', padding: '4px 10px', borderRadius: '6px', border: '1px solid rgba(148, 163, 184, 0.25)' }}>
               선택 조합: <strong style={{ color: '#fbbf24' }}>🚀 돌파 {selectedFamilyCounts.BREAKOUT}</strong> · <strong style={{ color: '#38bdf8' }}>📈 추세 {selectedFamilyCounts.TREND}</strong> · <strong style={{ color: '#34d399' }}>🎯 회귀 {selectedFamilyCounts.REVERSION}</strong>
               {selectedIds.length > 0 && (
@@ -236,6 +327,7 @@ export default function LabPanel({
           </div>
         </div>
 
+        {/* [Antigravity-Comment] 3대 전략군 필터 버튼 바 및 순위 정렬 기준(최근 7일 / 누적) 전환 토글 */}
         {/* 3대 전략군 식별 필터 & Soft Regime Routing 안내 */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '14px', padding: '10px 12px', background: 'rgba(15, 23, 42, 0.55)', borderRadius: '8px', border: '1px solid rgba(148, 163, 184, 0.16)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -257,6 +349,7 @@ export default function LabPanel({
               전체 ({bots.length})
             </button>
             {STRATEGY_FAMILY_ORDER.map((famCode) => {
+              // [Antigravity-Comment] 전략군 코드별 메타데이터(아이콘, 라벨, 색상, 레짐 힌트) 조회
               const meta = STRATEGY_FAMILY_META[famCode];
               const isActive = familyFilter === famCode;
               return (
@@ -322,6 +415,7 @@ export default function LabPanel({
           </div>
         </div>
 
+        {/* [Antigravity-Comment] 봇별 순위·선택·전략군·자산·수익률·승률 테이블 (행 클릭 시 하단 상세 테이블 대상 봇 전환) */}
         <div className="table-wrapper">
           <table className="custom-table">
             <thead>
@@ -341,6 +435,7 @@ export default function LabPanel({
             </thead>
             <tbody>
               {filteredRankedBots.map((bot, idx) => {
+                // [Antigravity-Comment] 필터와 무관하게 전체 순위 Map에서 해당 봇의 종합 순위 조회 (미매핑 시 목록 인덱스+1 폴백)
                 const overallRank = overallRankMap.get(bot.bot_id) || idx + 1;
                 const isChecked = selectedIds.includes(bot.bot_id);
                 const isSelectedForDetail = bot.bot_id === selectedArenaBotId;
@@ -351,6 +446,7 @@ export default function LabPanel({
                 const isTop1 = overallRank === 1;
                 const isWeeklyTop = Boolean(bot.is_family_weekly_top);
                 const familyMeta = getStrategyFamilyMeta(bot);
+                // [Antigravity-Comment] 실전 선출에서는 해제되었으나 과거에 진입한 실전 미청산 포지션을 끝까지 책임 청산 중인 상태(Position Stickiness)
                 const isStickinessWaiting = Number(bot.is_real_selected) === 0 && Number(bot.real_open_count || 0) > 0;
 
                 return (
@@ -453,9 +549,17 @@ export default function LabPanel({
                     </td>
                     <td style={{ fontWeight: 600 }}>
                       <div>{Number(bot.virtual_total_assets || 1000000).toLocaleString()}원</div>
-                      <div style={{ fontSize: '11px', color: '#64748b' }}>
-                        평가손익: {pKrw >= 0 ? `+${pKrw.toLocaleString()}원` : `${pKrw.toLocaleString()}원`}
-                      </div>
+                      {(() => {
+                        // [Antigravity-Comment] 시가평가(MTM) 총 손익 = 현재 가상 평가자산 - 가상 초기 자본금 (기본 100만 원)
+                        const mtmPnl = Math.round(
+                          Number(bot.virtual_total_assets || 1000000) - Number(bot.virtual_initial_capital || 1000000)
+                        );
+                        return (
+                          <div style={{ fontSize: '11px', color: mtmPnl >= 0 ? '#34d399' : '#f87171' }}>
+                            총 평가손익: {mtmPnl >= 0 ? `+${mtmPnl.toLocaleString()}원` : `${mtmPnl.toLocaleString()}원`}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className={wRet >= 0 ? 'num-up' : 'num-down'} style={{ fontWeight: 700, fontSize: '13px' }}>
                       <div>{wRet >= 0 ? `+${wRet.toFixed(2)}%` : `${wRet.toFixed(2)}%`}</div>
@@ -487,6 +591,7 @@ export default function LabPanel({
         </div>
       </div>
 
+      {/* [Antigravity-Comment] 과거 30영업일 백테스팅 실행 결과(`replayResult`)가 존재할 때만 표시되는 성과 요약 리포트 카드 */}
       {/* Fast Replay Result Box */}
       {replayResult && (
         <div className="board-card" style={{ borderColor: '#3b82f6', background: 'linear-gradient(135deg, #131b2e, #1e293b)', marginBottom: '24px' }}>
@@ -500,6 +605,7 @@ export default function LabPanel({
         </div>
       )}
 
+      {/* [Antigravity-Comment] 선택된 가상 봇(`selectedArenaBotId`)의 실시간 보유 포지션 테이블 (미선택 시 전체 가상 포지션 표시) */}
       {/* Real-time Virtual Positions Table - 선택된 가상 봇 포지션 */}
       <PositionsTable
         positions={virtualPositions.filter(
@@ -508,6 +614,7 @@ export default function LabPanel({
         activeTradeMode="VIRTUAL"
       />
 
+      {/* [Antigravity-Comment] 선택된 가상 봇(`selectedArenaBotId`)의 완료된 가상 매매 체결 내역 테이블 */}
       {/* Completed Virtual Trades Table - 각 봇의 거래 내역만 표시 */}
       <TradesTable
         trades={virtualTrades.filter(

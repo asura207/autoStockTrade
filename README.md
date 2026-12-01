@@ -1,7 +1,7 @@
 # 🇰🇷 키움증권(시세조회) ⨉ 토스증권(주문체결) 기반 다중 전략 국내주식 자동매매 & 가상매매 AI 퀀트 시스템
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Version](https://img.shields.io/badge/Version-v0.0.7-orange.svg)](history.md)
+[![Version](https://img.shields.io/badge/Version-v0.0.13-orange.svg)](history.md)
 [![Changelog](https://img.shields.io/badge/Changelog-history.md-blueviolet.svg)](history.md)
 [![Node.js](https://img.shields.io/badge/Node.js-v20%2B-green.svg)](https://nodejs.org/)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
@@ -12,70 +12,115 @@
 
 ---
 
-## 🚀 0. [비개발자용] 크로스 플랫폼(Windows / Linux) 원클릭 배포 패키지 (`/install`)
+## 🚀 0. [비개발자용] 크로스 플랫폼(Windows / Linux) Docker 원클릭 배포 패키지 (`/install`)
 
-비개발자(일반 사용자)도 복잡한 빌드나 명령어 입력 없이 **`/install` 폴더 하나만 전달받으면 Windows와 Linux 어디서든 더블클릭 한 번으로 즉시 구동**할 수 있습니다.
+복잡한 런타임(Node.js, Python, PostgreSQL) 설치 없이 **`/install` 폴더 하나만 전달받으면 Docker 환경에서 4개 컨테이너 스택(`PostgreSQL 16 + Backend + LLM Worker + Frontend`)을 원클릭으로 빌드·기동**할 수 있습니다. 개인 API 키와 DB 데이터는 비워진 클린 상태로 패키징되며, **최초 실행 시 Step-by-Step 초기 설정 마법사**가 단계적으로 안내합니다.
 
 ```text
 autoStockTrader/
 └── install/                                  # [완전 독립형 배포 패키지] 이 폴더만 압축해서 전달하면 즉시 구동 가능
-    ├── AutoStockTrader_Windows_Run.bat       # Windows 원클릭 설치 & 실행 런처 (더블클릭 실행)
-    ├── AutoStockTrader_Windows_Stop.bat      # Windows 서비스 일괄 안전 종료 스크립트
-    ├── AutoStockTrader_Linux_Run.sh          # Linux 원클릭 설치 & 실행 런처 (바탕화면 아이콘 자동 생성)
-    ├── AutoStockTrader_Linux_Stop.sh         # Linux 서비스 일괄 안전 종료 스크립트
-    ├── Dockerfile                            # 독립형 컨테이너 빌드 파일
-    ├── docker-compose.yml                    # 독립형 컨테이너 오케스트레이션 정의 파일
-    ├── README_INSTALL.txt                    # 비개발자용 1분 퀵스타트 안내서
-    ├── setup_wizard/                         # 최초 실행 시 자동으로 뜨는 Step-by-Step 설정 마법사
-    │   ├── wizard_server.mjs                 # 마법사 전용 경량 백엔드 (포트 9901)
-    │   └── wizard_ui.html                    # 반응형 다크 테마 온보딩 인터페이스
-    └── app/                                  # 자급자족(Self-Contained) 코어 애플리케이션
-        ├── backend/                          # 백엔드 엔진 & Python 토스 주문 브릿지
-        ├── frontend_dist/                    # 사전 빌드된 React 웹 대시보드 정적 에셋 (9900 포트 서빙)
-        ├── frontend_server.mjs               # Node.js 내장 정적 서빙 & 리버스 프록시 서버
-        ├── config/                           # broker_config.json 저장 위치
-        ├── data/                             # 내장 SQLite DB(auto_stock_trade.db) 영구 저장 위치
-        └── logs/                             # 실행 로그 저장 위치
+    ├── AutoStockTrader_Windows_Run.bat       # Windows 원클릭 빌드·실행 및 초기화(--reset) 런처
+    ├── AutoStockTrader_Windows_Stop.bat      # Windows 서비스 일괄 안전 종료 스크립트 (데이터 보존)
+    ├── AutoStockTrader_Linux_Run.sh          # Linux 원클릭 빌드·실행 및 초기화(--reset) 런처
+    ├── AutoStockTrader_Linux_Stop.sh         # Linux 서비스 일괄 안전 종료 스크립트 (데이터 보존)
+    ├── Dockerfile                            # Multi-stage 컨테이너 이미지 빌드 정의 (Backend / LLM Worker / Frontend)
+    ├── docker-compose.yml                    # 4개 컨테이너 통합 오케스트레이션 (PostgreSQL 16 영구 볼륨 포함)
+    ├── .env.example                          # Docker 인프라 환경변수 템플릿
+    ├── README_INSTALL.txt                    # 비개발자용 요약 안내서
+    └── app/                                  # 자급자족(Self-Contained) 코어 애플리케이션 번들
+        ├── backend/                          # 백엔드 코어, 온보딩 API & Python 토스 주문/리스크 워커
+        ├── frontend_dist/                    # 프로덕션 빌드된 React 웹 대시보드 & 5단계 온보딩 UI
+        ├── scripts/frontend_server.mjs       # 정적 대시보드 서빙(기본 19900) 및 /api 리버스 프록시 서버
+        ├── config/                           # broker_config.json 및 .setup_completed 마운트 위치
+        ├── data/                             # 보조 데이터 영구 마운트 위치
+        └── logs/                             # 컨테이너 실행 로그 영구 마운트 위치
 ```
 
 ### 📋 1) 사전 준비 사항
-1. **Node.js 런타임 (v20 이상 설치 권장, v22 LTS 추천)**
-   - [공식 다운로드 링크 (https://nodejs.org)](https://nodejs.org)
-   - 설치 프로그램(MSI/PKG/RPM)을 기본값으로 설치합니다.
-2. **Python 3.10 이상 (Python 3.12 권장)**
-   - [공식 다운로드 링크 (https://www.python.org/downloads)](https://www.python.org/downloads/)
-   - ⚠️ **Windows 사용자 필수 주의**: 설치 첫 화면 하단의 **`Add python.exe to PATH`** 체크박스를 반드시 선택하고 설치하세요.
-3. **증권사 및 AI API 키 발급처 (마법사 또는 대시보드 환경설정에서 등록)**
-   - **키움증권 Open API (국내 실시간 시세/호가용)**: [키움 Open API 서비스 포털](https://openapi.kiwoom.com) *(미보유 시 시뮬레이션 호가 모드로 즉시 체험 가능)*
-   - **토스증권 Open API (국내/미국 실전 주문 및 잔고용)**: [토스 개발자 센터](https://openapi.tossinvest.com)
-   - **Google Gemini API Key (뉴스 감성 분석 & 퀀트 리스크 제어용)**: [Google AI Studio (무료 발급)](https://aistudio.google.com)
+1. **Docker 설치 (필수 — 별도의 Node.js · Python · PostgreSQL 설치 불필요)**
+   - **Windows / macOS**: [Docker Desktop 공식 다운로드](https://www.docker.com/products/docker-desktop/) 설치 후 실행
+   - **Linux**: [Docker Engine + Docker Compose v2](https://docs.docker.com/engine/install/) 설치 및 데몬 실행 (`sudo systemctl start docker`)
+2. **증권사 및 AI API 키 발급처 (최초 실행 웹 마법사 또는 대시보드 `[환경설정]`에서 등록 가능)**
+   - **키움증권 Open API (국내 실시간 시세/호가용)**: [키움 Open API 서비스 포털](https://openapi.kiwoom.com) *(미보유 시 무료 대체 시세 폴백으로 즉시 시작 가능)*
+   - **토스증권 Open API (국내/미국 실전 주문 및 잔고용)**: [토스 개발자 센터](https://openapi.tossinvest.com) *(미보유 시 가상 경쟁 아레나 모드로 시작 가능)*
+   - **Google Gemini API Key (뉴스 감성 분석 & 거시 리스크 제어용)**: [Google AI Studio](https://aistudio.google.com) *(선택 사항 — 로컬 Ollama 또는 순수 퀀트 폴백 지원)*
 
-### 🖥️ 2) 운영체제별 원클릭 실행 방법
-- **Windows 환경**:
-  1. `/install` 폴더 내의 `AutoStockTrader_Windows_Run.bat` 파일을 더블클릭합니다.
-  2. 최초 실행 시 웹 브라우저에 **Step-by-Step 설정 마법사 창(http://127.0.0.1:9901)**이 자동으로 열립니다.
-  3. 마법사 설정을 마치면 백엔드(8100)와 프론트엔드(9900)가 자동 기동되며 메인 대시보드로 이동합니다.
-- **Linux 환경**:
-  1. 터미널에서 `./AutoStockTrader_Linux_Run.sh`를 실행하거나 바탕화면에 자동 생성된 `AutoStockTrader` 바로가기 아이콘을 더블클릭합니다.
-  2. 브라우저에서 마법사를 완료하면 자동으로 `http://127.0.0.1:9900` 대시보드로 연결됩니다.
+### 🖥️ 2) `/install` 실행 방법
 
-### 🗄️ 3) 데이터베이스(DB) 선택 기준 (마법사 2단계)
-- 🟢 **`[DB 서버 없음 (추천 · 기본값)] - 내장 SQLite 사용`**:
-  - 별도의 데이터베이스 서버 설치 없이도 PC 내부 파일(`data/auto_stock_trade.db`, WAL 초고속 모드)로 모든 거래 내역과 11대 퀀트 봇 데이터를 안전하게 보관합니다.
-  - 외부 DB 설치 및 접속 계정 관리 부담이 없어 **일반 사용자에게 강력히 권장**합니다.
-- 🔵 **`[DB 서버 있음 (고급)] - 외부/로컬 PostgreSQL 16 서버 연동`**:
-  - 이미 PostgreSQL 데이터베이스를 보유 중인 경우 호스트, 포트, 계정을 입력하고 `[🔌 접속 테스트 및 테이블 자동 생성]`을 클릭하면 핵심 테이블과 시드 데이터를 자동 생성하고 실시간 동기화(`pg_sync`)를 지원합니다.
+#### ▶ Linux 실행
+```bash
+cd install
+./AutoStockTrader_Linux_Run.sh
+```
 
-### 🪄 4) Step-by-Step 초기 설정 마법사 단계 안내
-- **[Step 1] 환경 점검**: OS 사양, Node.js v20+, Python 3.10+, 포트 8100/9900 가용성 자동 진단
-- **[Step 2] DB 선택**: 내장 SQLite (권장 기본값) 또는 외부 PostgreSQL 16 분기 선택
-- **[Step 3] API 키 연동**: 키움증권, 토스증권, Gemini AI 키 입력 (시뮬레이션 모드 지원)
-- **[Step 4] 보안 & 예산**: 대시보드 입장 패스코드 (기본값: `sws@2129`), 실전 총예산 (기본 1천만원), 11대 봇 가상 시드 설정
-- **[Step 5] 원클릭 기동**: 설정 파일 자동 생성, DB 스키마 주입, 백엔드/프론트엔드 백그라운드 자동 기동 및 메인 화면 자동 이동
+#### ▶ Windows 실행
+- 탐색기에서 `install\AutoStockTrader_Windows_Run.bat` 파일을 **더블클릭**하거나, PowerShell/명령 프롬프트에서 아래를 실행합니다.
+```bat
+cd install
+AutoStockTrader_Windows_Run.bat
+```
 
-### 🛑 5) 서비스 종료 방법
-- **Windows**: `AutoStockTrader_Windows_Stop.bat` 더블클릭
-- **Linux**: `./AutoStockTrader_Linux_Stop.sh` 실행
+#### ▶ Docker Compose 수동 직접 실행 (선택)
+```bash
+cd install
+cp -n .env.example .env
+docker compose up -d --build
+```
+
+- **최초 실행 흐름**:
+  1. `.env`가 없는 최초 실행 시 런처가 **[Step 1/2] 웹 대시보드 포트(기본값 `19900`)**와 **[Step 2/2] 내장 PostgreSQL 16 비밀번호(`Enter` 입력 시 난수 자동 생성)**를 확인하여 `.env`를 자동 생성합니다.
+  2. 4개 컨테이너(`postgres`, `backend`, `llm-worker`, `frontend`) 빌드 및 헬스체크가 완료되면 브라우저(`http://127.0.0.1:19900`)가 열립니다.
+  3. 브라우저 첫 화면에서 아래 **5단계 Step-by-Step 초기 설정 마법사**를 완료하면 즉시 대시보드로 진입합니다.
+
+### 🪄 3) 최초 실행 5단계 Step-by-Step 초기 설정 마법사 안내
+- **[Step 1] 환경 점검 · 시작 모드 선택**: Docker 컨테이너 및 PostgreSQL 16(`stock`) 연결 상태를 확인하고 시작 모드(`VIRTUAL` 가상 아레나 우선 권장 / `REAL` 실전 매매 준비)를 선택합니다.
+- **[Step 2] 보안 게이트 패스코드 설정**: 외부 비인가 접근을 막는 개인 전용 입장 코드(최소 4자 이상, 초기 기본값 `coin` 사용 불가)를 설정합니다.
+- **[Step 3] 증권사 Open API 연동**: 키움증권(`App Key`/`Secret`) 및 토스증권(`API Key`/`Secret`/`계좌번호`)을 입력합니다. *(키가 없다면 건너뛰기 체크 후 나중에 등록 가능)*
+- **[Step 4] AI 시황 엔진 · 실시간 알림 연동**: Google Gemini API 키, 로컬 Ollama 서버 URL(Docker 기본값 `http://host.docker.internal:11434`), 텔레그램/디스코드 웹훅을 선택 입력합니다.
+- **[Step 5] 초기 예산 설정 · 원클릭 시작**: 실전 총 예산 및 가상 11대 봇 시드 머니를 확인하고 시작하면 `app/config/broker_config.json` 및 DB에 저장된 뒤 서명 세션 쿠키가 즉시 발급되어 메인 대시보드로 진입합니다. *(초기화 완료 후 온보딩 API는 `403 Forbidden`으로 자동 잠금됩니다.)*
+
+### 🛑 4) 안전 종료 방법 (DB 데이터 및 API 설정 보존)
+- **Linux**:
+  ```bash
+  cd install
+  ./AutoStockTrader_Linux_Stop.sh
+  ```
+- **Windows**: `install\AutoStockTrader_Windows_Stop.bat` 더블클릭
+- PostgreSQL 영구 볼륨(`pg_data`)과 `app/config/`, `app/logs/`는 그대로 보존되어 다음 실행 시 기존 상태 그대로 이어서 가동됩니다.
+
+### 🧹 5) `/install` 초기 상태 리셋(초기화) 방법
+
+개인 API 키, 보안 패스코드, PostgreSQL 거래/봇 데이터를 모두 지우고 **최초 설치 직후의 클린 상태(5단계 온보딩 마법사 대기 상태)**로 되돌리려면 아래 방법 중 하나를 사용합니다.
+
+#### 방법 A. 런처 `--reset` 옵션으로 원클릭 초기화 후 재기동 (권장)
+- **Linux**:
+  ```bash
+  cd install
+  ./AutoStockTrader_Linux_Run.sh --reset
+  ```
+- **Windows (명령 프롬프트 / PowerShell)**:
+  ```bat
+  cd install
+  AutoStockTrader_Windows_Run.bat --reset
+  ```
+- **수행 내역**: 실행 중인 컨테이너 중지·삭제(`docker compose down -v --remove-orphans`) ➡️ PostgreSQL 영구 볼륨(`pg_data`) 삭제 ➡️ `.env`, `app/config/broker_config.json`, `app/config/.setup_completed`, `app/data/*`, `app/logs/*` 일괄 정리 ➡️ 클린 초기 상태로 컨테이너 재기동 및 5단계 마법사 재진입
+
+#### 방법 B. 재기동 없이 컨테이너·DB 볼륨·컴파일된 이미지만 완전 삭제 (배포/전달 전 클린업)
+```bash
+cd install
+docker compose down -v --remove-orphans
+rm -f .env .setup_completed app/.env app/.setup_completed \
+      app/config/broker_config.json app/config/kis_config.json \
+      app/config/stock_config.json app/config/.setup_completed app/config/.toss_token.json
+docker rmi autostocktrader-backend:latest autostocktrader-frontend:latest autostocktrader-llm-worker:latest 2>/dev/null || true
+```
+
+#### 방법 C. 소스 수정 후 `/install` 배포 패키지 새로 빌드 (관리자용)
+```bash
+# 프로젝트 루트(/autoStockTrader)에서 실행
+node scripts/build_installer.mjs
+```
+- 프론트엔드 프로덕션 정적 번들을 새로 빌드하고, 개인 설정 파일이나 캐시 잔여물이 전혀 없는 깨끗한 `/install` 패키지를 자동 재구성합니다.
 
 ---
 
@@ -100,15 +145,15 @@ autoStockTrader/
   - 누적 수익률, 승률, 손익비(Profit Factor), 최대 낙폭(MDD), 샤프 지수(Sharpe Ratio) 실시간 산출
   - **⚡ 30영업일 초고속 시뮬레이션(Fast Replay Test)**: 야간/주말에도 11대 알고리즘 성능 즉시 검증
   - **자금 격리 및 상호 간섭 방지**: 봇별 order_no 독립 관리, 가상 잔고 트랜잭션 락, 잔고 부족 시 자동 안전 중지
-- **순수 수식 퀀트 ⨉ Gemini LLM 듀얼 트랙 리스크 제어**
-  - **1차 기술적 지표 평가 (`quant_algorithms.mjs`)**: 외부 AI 호출 없이 100% 순수 수식(MA, RSI, 볼린저밴드, 거래량, 엔벨로프, 일목균형표, VWAP, 켈트너 등)으로 즉시 시그널 도출
-  - **2차 AI 감성 & 리스크 필터링 (`llm_decision_service.mjs`)**: Google Gemini 2.5 Flash를 연동하여 실시간 뉴스 호재/악재 감성 분석 및 시장 위험도 종합 평가
+- **순수 수식 퀀트 ⨉ Local Ollama / Gemini LLM 하이브리드 리스크 제어**
+  - **1차 기술적 지표 평가 (`quant_algorithms.mjs`)**: 외부 AI 호출 없이 100% 순수 수식(MA, RSI, 볼린저밴드, 거래량, 엔벨로프, 일목균형표, VWAP, 켈트너 등)과 `bot.config_json` 동적 파라미터로 즉시 시그널 도출
+  - **2차 하이브리드 AI 감성 & 리스크 필터링 (`llm_decision_service.mjs`)**: 30분 주기 1순위 Local Ollama(`qwen3-news`) + 2순위 Google Gemini Flash/Pro 멀티 모델 체인 + 3순위 순수 퀀트 안전모드(50% Fallback)로 실시간 뉴스 감성 및 Soft Regime Routing 수행
   - **실시간 SSE 스트리밍**: 18ms 간격 한 글자씩 부드러운 타자기(Typewriter) 효과 및 실시간 시황 리포트 출력
 - **다중 채널 실시간 알림 서비스 (`notification_service.mjs`)**
   - 텔레그램 봇 연동을 통한 실시간 매수/매도 체결 알림, 익절/손절 도달 통보 및 일일 결산 보고서 발송
 - **반응형 프리미엄 다크 테마 프론트엔드 (React 18 & Vite, Port `9900`)**
   - Pretendard 폰트 기반 `#0b0f19` 다크 테마, 2:8 최적화 분할 레이아웃
-  - 보안 게이트웨이: 기본 입장 패스코드 (`sws@2129`, 대시보드 [환경설정] 탭에서 자유롭게 변경 가능)
+  - 보안 게이트웨이: 기본 입장 패스코드 (`coin`, 대시보드 [환경설정] 탭에서 자유롭게 변경 가능)
   - 국내 증시 표준 색상 적용 (이익 빨간색 `#ef4444`, 손해 파란색 `#3b82f6`)
   - 실시간 예산 바(`BudgetBar`): 실전 총예산, 토스 가용 예수금, 봇별 자금 할당 실시간 모니터링
 
@@ -124,22 +169,22 @@ autoStockTrader/
 | :--- | :--- | :--- | :--- | :--- | :--- | :---: |
 | `bot_01_volatility_breakout` | **래리 윌리엄스 변동성 돌파** | `VOL-BREAK #1` | 변동성 돌파 | 당일 시가 + (전일 변동폭 × 0.5) 돌파 & 거래량 급증 | 15:15 장마감 전량 청산 또는 **+4.0% / -2.0%** | **33.3%** (주력) |
 | `bot_02_inst_dual_momentum` | **외인·기관 양매수 듀얼 모멘텀** | `INST-DUAL #2` | 듀얼 모멘텀 | 20일 수익률 상위 + 외인/기관 3일 동반 순매수 + 20일선 정배열 | 5일선 이탈 또는 **+7.0% / -3.0% (트레일링)** | **33.3%** (주력) |
-| `bot_03_bb_rsi_reversion` | **볼린저 밴드 + RSI 평균회귀** | `BB-RSI #3` | 평균 회귀 | 볼린저 하단(-2σ) 터치 후 반등 + RSI(14) ≤ 38 탈출 | 20일선 도달 또는 **+3.5% / -2.5%** | **33.4%** (주력) |
-| `bot_04_macd_volume_surge` | **MACD 골든크로스 거래량 폭발** | `MACD-SURGE #4` | 모멘텀 추종 | MACD(12,26,9) 시그널 상향 돌파 & 5일 평균 거래량 300% 폭발 | 시그널 데드크로스 또는 **+5.5% / -2.5%** | 대기 / 선택 운용 |
+| `bot_03_bb_rsi_reversion` | **볼린저 밴드 + RSI 평균회귀** | `BB-RSI #3` | 평균 회귀 | 볼린저 하단(-2σ) 터치 후 양봉 복귀 + RSI(14) ≤ 30 탈출 | 20일선 도달 또는 **+3.5% / -2.5%** | **33.4%** (주력) |
+| `bot_04_macd_volume_surge` | **MACD 골든크로스 거래량 폭발** | `MACD-SURGE #4` | 모멘텀 추종 | MACD(12,26,9) 시그널 상향 돌파 & 평균 거래량 300% 폭발 | 시그널 데드크로스 또는 **+5.5% / -2.5%** | 대기 / 선택 운용 |
 | `bot_05_supertrend_atr` | **슈퍼트렌드 ATR 추세추종** | `SUPER-ATR #5` | 채널 추세추종 | ATR(10)×3 변동성 채널 상단 돌파 & ADX ≥ 25 강세 추세 | 채널 하단 이탈 또는 **+8.0% / -3.0%** | 대기 / 선택 운용 |
-| `bot_06_envelope_sniper` | **엔벨로프 낙폭과대 스나이퍼** | `ENV-SNIPER #6` | 역추세 반등 | 20일선 대비 -7% 엔벨로프 하단 터치 & RSI < 45 단기 과매도 | 중심선(20일선) 복귀 또는 **+3.0% / -2.0%** | 대기 / 선택 운용 |
+| `bot_06_envelope_sniper` | **엔벨로프 낙폭과대 스나이퍼** | `ENV-SNIPER #6` | 역추세 반등 | 20일선 대비 -7% 엔벨로프 하단 터치 & RSI ≤ 38 틱 반등 | 중심선(20일선) 복귀 또는 **+3.0% / -2.0%** | 대기 / 선택 운용 |
 | `bot_07_ichimoku_cloud` | **일목균형표 구름대 돌파** | `ICHIMOKU #7` | 중기 추세돌파 | 전환선/기준선 호전 & 선행스팬 양운(Cloud Top) 상향 돌파 | 기준선 하향 이탈 또는 **+6.5% / -2.8%** | 대기 / 선택 운용 |
 | `bot_08_stoch_vwap_scalp` | **스토캐스틱 RSI + VWAP 초단타** | `VWAP-SCALP #8` | 장중 스캘핑 | 당일 VWAP(거래량가중평균가) 상단 지지 & Stoch-RSI 골든크로스 | VWAP 하향 이탈 또는 **+2.5% / -1.2%** | 대기 / 선택 운용 |
 | `bot_09_keltner_squeeze` | **켈트너 채널 스퀴즈 폭발** | `KELTNER #9` | 변동성 스퀴즈 | 볼린저밴드가 켈트너 채널 내 수축 후 에너지 응축 상향 돌파 | 밴드 중심선 이탈 또는 **+6.0% / -2.5%** | 대기 / 선택 운용 |
-| `bot_10_ma_pullback_swing` | **20/60일 정배열 눌림목 스윙** | `PULLBACK #10` | 눌림목 스윙 | 20/60일 정배열 상승 국면 중 20일선 지지 이격(1.8% 이내) 반등 | 20일선 완전 이탈 또는 **+5.0% / -2.2%** | 대기 / 선택 운용 |
+| `bot_10_ma_pullback_swing` | **20/60일 정배열 눌림목 스윙** | `PULLBACK #10` | 눌림목 스윙 | 20/60일 정배열 상승 국면 중 20일선 지지 이격(±0.8% 이내) 반등 | 20일선 완전 이탈 또는 **+5.0% / -2.2%** | 대기 / 선택 운용 |
 | `bot_11_jack_kellogg_vwap` | **잭 켈로그 VWAP 핵심레벨 돌파** | `KELLOGG-VWAP #11` | 장중 데이트레이딩 | VWAP·시가 상회 & 당일 고점 돌파(고점대비 ≤3.5%) & 거래량 200% 폭발 & RSI ≤ 78 | VWAP·시가 이탈 칼손절 또는 **+6.0% / -2.0%** | 대기 / 선택 운용 |
 
 ### 💡 실전 매매 & 가상 아레나 운용 방식
 1. **실전 매매 (`REAL_TRADING`)**:
    - 시스템 초기 기동 시 검증된 상위 3대 봇(`bot_01`, `bot_02`, `bot_03`)이 주력으로 자동 선택되며, 설정된 실전 총예산을 균등 분할(33.3%, 33.3%, 33.4%)하여 동시 가동됩니다.
-   - 대시보드에서 사용자가 원하는 전략 봇을 자유롭게 1~3개 선택하여 실전 투입 포트폴리오를 변경할 수 있습니다.
+   - 대시보드에서 사용자가 원하는 전략 봇을 자유롭게 1~3개 선택하거나, 매주 월요일 08:30 3대 전략군(돌파·추세·회귀) 주간 1위 자동 로테이션을 활용할 수 있습니다.
 2. **가상 매매 아레나 (`VIRTUAL_ARENA`)**:
-   - 11대 퀀트 봇 전체가 독립된 가상 시드(기본 각 1,000만원)를 가지고 24시간 동시 가동됩니다.
+   - 11대 퀀트 봇 전체가 독립된 가상 시드(기본 각 100만원, 총 1,100만원)를 가지고 24시간 동시 가동됩니다.
    - 실시간 랭킹 리더보드를 통해 승률, 수익률, MDD, 샤프 지수를 실시간 비교 분석할 수 있습니다.
    - **30영업일 초고속 시뮬레이션(Fast Replay)** 버튼을 통해 과거 시장 데이터 기반 성능 검증을 언제든 즉시 수행할 수 있습니다.
 
@@ -155,33 +200,36 @@ autoStockTrader/
 │   │   └── env.mjs                     # 포트, 패스코드, DB모드 등 핵심 환경설정 로더
 │   ├── controllers/                    # 도메인별 HTTP 컨트롤러 (봇, 거래, AI, 뉴스, 환경설정, 헬스체크)
 │   ├── routes/                         # REST API 라우터 매핑
-│   ├── services/                       # 핵심 비즈니스 서비스 (스케줄러, 트레이딩, 봇, AI, 예산)
+│   ├── services/                       # 핵심 비즈니스 서비스 (스케줄러, 트레이딩, 봇, AI, 예산, 자산 스냅샷)
 │   ├── db/
 │   │   ├── index.mjs                   # SQLite (WAL 모드) / PostgreSQL 동기화 스키마 및 어댑터
 │   │   ├── pg_worker.mjs               # PostgreSQL 16 커넥션 풀 워커
 │   │   └── pg_sync.mjs                 # SQLite ⨉ PostgreSQL 실시간/주기적 데이터 동기화 워커
 │   ├── common/
 │   │   ├── kiwoom_client.mjs           # 키움증권 Open API (실시간 시세/호가, KRX 호가단위 보정)
-│   │   ├── toss_client.mjs             # 토스증권 Open API (실전 주문 집행, 예수금/잔고 동기화)
+│   │   ├── toss_client.mjs             # 토스증권 Open API (실전 주문 집행, 예수금/잔고/환율 동기화)
 │   │   ├── virtual_engine.mjs          # 가상매매 체결 엔진, 30일 고속 시뮬레이터, 성과지표 계산
-│   │   ├── quant_algorithms.mjs        # 11대 퀀트 알고리즘 순수 수식 지표 평가 엔진
-│   │   ├── llm_decision_service.mjs    # Gemini LLM 뉴스 감성 분석 & 듀얼 트랙 리스크 제어
-│   │   ├── notification_service.mjs    # 텔레그램 및 멀티 채널 실시간 체결/손익 알림
+│   │   ├── indicator_calculator.mjs    # 60봉 캔들 시계열 기반 11대 퀀트 지표(RSI, BB, MACD, ATR, VWAP 등) 계산기
+│   │   ├── quant_algorithms.mjs        # 11대 퀀트 알고리즘 순수 수식 진입/청산 지표 평가 엔진
+│   │   ├── llm_decision_service.mjs    # Gemini Flash/Pro 하이브리드 LLM 리스크 제어 & 4단계 서킷 브레이커
+│   │   ├── notification_service.mjs    # 텔레그램/디스코드 멀티 채널 실시간 체결/손익/서킷 브레이커 알림
 │   │   ├── news_service.mjs            # 네이버금융/한경/매경/공시 실시간 뉴스 수집
-│   │   └── python_executor_bridge.mjs  # 토스 Python 브릿지 연동 인터페이스
+│   │   └── python_executor_bridge.mjs  # 토스 Python 브릿지 연동 인터페이스 (15초 타임아웃 보호)
 │   └── python/
-│       ├── init_db.py                  # 데이터베이스 스키마 및 11대 봇 시드 초기화
+│       ├── init_db.py                  # 파이썬 DB 연결(SQLite/PostgreSQL 분기) 및 거시 필터 초기화
 │       ├── toss_executor.py            # 토스증권 Python 주문 집행 워커
 │       └── llm_filter_worker.py        # Python LLM 백그라운드 필터링 워커
 ├── frontend/
 │   ├── src/
 │   │   ├── App.jsx                     # 프론트엔드 메인 컴포넌트 (5대 메뉴, AI 스트리밍, 검증소)
-│   │   ├── components/                 # UI 컴포넌트 (BudgetBar, 차트, 테이블, 모달)
+│   │   ├── components/                 # UI 컴포넌트 (BudgetBar, 차트, 테이블, 파라미터 튜너, 모달)
+│   │   ├── utils/
+│   │   │   └── strategyFamilies.jsx    # 3대 전략군(BREAKOUT, TREND, REVERSION) 분류 유틸리티
 │   │   ├── services/api.js             # 백엔드 연동 비동기 클라이언트
 │   │   └── styles.css                  # 프리미엄 다크 테마, 2:8 레이아웃, 모달 스타일
 │   ├── index.html
 │   ├── package.json
-│   └── vite.config.js                  # 0.0.0.0 바인딩, /api 프록시 설정
+│   └── vite.config.js                  # 127.0.0.1 로컬 바인딩(보안 강화), /api 프록시 설정
 ├── install/                            # [비개발자용] 독립형 원클릭 배포 패키지
 │   ├── AutoStockTrader_Windows_Run.bat  # Windows 원클릭 런처
 │   ├── AutoStockTrader_Windows_Stop.bat # Windows 서비스 종료
@@ -196,6 +244,8 @@ autoStockTrader/
 │   └── wizard_ui.html                   # 마법사 반응형 프론트엔드
 ├── scripts/
 │   ├── build_installer.mjs              # 비개발자용 /install 배포 패키지 자동 빌더
+│   ├── bump_version.mjs                 # 버전 일괄 관리 및 history.md 체인지로그 생성 스크립트
+│   ├── test_quant_indicators.mjs        # 11대 퀀트 지표 및 알고리즘 검증 테스트 스크립트
 │   ├── frontend_server.mjs              # 정적 프론트 서빙 및 API 리버스 프록시 서버
 │   ├── setup_postgresql.sh              # PostgreSQL 16 stock_trader 계정 및 DB 자동 설정 스크립트
 │   ├── migrate_sqlite_to_pg.py          # SQLite -> PostgreSQL 데이터 마이그레이션 도구
@@ -225,20 +275,26 @@ autoStockTrader/
 ```
 - 백엔드 (`http://127.0.0.1:8100`) 및 프론트엔드 (`http://127.0.0.1:9900`)가 백그라운드로 구동되고 헬스체크가 자동 수행됩니다.
 - 사내 LAN: `http://<내부IP>:9900`
-- 게이트 입장 코드: `sws@2129` *(환경변수 `GATE_PASSCODE` 또는 대시보드 [환경설정]에서 변경 가능)*
+- 게이트 입장 코드: 기본값 `coin` *(환경변수 `GATE_PASSCODE` 또는 대시보드 [환경설정]에서 변경 가능)*
 
 ### 2) 서비스 정상 종료
 ```bash
 ./stop_services.sh
 ```
 
-### 3) Docker 원클릭 구동 (SQLite 모드 & 듀얼 컨테이너)
+### 3) Docker 통합 스택 구동 및 초기화 (루트 또는 `/install`)
 ```bash
-# 루트 디렉터리 또는 install 디렉터리에서 즉시 실행
-docker compose up -d
+# 실행 (PostgreSQL 16 + Backend + LLM Worker + Frontend)
+docker compose up -d --build
+
+# 안전 종료 (DB 볼륨 및 설정 유지)
+docker compose down
+
+# 완전 초기화 (컨테이너 및 PostgreSQL DB 볼륨 pg_data 삭제)
+docker compose down -v --remove-orphans
 ```
-- 백엔드 (`http://127.0.0.1:8100`)와 프로덕션 정적 프론트엔드 (`http://127.0.0.1:9900`)가 격리된 컨테이너 환경에서 즉시 실행됩니다.
-- 데이터베이스(`data/`), 실행 로그(`logs/`), 설정 파일(`config/`)이 볼륨으로 호스트에 영구 보존됩니다.
+- 백엔드(`http://127.0.0.1:8100`)와 프로덕션 정적 프론트엔드(`http://127.0.0.1:19900`) 및 PostgreSQL 16 컨테이너가 격리된 네트워크에서 구동됩니다.
+- 최초 실행 시 `http://127.0.0.1:19900` 접속 화면에서 5단계 초기 설정 마법사가 실행되며, 설정 파일(`config/`), 데이터(`data/`), 로그(`logs/`), DB 볼륨(`pg_data`)이 영구 보존됩니다.
 
 ### 4) PostgreSQL 16 설정 및 관리 (선택 사항)
 ```bash
@@ -255,7 +311,7 @@ sudo ./scripts/setup_postgresql.sh
 ./stop_tunnel.sh
 ```
 - 발급된 보안 HTTPS 주소(`https://*.trycloudflare.com`)를 통해 외부 모바일, 태블릿, 외부 PC 어디서나 포트포워딩 없이 안전하게 접속할 수 있습니다.
-- 백엔드 API (`/api/*`)와 게이트 보안(`sws@2129`)이 그대로 연동됩니다.
+- 백엔드 API (`/api/*`)와 게이트 보안 패스코드(기본값 `coin`)가 그대로 연동됩니다.
 
 ---
 

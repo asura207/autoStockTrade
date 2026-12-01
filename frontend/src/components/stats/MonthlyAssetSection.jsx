@@ -1,22 +1,49 @@
+/**
+ * [Antigravity-Comment]
+ * @file MonthlyAssetSection.jsx
+ * @description 토스증권 실계좌의 월별 보유 평가자산 현황(월초 1일 스냅샷 vs 현재 실시간 평가자산) 및 월별 증감 추이 막대 차트를 렌더링하는 컴포넌트.
+ *
+ * 아키텍처 내 위치:
+ * - `StatsPanel.jsx` 상단부(`EquityCurveChart` 하단)에 배치되어, 매매 실현손익 외에 계좌 총 평가자산(예수금 + 주식평가)의 월별 흐름을 보여준다.
+ *
+ * 주요 의존 모듈 및 외부 연동:
+ * - `react` (`useState`, `useMemo`): 차트 보기 모드 전환, 호버 상태 및 Y축 스케일 메모이제이션.
+ */
 import React, { useState, useMemo } from 'react';
 
+/**
+ * [Antigravity-Comment] 실전 보유 평가자산 월별 현황 & 증감 분석 섹션 컴포넌트
+ *
+ * 역할:
+ * - 이번 달 핵심 3대 지표 카드(월초 1일 평가자산, 현재 총 평가자산, 1일 대비 증감액/증감률)를 표시한다.
+ * - SVG 막대 차트를 통해 [자산 총액 비교(월초 vs 월말)] 모드와 [월별 순증감액(+/-)] 모드를 전환해 시각화한다.
+ *
+ * @param {Object} props
+ * @param {Object} [props.monthlyAssets] - 백엔드 통계 응답의 월별 자산 객체 (`currentMonth`, `history` 포함)
+ * @returns {JSX.Element} 월별 자산 현황 카드 UI
+ */
 export default function MonthlyAssetSection({ monthlyAssets }) {
   // 차트 뷰 모드: 'comparison' (월초 vs 월말/현재) | 'change' (월별 순증감액)
   const [chartViewMode, setChartViewMode] = useState('comparison');
+  // [Antigravity-Comment] 현재 마우스 호버 중인 월 식별 키(yearMonth, 예: '2026-11')
   const [hoveredMonth, setHoveredMonth] = useState(null);
 
+  // [Antigravity-Comment] 이번 달 스냅샷/실시간 요약 및 과거~현재 월별 이력 배열 추출
   const current = monthlyAssets?.currentMonth;
   const history = useMemo(() => monthlyAssets?.history || [], [monthlyAssets]);
 
+  // [Antigravity-Comment] 현재 월 정보와 최소 1개 이상의 월별 히스토리가 존재해야 정상 지표 표시
   const hasData = Boolean(current && history.length > 0);
 
   // 현재 월의 증감 계산
+  // [Antigravity-Comment] 이번 달 1일 대비 순증감 금액(원)과 증감률(%), 상승/하락 여부 플래그
   const changeKrw = current?.changeKrw ?? 0;
   const changePct = current?.changePct ?? 0;
   const isIncreased = changeKrw > 0;
   const isDecreased = changeKrw < 0;
 
   // SVG 차트 레이아웃 제원
+  // [Antigravity-Comment] viewBox 기준 820x230px 공간에서 좌측 Y축 금액 라벨(65px)과 하단 월 라벨(40px) 여백 확보
   const svgWidth = 820;
   const svgHeight = 230;
   const padding = { top: 30, right: 25, bottom: 40, left: 65 };
@@ -24,6 +51,7 @@ export default function MonthlyAssetSection({ monthlyAssets }) {
   const plotHeight = svgHeight - padding.top - padding.bottom;
 
   // 1) 자산 비교 모드 (월초 vs 월말) Y축 스케일
+  // [Antigravity-Comment] 모든 월의 시작/종료 자산 중 최댓값(최소 1,000원)에 15% 상단 여백을 둔 뒤 1,000원 단위로 올림하여 깔끔한 눈금 생성
   const maxAssetVal = useMemo(() => {
     if (!history.length) return 20000;
     const allVals = history.flatMap((h) => [h.startAsset, h.endAsset]);
@@ -32,6 +60,7 @@ export default function MonthlyAssetSection({ monthlyAssets }) {
   }, [history]);
 
   // 2) 증감액 모드 Y축 스케일
+  // [Antigravity-Comment] 순증감액 절댓값 최댓값(최소 100원)에 30% 여백을 두고 100원 단위로 올림해 0선 기준 상하 대칭 스케일 구성
   const maxChangeAbs = useMemo(() => {
     if (!history.length) return 1000;
     const allAbs = history.map((h) => Math.abs(h.changeKrw));
@@ -143,6 +172,7 @@ export default function MonthlyAssetSection({ monthlyAssets }) {
         </div>
 
         {/* 카드 2: 현재 시점 평가자산 */}
+        {/* [Antigravity-Comment] 실시간 예수금(cashKrw) + 보유 주식 평가금액(stockEvalKrw) 합산 자산 */}
         <div
           style={{
             background: 'rgba(30, 41, 59, 0.65)',
@@ -180,6 +210,7 @@ export default function MonthlyAssetSection({ monthlyAssets }) {
         </div>
 
         {/* 카드 3: 금액 증감 표기 (늘어남/줄어듬) */}
+        {/* [Antigravity-Comment] 증가 시 빨강, 감소 시 파랑, 변동 없음 시 중립 회색으로 카드 배경·테두리·텍스트를 일관되게 강조 */}
         <div
           style={{
             background: isIncreased
@@ -260,6 +291,7 @@ export default function MonthlyAssetSection({ monthlyAssets }) {
         }}
       >
         {/* 그래프 컨트롤 헤더 */}
+        {/* [Antigravity-Comment] 차트 뷰 전환 버튼: 'comparison'(월초 vs 월말 막대) / 'change'(순증감 막대) */}
         <div
           style={{
             display: 'flex',
@@ -305,6 +337,7 @@ export default function MonthlyAssetSection({ monthlyAssets }) {
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}
             style={{ width: '100%', height: 'auto', display: 'block', minWidth: '600px' }}
           >
+            {/* [Antigravity-Comment] 4종 막대 그래프용 수직 선형 그라디언트 정의 (월초/월말/증가/감소) */}
             <defs>
               <linearGradient id="gradBarStart" x1="0%" y1="0%" x2="0%" y2="100%">
                 <stop offset="0%" stopColor="#818cf8" stopOpacity="0.9" />
@@ -325,6 +358,7 @@ export default function MonthlyAssetSection({ monthlyAssets }) {
             </defs>
 
             {/* 그리드 가로선 */}
+            {/* [Antigravity-Comment] 뷰 모드에 따라 0~100% 4단계 눈금(비교) 또는 -100%~+100% 중앙 0선 눈금(증감) 렌더링 */}
             {chartViewMode === 'comparison' ? (
               // 비교 모드 그리드 (4단계)
               [0, 0.33, 0.66, 1].map((ratio, i) => {
@@ -384,6 +418,7 @@ export default function MonthlyAssetSection({ monthlyAssets }) {
             )}
 
             {/* 막대 및 데이터 렌더링 */}
+            {/* [Antigravity-Comment] 월별 슬롯(groupWidth) 중앙을 기준으로 비교 막대 2개 또는 증감 막대 1개를 배치 */}
             {history.map((item, idx) => {
               const count = history.length;
               const groupWidth = plotWidth / count;
@@ -458,6 +493,7 @@ export default function MonthlyAssetSection({ monthlyAssets }) {
                 );
               } else {
                 // 증감 모드: 0선 기준 +/- 막대
+                // [Antigravity-Comment] 증감액이 0이더라도 막대 위치를 식별할 수 있도록 최소 높이 2px 보장
                 const barW = Math.min(42, groupWidth * 0.45);
                 const zeroY = padding.top + plotHeight / 2;
                 const barH = (Math.abs(item.changeKrw) / maxChangeAbs) * (plotHeight / 2);
@@ -482,6 +518,7 @@ export default function MonthlyAssetSection({ monthlyAssets }) {
                     />
 
                     {/* 막대 위 증감액 라벨 */}
+                    {/* [Antigravity-Comment] 양수는 막대 위, 음수는 막대 아래에 금액 라벨을 배치해 0선과 겹치지 않게 처리 */}
                     <text
                       x={groupCenterX}
                       y={item.changeKrw >= 0 ? barY - 6 : barY + barH + 14}

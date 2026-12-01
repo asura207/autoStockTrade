@@ -1,3 +1,13 @@
+/**
+ * [Antigravity-Comment] 프론트엔드 최상위 루트 컴포넌트 (`App.jsx`)
+ *
+ * - 아키텍처 위치: `main.jsx`에서 마운트되는 단일 페이지 대시보드 컨트롤 타워.
+ * - 주요 책임:
+ *   1. 게이트 보안 인증(`kis_gate_passed` / 24시간 TTL + KST 자정 00:00 만료) 및 전역 `kis:auth-expired` 처리.
+ *   2. 5개 메인 탭(`REAL_TRADING`, `VIRTUAL_ARENA`, `STATS`, `NEWS`, `SETTINGS`) 네비게이션 및 상태 중앙 집중 관리.
+ *   3. 백엔드 SSE(`/api/events/stream`) 실시간 이벤트 구독 + 지수 백오프 자동 재연결 + 폴백 폴링(연결 시 30초 / 미연결 시 5초).
+ *   4. 11대 퀀트 봇 제어, 주간 전략군 로테이션, 실전 예산 배분, AI(Gemini/Ollama) 스트리밍 브리핑·뉴스 분석, 긴급 킬스위치 및 확인 모달 오케스트레이션.
+ */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from './services/api';
 import { sendMarketAnalysisPushNotification, requestNotificationPermission } from './services/notificationService';
@@ -5,6 +15,7 @@ import { sendMarketAnalysisPushNotification, requestNotificationPermission } fro
 // Modular UI Components (Styled with Pretendard & styles.css)
 import Modal from './components/common/Modal';
 import GateModal from './components/auth/GateModal';
+import OnboardingWizard from './components/auth/OnboardingWizard';
 import Header from './components/layout/Header';
 import MarketBanner from './components/layout/MarketBanner';
 import BudgetBar from './components/layout/BudgetBar';
@@ -16,11 +27,18 @@ import LabPanel from './components/lab/LabPanel';
 import StatsPanel from './components/stats/StatsPanel';
 import NewsPanel from './components/news/NewsPanel';
 import SettingsPanel from './components/settings/SettingsPanel';
+import OverseasDividendPanel from './components/dividends/OverseasDividendPanel';
 import { getStrategyFamilyMeta, summarizeFamilyCounts } from './utils/strategyFamilies';
 
-// 24시간 세션 유효기간 및 한국 시간(KST) 자정 날짜 변경 만료 검증
+// [Antigravity-Comment] 24시간 세션 유효기간(밀리초 단위: 86,400,000ms) 및 한국 시간(KST) 자정 날짜 변경 만료 검증 기준 상수
 const GATE_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * [Antigravity-Comment] 주어진 Date 객체를 한국 표준시(Asia/Seoul) 기준 'YYYY-MM-DD' 문자열로 포맷
+ * - `en-CA` 로케일은 ISO 8601 형식(YYYY-MM-DD)을 보장하므로 문자열 비교로 자정 경과 여부를 안전하게 판별할 수 있습니다.
+ * @param {Date} [date=new Date()] - 변환할 시각 객체
+ * @returns {string} KST 기준 'YYYY-MM-DD' 날짜 문자열
+ */
 function getKstDateString(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Seoul',
@@ -30,40 +48,87 @@ function getKstDateString(date = new Date()) {
   }).format(date);
 }
 
+/**
+ * [Antigravity-Comment] 브라우저 localStorage에 저장된 게이트 인증 토큰/시각/날짜 3종 키 일괄 삭제
+ * - 부수효과: 다음 `checkGateAuthentication()` 호출 시 false가 되어 잠금 화면(`GateModal`)으로 전환됩니다.
+ */
 function clearGateSessionStorage() {
   localStorage.removeItem('kis_gate_passed');
   localStorage.removeItem('kis_gate_auth_time');
   localStorage.removeItem('kis_gate_auth_date');
 }
 
+/**
+ * [Antigravity-Comment] 클라이언트 측 게이트 보안 세션 유효성 검증
+ *
+ * - 검증 규칙:
+ *   1. `kis_gate_passed === 'true'` 여부 확인
+ *   2. 인증 타임스탬프(`kis_gate_auth_time`) 및 인증 일자(`kis_gate_auth_date`) 존재/숫자 파싱 확인
+ *   3. 경과 시간(`Date.now() - authTime`) >= 24시간 또는 KST 기준 날짜가 오늘(`todayKst`)과 다르면 즉시 스토리지 정리 후 만료 처리
+ * @returns {boolean} 유효한 인증 상태이면 true, 만료 또는 미인증 시 false
+ */
 function checkGateAuthentication() {
-  if (typeof window !== 'undefined' && window.localStorage) {
-    localStorage.setItem('kis_gate_passed', 'true');
-    localStorage.setItem('kis_gate_auth_time', Date.now().toString());
-    localStorage.setItem('kis_gate_auth_date', getKstDateString());
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  const passed = localStorage.getItem('kis_gate_passed');
+  const authTimeStr = localStorage.getItem('kis_gate_auth_time');
+  const authDateStr = localStorage.getItem('kis_gate_auth_date');
+
+  if (passed !== 'true') return false;
+
+  // [Antigravity-Comment] 인증 시각(kis_gate_auth_time) 또는 인증 일자(YYYY-MM-DD)가 없으면 만료 처리하여 재인증 요구
+  if (!authTimeStr || !authDateStr) {
+    clearGateSessionStorage();
+    return false;
   }
+
+  const authTime = parseInt(authTimeStr, 10);
+  if (isNaN(authTime)) {
+    clearGateSessionStorage();
+    return false;
+  }
+
+  const todayKst = getKstDateString();
+  const authDateFromTime = getKstDateString(new Date(authTime));
+  const elapsed = Date.now() - authTime;
+
+  // [Antigravity-Comment] 24시간(GATE_SESSION_TTL_MS) 경과 또는 자정(00:00 KST) 날짜 변경 시 세션 만료 및 재인증 요구
+  if (elapsed >= GATE_SESSION_TTL_MS || authDateStr !== todayKst || authDateFromTime !== todayKst) {
+    clearGateSessionStorage();
+    return false;
+  }
+
   return true;
 }
 
+/**
+ * [Antigravity-Comment] AutoStockTrader 메인 애플리케이션 루트 컴포넌트
+ * - 전역 상태(인증, 메뉴, 봇, 포지션/체결, AI 분석·쿼터, 뉴스, 예산/설정, 리스크 가드)를 소유하고 각 하위 패널에 props 및 핸들러를 주입합니다.
+ */
 export default function App() {
-  // 1. Gate Authorization State (기본 설정 완료 상태로 바로 메인화면 즉시 진입)
-  const [isAuthenticated, setIsAuthenticated] = useState(true);
+  // [Antigravity-Comment] 1. 게이트 인증 상태 및 최초 실행 온보딩 필요 여부 상태
+  const [isAuthenticated, setIsAuthenticated] = useState(() => checkGateAuthentication());
+  const [onboardingChecked, setOnboardingChecked] = useState(false);
+  const [onboardingRequired, setOnboardingRequired] = useState(false);
+  const [onboardingStatus, setOnboardingStatus] = useState(null);
 
-  // 2. Navigation State (5 Menus: REAL_TRADING, VIRTUAL_ARENA, STATS, NEWS, SETTINGS)
+  // [Antigravity-Comment] 2. 사이드바 메뉴 네비게이션 상태 ('REAL_TRADING' | 'VIRTUAL_ARENA' | 'STATS' | 'NEWS' | 'SETTINGS')
   const [activeMenu, setActiveMenu] = useState('REAL_TRADING');
 
-  // 3. Global Modal / Notification
+  // [Antigravity-Comment] 3. 전역 알림/확인 모달 상태 (`{ title, message, type, onConfirm, confirmColor, confirmText } | null`)
   const [modalInfo, setModalInfo] = useState(null);
 
-  // 4. System & Health State
+  // [Antigravity-Comment] 4. 백엔드 시스템 헬스체크 상태 (버전, DB/브로커 연결, 스케줄러 상태 등)
   const [healthData, setHealthData] = useState(null);
 
-  // 5. Trading & Bots State
+  // [Antigravity-Comment] 5. 봇, 주간 로테이션, 포지션 및 체결 내역 상태
   const [bots, setBots] = useState([]);
   const [selectedBotId, setSelectedBotId] = useState('');
+  /** [Antigravity-Comment] 아레나에서 실전 투입 후보로 체크한 1~3개 봇 ID 목록 */
   const [arenaSelectedIds, setArenaSelectedIds] = useState([]);
+  /** [Antigravity-Comment] 5초/30초 폴링 시 사용자의 체크박스 선택이 덮어쓰이지 않도록 최초 1회 초기화 여부를 추적하는 ref */
   const arenaInitRef = useRef(false);
   const [isSelectingRealBots, setIsSelectingRealBots] = useState(false);
+  /** [Antigravity-Comment] 전략군별 주간 자동 로테이션 상태 (매주 월요일 08:30 KST 기본 스케줄) */
   const [weeklyRotation, setWeeklyRotation] = useState({
     enabled: true,
     lastRotationDate: '',
@@ -74,48 +139,49 @@ export default function App() {
   const [tradingModeFilter, setTradingModeFilter] = useState('AUTO'); // 'AUTO', 'VIRTUAL', 'REAL', 'ALL'
   const [trades, setTrades] = useState([]);
   const [positions, setPositions] = useState([]);
+  /** [Antigravity-Comment] 수동/AI 매매 테스트 시 기본 선택 종목 코드 (기본값: '005930' 삼성전자) */
   const [selectedStockCode, setSelectedStockCode] = useState('005930');
 
-  // 6. AI Hybrid Decisions & Quota State
+  // [Antigravity-Comment] 6. AI 하이브리드 의사결정 및 일일 API 호출 쿼터 상태 (백엔드 snake_case + 프론트 camelCase 필드 병행 보관)
   const [aiDecisions, setAiDecisions] = useState([]);
   const [latestAnalysis, setLatestAnalysis] = useState(null);
   const [aiQuota, setAiQuota] = useState({
-    daily_total_limit: 20,
-    auto_reserved_count: 6,
+    daily_total_limit: 50,
+    auto_reserved_count: 36,
     manual_limit: 14,
     manual_used: 0,
     auto_used: 0,
     remaining_calls: 14,
-    schedule_hours: [0, 4, 8, 12, 16, 20],
+    schedule_hours: Array.from({ length: 24 }, (_, i) => i),
     next_scheduled_at: '12:00',
-    dailyTotalLimit: 20,
-    autoReservedCalls: 6,
+    dailyTotalLimit: 50,
+    autoReservedCalls: 36,
     manualDailyLimit: 14,
     manualUsedToday: 0,
     remainingManualCalls: 14,
-    scheduleHours: [0, 4, 8, 12, 16, 20],
+    scheduleHours: Array.from({ length: 24 }, (_, i) => i),
     nextAutoSlotLabel: '12:00',
   });
   const [isAiEvaluating, setIsAiEvaluating] = useState(false);
 
-  // 7. Streaming Briefings
+  // [Antigravity-Comment] 7. AI 시황 브리핑 SSE 스트리밍 상태 및 EventSource 참조(언마운트/재시작 시 정리용)
   const [aiBriefingText, setAiBriefingText] = useState('');
   const [isBriefingStreaming, setIsBriefingStreaming] = useState(false);
   const briefingStreamRef = useRef(null);
 
-  // 8. Lab & Replay State
+  // [Antigravity-Comment] 8. 가상 아레나 리더보드 및 30영업일 KRX 실데이터 백테스팅 상태
   const [leaderboard, setLeaderboard] = useState([]);
   const [isReplaying, setIsReplaying] = useState(false);
   const [replayResult, setReplayResult] = useState(null);
 
-  // 9. Stats State (실전 매매 전용 통계)
+  // [Antigravity-Comment] 9. 실전 매매 전용 성과 통계 상태 (기간 탭은 localStorage 'kis_stats_tab'에 영속화)
   const [statsModeFilter, setStatsModeFilter] = useState('REAL');
   const [statsPeriodTab, setStatsPeriodTab] = useState(
     () => localStorage.getItem('kis_stats_tab') || 'daily'
   );
   const [statsData, setStatsData] = useState(null);
 
-  // 10. News State
+  // [Antigravity-Comment] 10. 증시 뉴스 피드, 감성 카운트, 필터 및 AI 뉴스 심층 분석 스트리밍 상태
   const [newsList, setNewsList] = useState([]);
   const [newsCounts, setNewsCounts] = useState({ total: 0, bullish: 0, bearish: 0, neutral: 0 });
   const [newsPagination, setNewsPagination] = useState({ page: 1, limit: 50, total: 0, totalPages: 1 });
@@ -127,7 +193,7 @@ export default function App() {
   const [aiNewsText, setAiNewsText] = useState('');
   const newsStreamRef = useRef(null);
 
-  // 11. Budget & Settings State
+  // [Antigravity-Comment] 11. 계좌 잔고, 가상/실전 예산 배분, 브로커 키 설정, 구매 우선순위 및 리스크 가드 상태
   const [accountBalance, setAccountBalance] = useState(null);
   const [budgetSettings, setBudgetSettings] = useState({
     virtualTotalBudget: 10000000,
@@ -143,20 +209,24 @@ export default function App() {
     has_toss_keys: false,
     has_gemini_key: false,
   });
+  /** [Antigravity-Comment] 가용 예수금 소진 순서 기본값: 국내 온주 -> 미국 온주 -> 미국 소수점 */
   const [purchasePriority, setPurchasePriority] = useState(['KR_UNIT', 'US_UNIT', 'US_FRACTIONAL']);
-  const [gatePasscode, setGatePasscode] = useState('sws@2129');
+  const [gatePasscodeMeta, setGatePasscodeMeta] = useState({ configured: true, isDefault: false });
   const [tunnelUrl, setTunnelUrl] = useState(null);
+  const [riskGuardStatus, setRiskGuardStatus] = useState(null);
 
-  // Active Trade Mode calculation
+  // [Antigravity-Comment] 현재 선택된 봇 객체 및 실효 거래 모드('REAL' | 'VIRTUAL') 파생 계산
   const selectedBot = bots.find((b) => b.bot_id === selectedBotId) || bots[0];
   const activeTradeMode = tradingModeFilter === 'AUTO'
     ? (selectedBot?.trade_mode || 'VIRTUAL')
     : tradingModeFilter;
 
   // ========================================================
-  // DATA FETCHING VIA API SERVICE LAYER
+  // [Antigravity-Comment] DATA FETCHING VIA API SERVICE LAYER
+  // - 백그라운드 폴링/SSE 트리거 시 UI를 깨뜨리지 않도록 조회 실패는 조용히 무시(`catch {}`)합니다.
   // ========================================================
 
+  /** [Antigravity-Comment] 서버 헬스/버전/브로커 연결 상태 조회 후 `healthData` 갱신 */
   const fetchHealth = useCallback(async () => {
     try {
       const data = await api.getHealth();
@@ -164,13 +234,18 @@ export default function App() {
     } catch {}
   }, []);
 
+  /**
+   * [Antigravity-Comment] 전체 퀀트 봇 목록 조회 및 초기 선택 상태 동기화
+   * - `arenaInitRef`로 최초 1회만 실전 선택 봇(1~3개, 없으면 상위 3개)으로 아레나 체크박스를 초기화합니다.
+   * - `selectedBotId`가 비어 있을 경우 실전 담당 봇 우선, 없으면 첫 번째 봇으로 기본 지정합니다.
+   */
   const fetchBots = useCallback(async () => {
     try {
       const data = await api.getBots();
       const botList = data.bots || [];
       setBots(botList);
 
-      // 5초 주기 폴링 시에도 사용자가 체크한 1~3개 봇 상태가 초기화되지 않도록 최초 1회만 동기화
+      // [Antigravity-Comment] 5초 주기 폴링 시에도 사용자가 체크한 1~3개 봇 상태가 초기화되지 않도록 최초 1회만 동기화
       if (!arenaInitRef.current && botList.length > 0) {
         const realSelected = botList.filter((b) => Number(b.is_real_selected) === 1).map((b) => b.bot_id);
         if (realSelected.length >= 1 && realSelected.length <= 3) {
@@ -189,6 +264,9 @@ export default function App() {
     } catch {}
   }, [selectedBotId]);
 
+  /**
+   * [Antigravity-Comment] 지정 거래 모드('REAL' | 'VIRTUAL' | 'ALL')의 최근 체결(최대 100건) 및 보유 포지션 병렬 조회
+   */
   const fetchTradesAndPositions = useCallback(async (mode = activeTradeMode) => {
     try {
       const params = (mode && mode !== 'ALL') ? { mode, limit: 100 } : { limit: 100 };
@@ -201,6 +279,10 @@ export default function App() {
     } catch {}
   }, [activeTradeMode]);
 
+  /**
+   * [Antigravity-Comment] 최근 AI 종목 판단 15건 및 시황 브리핑/쿼터 상태 동기화
+   * - 브리핑 SSE 스트리밍 진행 중(`isBriefingStreaming === true`)에는 수신 중인 텍스트를 덮어쓰지 않습니다.
+   */
   const fetchAiDecisions = useCallback(async () => {
     try {
       const data = await api.getAiDecisions(15);
@@ -217,6 +299,9 @@ export default function App() {
     } catch {}
   }, [isBriefingStreaming]);
 
+  /**
+   * [Antigravity-Comment] 예산 설정, 시스템 설정(터널 URL, 브로커 키, 구매 우선순위, 패스코드 메타), 실계좌 잔고를 병렬 조회
+   */
   const fetchSettingsAndBalance = useCallback(async () => {
     try {
       const [budgetData, settingsData, balanceData] = await Promise.all([
@@ -240,12 +325,14 @@ export default function App() {
           }
         } catch (e) {}
       }
-      if (settingsData.settings?.gate_passcode) {
-        setGatePasscode(settingsData.settings.gate_passcode);
-      }
+      setGatePasscodeMeta({
+        configured: settingsData.gate_passcode_configured !== false,
+        isDefault: Boolean(settingsData.gate_passcode_is_default),
+      });
     } catch {}
   }, []);
 
+  /** [Antigravity-Comment] 가상 경쟁 아레나 11대 봇 수익률 리더보드 조회 */
   const fetchLeaderboard = useCallback(async () => {
     try {
       const data = await api.getLeaderboard();
@@ -253,6 +340,7 @@ export default function App() {
     } catch {}
   }, []);
 
+  /** [Antigravity-Comment] 전략군별 주간 자동 로테이션 상태 및 최근 실행 요약 조회 */
   const fetchWeeklyRotationStatus = useCallback(async () => {
     try {
       const data = await api.getWeeklyRotationStatus();
@@ -262,6 +350,17 @@ export default function App() {
     } catch {}
   }, []);
 
+  /** [Antigravity-Comment] 통합 리스크 가드(일일 실전 킬스위치, 종목별 쿨다운 등) 상태 조회 */
+  const fetchRiskGuardStatus = useCallback(async () => {
+    try {
+      const data = await api.getRiskGuardStatus();
+      if (data && data.killSwitch) {
+        setRiskGuardStatus(data);
+      }
+    } catch {}
+  }, []);
+
+  /** [Antigravity-Comment] 실전 매매 전용 기간별 통계(`daily` | `weekly` | `monthly`) 조회 */
   const fetchStats = useCallback(async (mode = 'REAL', period = statsPeriodTab) => {
     try {
       const data = await api.getStats('REAL', period);
@@ -269,6 +368,9 @@ export default function App() {
     } catch {}
   }, [statsPeriodTab]);
 
+  /**
+   * [Antigravity-Comment] 검색어/감성태그/기간 필터를 적용해 증시 뉴스 목록(페이지당 50건) 조회
+   */
   const fetchNews = useCallback(async (page = 1) => {
     try {
       const params = { page: String(page), limit: '50' };
@@ -284,25 +386,83 @@ export default function App() {
     } catch {}
   }, [newsQuery, selectedTag, startDate, endDate]);
 
-  // Initial Data Load & Polling
+  // [Antigravity-Comment] 최초 마운트 시 초기 설정(온보딩) 완료 여부 점검: 미초기화 컨테이너면 이전 브라우저 캐시 세션을 비우고 5단계 마법사로 진입
   useEffect(() => {
-    if (!isAuthenticated) return;
+    let cancelled = false;
+    api.getOnboardingStatus()
+      .then((data) => {
+        if (cancelled) return;
+        setOnboardingStatus(data);
+        if (data?.onboardingRequired) {
+          clearGateSessionStorage();
+          setIsAuthenticated(false);
+          setOnboardingRequired(true);
+        } else {
+          setOnboardingRequired(false);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setOnboardingChecked(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // [Antigravity-Comment] 전역 API 401 인증 만료 이벤트(`kis:auth-expired`) 구독: 발생 시 즉시 로컬 스토리지 정리 후 게이트 잠금
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      clearGateSessionStorage();
+      setIsAuthenticated(false);
+    };
+    window.addEventListener('kis:auth-expired', handleAuthExpired);
+    return () => window.removeEventListener('kis:auth-expired', handleAuthExpired);
+  }, []);
+
+  // [Antigravity-Comment] 인증 완료 시 초기 데이터 일괄 로드 및 10초 주기 헬스/리스크가드 백그라운드 폴링 시작
+  // - 언마운트/로그아웃 시 타이머 및 진행 중인 AI SSE 스트림을 정리하여 메모리 누수를 방지합니다.
+  useEffect(() => {
+    if (!onboardingChecked || onboardingRequired || !isAuthenticated) return;
+
+    let cancelled = false;
+    // [Antigravity-Comment] localStorage는 통과했더라도 서버 쿠키 세션이 무효일 수 있으므로 백엔드 세션 이중 확인
+    api.getSessionStatus()
+      .then((session) => {
+        if (cancelled) return;
+        if (session?.onboardingRequired) {
+          clearGateSessionStorage();
+          setIsAuthenticated(false);
+          setOnboardingRequired(true);
+          return;
+        }
+        if (!session?.authenticated) {
+          clearGateSessionStorage();
+          setIsAuthenticated(false);
+        }
+      })
+      .catch(() => {});
 
     fetchHealth();
     fetchBots();
     fetchAiDecisions();
     fetchSettingsAndBalance();
     fetchWeeklyRotationStatus();
+    fetchRiskGuardStatus();
 
-    const healthInterval = setInterval(fetchHealth, 10000);
+    const healthInterval = setInterval(() => {
+      fetchHealth();
+      fetchRiskGuardStatus();
+    }, 10000);
     return () => {
+      cancelled = true;
       clearInterval(healthInterval);
       if (briefingStreamRef.current) briefingStreamRef.current.close();
       if (newsStreamRef.current) newsStreamRef.current.close();
     };
-  }, [isAuthenticated, fetchHealth, fetchBots, fetchAiDecisions, fetchSettingsAndBalance, fetchWeeklyRotationStatus]);
+  }, [onboardingChecked, onboardingRequired, isAuthenticated, fetchHealth, fetchBots, fetchAiDecisions, fetchSettingsAndBalance, fetchWeeklyRotationStatus, fetchRiskGuardStatus]);
 
-  // 자정(00:00 KST) 날짜 변경 및 보안 세션 만료 감시 타이머 (날짜가 바뀌면 즉시 인증 화면으로 이동)
+  // [Antigravity-Comment] 자정(00:00 KST) 날짜 변경 및 보안 세션 만료 감시 타이머 (5초 주기 + 창 포커스/탭 복귀 시 즉시 체크)
   useEffect(() => {
     if (!isAuthenticated) return;
 
@@ -328,9 +488,104 @@ export default function App() {
     };
   }, [isAuthenticated]);
 
-  // Dynamic Content Polling per Tab
+  /** [Antigravity-Comment] 대시보드 실시간 SSE 연결 여부 (true면 폴링 주기를 30초로 완화, false면 5초 폴백) */
+  const [sseConnected, setSseConnected] = useState(false);
+
+  // [Antigravity-Comment] Realtime SSE Dashboard Push Stream (지수 백오프 자동 재연결: 1s -> 2s -> ... -> 최대 30s)
+  useEffect(() => {
+    if (!isAuthenticated || typeof EventSource === 'undefined') {
+      setSseConnected(false);
+      return;
+    }
+
+    let es = null;
+    let reconnectTimer = null;
+    let retryDelayMs = 1000;
+    let closed = false;
+
+    const connect = () => {
+      if (closed) return;
+      try {
+        es = api.createEventsStream();
+      } catch (_) {
+        setSseConnected(false);
+        return;
+      }
+
+      // [Antigravity-Comment] 연결 성공 시 지수 백오프 대기 시간 초기화
+      es.addEventListener('connected', () => {
+        retryDelayMs = 1000;
+        setSseConnected(true);
+      });
+
+      // [Antigravity-Comment] 매수/매도 체결 이벤트 수신 시 해당 모드의 포지션·체결·봇 상태·(가상 시 리더보드 / 통계 탭 시 통계) 즉시 갱신
+      es.addEventListener('trade_executed', (evt) => {
+        try {
+          const data = JSON.parse(evt.data || '{}');
+          const mode = data?.payload?.mode || (activeMenu === 'VIRTUAL_ARENA' || activeMenu === 'LAB' ? 'VIRTUAL' : 'REAL');
+          fetchTradesAndPositions(mode);
+          fetchBots();
+          if (mode === 'VIRTUAL') fetchLeaderboard();
+          if (activeMenu === 'STATS') fetchStats('REAL', statsPeriodTab);
+        } catch (_) {}
+      });
+
+      // [Antigravity-Comment] 현재가 평가손익/포지션 변동 이벤트 수신 시 해당 모드 포지션 테이블 즉시 갱신
+      es.addEventListener('positions_updated', (evt) => {
+        try {
+          const data = JSON.parse(evt.data || '{}');
+          const mode = data?.payload?.mode || (activeMenu === 'VIRTUAL_ARENA' || activeMenu === 'LAB' ? 'VIRTUAL' : 'REAL');
+          fetchTradesAndPositions(mode);
+        } catch (_) {}
+      });
+
+      // [Antigravity-Comment] 봇 상태/로테이션/설정 변경 이벤트 수신 시 봇 목록 및 주간 로테이션 상태 동기화
+      es.addEventListener('bots_updated', () => {
+        fetchBots();
+        fetchWeeklyRotationStatus();
+      });
+
+      // [Antigravity-Comment] AI 시장 판단 갱신 이벤트
+      es.addEventListener('ai_updated', () => {
+        fetchAiDecisions();
+      });
+
+      // [Antigravity-Comment] 킬스위치 발동/해제 이벤트 수신 시 봇·헬스·리스크가드 배너 즉시 동기화
+      es.addEventListener('kill_switch_updated', () => {
+        fetchBots();
+        fetchHealth();
+        fetchRiskGuardStatus();
+      });
+
+      // [Antigravity-Comment] SSE 연결 끊김 시 기존 EventSource 정리 후 2배 지수 백오프(상한 30초)로 재연결 예약
+      es.onerror = () => {
+        setSseConnected(false);
+        if (es) {
+          es.close();
+          es = null;
+        }
+        if (!closed) {
+          const wait = retryDelayMs;
+          retryDelayMs = Math.min(30000, retryDelayMs * 2);
+          reconnectTimer = setTimeout(connect, wait);
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      closed = true;
+      setSseConnected(false);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (es) es.close();
+    };
+  }, [isAuthenticated, activeMenu, statsPeriodTab, fetchTradesAndPositions, fetchBots, fetchLeaderboard, fetchStats, fetchAiDecisions, fetchWeeklyRotationStatus, fetchHealth]);
+
+  // [Antigravity-Comment] 활성 탭별 동적 데이터 동기화 및 폴백 폴링 (SSE 연결 시 30초 저빈도 백업 동기화, 미연결 시 5초 폴백)
   useEffect(() => {
     if (!isAuthenticated) return;
+    const pollIntervalMs = sseConnected ? 30000 : 5000;
 
     if (activeMenu === 'REAL_TRADING' || activeMenu === 'TRADING') {
       fetchTradesAndPositions('REAL');
@@ -339,7 +594,7 @@ export default function App() {
         fetchTradesAndPositions('REAL');
         fetchBots();
         fetchAiDecisions();
-      }, 5000);
+      }, pollIntervalMs);
       return () => clearInterval(tInterval);
     }
 
@@ -352,7 +607,7 @@ export default function App() {
         fetchBots();
         fetchLeaderboard();
         fetchWeeklyRotationStatus();
-      }, 5000); // 11대 퀀트 봇 가상 아레나 5초 주기 자동 갱신
+      }, pollIntervalMs);
       return () => clearInterval(labInterval);
     }
 
@@ -364,12 +619,14 @@ export default function App() {
       fetchNews(1);
       fetchAiDecisions();
     }
-  }, [isAuthenticated, activeMenu, activeTradeMode, statsModeFilter, statsPeriodTab, fetchTradesAndPositions, fetchBots, fetchLeaderboard, fetchStats, fetchNews]);
+  }, [isAuthenticated, sseConnected, activeMenu, activeTradeMode, statsModeFilter, statsPeriodTab, fetchTradesAndPositions, fetchBots, fetchLeaderboard, fetchStats, fetchNews, fetchAiDecisions, fetchWeeklyRotationStatus]);
 
   // ========================================================
-  // USER ACTION HANDLERS & CONFIRMATION ALERTS
+  // [Antigravity-Comment] USER ACTION HANDLERS & CONFIRMATION ALERTS
+  // - 실전 매매, 초기화, 설정 저장 등 영향이 큰 액션은 반드시 `Modal` 확인(`type: 'confirm'`) 단계를 거친 뒤 API를 호출합니다.
   // ========================================================
 
+  /** [Antigravity-Comment] 수동/AI 매매 확인 모달에서 종목 코드를 사람이 읽기 쉬운 한글/영문 명칭으로 매핑하는 사전 */
   const CANDIDATE_NAMES = {
     '005930': '삼성전자',
     '000660': 'SK하이닉스',
@@ -386,18 +643,34 @@ export default function App() {
     '041510': '에스엠',
     '028300': 'HLB',
     '259960': '크래프톤',
+    '381170': 'TIGER 미국테크TOP10',
+    '379810': 'KODEX 미국나스닥100',
     AAPL: '애플 (Apple)',
     NVDA: '엔비디아 (NVIDIA)',
     TSLA: '테슬라 (Tesla)',
     MSFT: '마이크로소프트 (Microsoft)',
+    AMZN: '아마존 (Amazon)',
+    GOOGL: '알파벳A (Alphabet)',
+    META: '메타 (Meta)',
+    AVGO: '브로드컴 (Broadcom)',
+    AMD: 'AMD',
     QQQ: 'Invesco QQQ ETF',
+    SPY: 'SPDR S&P500 ETF',
+    XLK: 'SPDR 기술주 ETF (XLK)',
+    SMH: 'VanEck 반도체 ETF (SMH)',
+    MAGS: 'Roundhill M7 빅테크 ETF (MAGS)',
     SBUX: '스타벅스 (Starbucks)',
   };
 
+  /**
+   * [Antigravity-Comment] 봇 제어 액션 통합 핸들러
+   * @param {'START'|'STOP'|'TOGGLE_MODE'|'RESET_VIRTUAL'|'RESET_VIRTUAL_ALL'} action - 실행할 제어 명령
+   * @param {object} [extra={}] - 추가 파라미터
+   */
   const handleBotAction = async (action, extra = {}) => {
     if (!selectedBotId && action !== 'RESET_VIRTUAL_ALL') return;
 
-    // 1. 가상 계좌 리셋 시 확인 Alert 모달
+    // [Antigravity-Comment] 1. 가상 계좌 단일/전체 리셋: 초기 자본금 100만 원으로 원복하는 파괴적 작업이므로 위험 확인 모달 표시
     if (action === 'RESET_VIRTUAL' || action === 'RESET_VIRTUAL_ALL') {
       const isAll = action === 'RESET_VIRTUAL_ALL';
       setModalInfo({
@@ -406,7 +679,7 @@ export default function App() {
         confirmText: '⚠️ 초기화 진행',
         title: isAll ? '⚠️ 가상 전체 초기화 및 새로 시작' : '⚠️ 가상 계좌 초기화',
         message: isAll
-          ? '모든 가상 봇(10개)의 보유 포지션 및 누적 거래내역이 완전히 삭제됩니다.\n\n각 봇의 초기 자본금이 100만 원(총 1,000만 원)으로 재설정되며, 모든 성과 지표(누적 수익률, 실현 손익금, 승률, 익절/손절)가 0으로 초기화된 상태에서 새로운 자율 퀀트 경쟁을 시작합니다.\n\n정말 가상 데이터를 전체 초기화하시겠습니까?'
+          ? `모든 가상 봇(${bots.length || 11}개)의 보유 포지션 및 누적 거래내역이 완전히 삭제됩니다.\n\n각 봇의 초기 자본금이 100만 원(총 ${((bots.length || 11) * 100).toLocaleString()}만 원)으로 재설정되며, 모든 성과 지표(누적 수익률, 실현 손익금, 승률, 익절/손절)가 0으로 초기화된 상태에서 새로운 자율 퀀트 경쟁을 시작합니다.\n\n정말 가상 데이터를 전체 초기화하시겠습니까?`
           : `[${selectedBot?.nickname || selectedBot?.name}]의 모든 가상 보유 포지션과 지금까지 거래한 내역이 모두 삭제됩니다.\n\n초기 자본금(100만 원)으로 원복되어 처음부터 새롭게 거래를 시작합니다.\n\n정말 초기화하시겠습니까?`,
         onConfirm: async () => {
           try {
@@ -427,6 +700,7 @@ export default function App() {
       return;
     }
 
+    /** [Antigravity-Comment] START/STOP/TOGGLE_MODE 실제 API 실행 및 관련 상태 재동기화 내부 헬퍼 */
     const executeAction = async () => {
       try {
         const res = await api.botAction(selectedBotId, action, extra);
@@ -450,7 +724,7 @@ export default function App() {
     const isReal = selectedBot?.is_real_selected === 1 || selectedBot?.trade_mode === 'REAL';
     const botName = selectedBot ? `${selectedBot.name} (${selectedBot.nickname})` : selectedBotId;
 
-    // 실전매매 / 가상매매 거래중지 시 반드시 실행 전 confirm 모달
+    // [Antigravity-Comment] 실전매매 / 가상매매 거래중지 시 반드시 실행 전 confirm 모달
     if (action === 'STOP') {
       setModalInfo({
         type: 'confirm',
@@ -467,7 +741,7 @@ export default function App() {
       return;
     }
 
-    // 실전매매 / 가상매매 거래시작(실행) 시 반드시 실행 전 confirm 모달
+    // [Antigravity-Comment] 실전매매 / 가상매매 거래시작(실행) 시 반드시 실행 전 confirm 모달
     if (action === 'START') {
       setModalInfo({
         type: 'confirm',
@@ -484,6 +758,7 @@ export default function App() {
       return;
     }
 
+    // [Antigravity-Comment] 거래 모드(VIRTUAL <-> REAL) 전환 시 확인 모달
     if (action === 'TOGGLE_MODE') {
       const nextMode = selectedBot?.trade_mode === 'VIRTUAL' ? '실전 매매 (REAL)' : '가상 매매 (VIRTUAL)';
       setModalInfo({
@@ -500,8 +775,15 @@ export default function App() {
     executeAction();
   };
 
+  /** [Antigravity-Comment] 아레나에서 전체 가상 계좌 초기화 버튼 클릭 시 위임 래퍼 */
   const handleResetVirtualAll = () => handleBotAction('RESET_VIRTUAL_ALL');
 
+  /**
+   * [Antigravity-Comment] 가상 아레나에서 선택한 1~3개 봇을 실전 거래 담당으로 확정 지정
+   * - 전략군 구성(BREAKOUT/TREND/REVERSION) 요약과 탈락 봇의 미청산 포지션 책임 청산(Position Stickiness) 안내를 모달에 미리 표시합니다.
+   * - 확정 시 투자금 배분 비율 설정을 위해 자동으로 `SETTINGS` 탭으로 이동합니다.
+   * @param {string[]} selectedBotIds - 선택된 1~3개 봇 ID 배열
+   */
   const handleSelectRealBots = async (selectedBotIds) => {
     if (!Array.isArray(selectedBotIds) || selectedBotIds.length < 1 || selectedBotIds.length > 3) {
       setModalInfo({
@@ -512,7 +794,7 @@ export default function App() {
       return;
     }
 
-    if (isSelectingRealBots) return; // 더블클릭 중복 요청 방지
+    if (isSelectingRealBots) return; // [Antigravity-Comment] 더블클릭 중복 요청 방지
 
     const count = selectedBotIds.length;
     const selectedBotObjs = selectedBotIds.map((id) => bots.find((x) => x.bot_id === id)).filter(Boolean);
@@ -528,7 +810,8 @@ export default function App() {
     const famCounts = summarizeFamilyCounts(selectedBotObjs);
     const familyBreakdownText = `\n\n[선택 조합 전략군 구성]\n• 🚀 돌파·모멘텀(BREAKOUT): ${famCounts.BREAKOUT}개\n• 📈 추세·수급(TREND): ${famCounts.TREND}개\n• 🎯 평균회귀·스캘핑(REVERSION): ${famCounts.REVERSION}개`;
 
-    // Position Stickiness 미리보기: 선택 해제되는 봇 중 미청산 포지션이 있으면 이관하지 않고 원 소유 봇이 끝까지 책임 청산
+    // [Antigravity-Comment] Position Stickiness 미리보기: 기존 실전 봇 중 이번에 제외되는 봇에 미청산 포지션이 있으면
+    // 타 봇으로 이관하지 않고 원 소유 봇이 청산 수식으로 끝까지 책임 청산함을 사전에 고지합니다.
     const labelOf = (id) => {
       const b = bots.find((x) => x.bot_id === id);
       if (!b) return id;
@@ -593,6 +876,10 @@ export default function App() {
     });
   };
 
+  /**
+   * [Antigravity-Comment] 3대 전략군(BREAKOUT/TREND/REVERSION)별 최근 7일 시가평가·승률 1위 봇 즉시 수동 로테이션
+   * - 가동 승계(기존 실전 봇 가동 중이면 선출 3개 봇 자동 가동) 및 Position Stickiness 정책을 포함합니다.
+   */
   const handleRotateWeeklyTopBots = () => {
     if (isRotatingWeekly) return;
     setModalInfo({
@@ -646,6 +933,7 @@ export default function App() {
     });
   };
 
+  /** [Antigravity-Comment] 매주 월요일 08:30 KST 주간 자동 로테이션 스케줄러 활성/비활성 토글 */
   const handleToggleWeeklyAuto = async () => {
     try {
       const nextEnabled = !weeklyRotation.enabled;
@@ -661,6 +949,9 @@ export default function App() {
     }
   };
 
+  /**
+   * [Antigravity-Comment] 개별 실전 봇의 자동매매 가동(`is_real_running`) ON/OFF 확인 모달 및 API 호출
+   */
   const handleRealToggle = (botId, isRealRunning) => {
     const targetBot = bots.find((b) => b.bot_id === botId);
     const botName = targetBot ? `${targetBot.name} (${targetBot.nickname})` : botId;
@@ -690,6 +981,9 @@ export default function App() {
     });
   };
 
+  /**
+   * [Antigravity-Comment] 설정 화면에서 입력한 실전 총 투자 예산 및 봇별 배분 비율(%) 저장 후 `REAL_TRADING` 탭으로 이동
+   */
   const handleSaveRealAllocation = (totalBudget, allocs) => {
     const summary = allocs
       .map((a) => {
@@ -726,11 +1020,15 @@ export default function App() {
     });
   };
 
+  /**
+   * [Antigravity-Comment] 선택 봇 기준 수동 즉시 매수/매도 주문 집행 (실전 봇이면 Python 실전 주문, 가상 봇이면 모의 체결)
+   */
   const handleVirtualTradeTest = async (side, stockCode = selectedStockCode) => {
     if (!selectedBotId) return;
 
     const code = stockCode;
     const stockName = CANDIDATE_NAMES[code] || code;
+    // [Antigravity-Comment] 영문/점(.)으로만 구성된 티커는 미국주식, 숫자 6자리는 국내 KRX 종목으로 판별
     const isUs = /^[A-Za-z.]+$/.test(code);
     const isReal = selectedBot?.is_real_selected === 1 || selectedBot?.trade_mode === 'REAL';
     const sideText = side === 'BUY' ? '🛒 실전 매수' : '📉 실전 매도';
@@ -774,6 +1072,9 @@ export default function App() {
     });
   };
 
+  /**
+   * [Antigravity-Comment] 보유 포지션 테이블에서 특정 포지션 즉시 시장가 청산(매도)
+   */
   const handleSellPosition = async (positionId, botId) => {
     const targetBot = botId || selectedBotId;
     const targetPos = positions.find((p) => p.id === positionId);
@@ -809,8 +1110,13 @@ export default function App() {
     });
   };
 
+  /**
+   * [Antigravity-Comment] Gemini AI 실시간 시장 진단 및 선택적 Python 즉시 주문 실행
+   * - 사전 가드: 금일 수동 무료 API 잔여 호출 수(`remainingManualCalls`)가 0 이하이면 호출을 차단하고 안내 모달을 띄웁니다.
+   * - `executeTrade === true`일 때는 브로커 실주문 가능성을 고지하는 confirm 모달을 먼저 거칩니다.
+   */
   const handleAiEvaluateAndTrade = async (executeTrade = false, targetCode = null) => {
-    // 잔여 무료 API 호출 건수가 0이면 모달 팝업 표시 후 차단
+    // [Antigravity-Comment] 잔여 무료 API 호출 건수가 0이면 모달 팝업 표시 후 차단
     if ((aiQuota?.remainingManualCalls ?? 14) <= 0) {
       setModalInfo({
         title: '무료 API 호출 한도 안내',
@@ -882,7 +1188,7 @@ export default function App() {
       }
     };
 
-    // 파이썬 즉시 매매 실행 시 확인 Alert 모달
+    // [Antigravity-Comment] 파이썬 즉시 매매 실행 시 확인 Alert 모달
     if (executeTrade) {
       setModalInfo({
         type: 'confirm',
@@ -900,27 +1206,30 @@ export default function App() {
     proceedAiTrade();
   };
 
+  /**
+   * [Antigravity-Comment] 과거 30영업일(+65일 워밍업) KRX 일봉 실데이터 기반 11대 퀀트 봇 고속 백테스팅 실행
+   */
   const handleFastReplay = async () => {
     setModalInfo({
       type: 'confirm',
       confirmColor: 'success',
-      confirmText: '⚡ 시뮬레이션 시작',
-      title: '⚡ 30영업일 고속 시뮬레이션 실행 확인',
-      message: '최근 30영업일 시장 데이터(코스피/코스닥/나스닥)를 기반으로 11대 퀀트 알고리즘의 성과 백테스팅 및 추천 봇 선별을 진행하시겠습니까?\n\n약 1~2초가 소요됩니다.',
+      confirmText: '📊 실데이터 백테스팅 시작',
+      title: '📊 과거 30영업일 KRX 실데이터 백테스팅 실행 확인',
+      message: '실제 과거 30영업일 KRX 일봉 데이터(사전 65영업일 지표 워밍업 포함 총 95영업일 실제 차트)를 기반으로 11대 퀀트 알고리즘의 실전 정밀 백테스팅 및 가상 원장 반영을 진행하시겠습니까?\n\n약 1~2초가 소요됩니다.',
       onConfirm: async () => {
         setIsReplaying(true);
         setReplayResult(null);
         try {
           const res = await api.fastReplay(1000000);
           setReplayResult(res.result);
-          fetchLeaderboard();
+          await Promise.all([fetchBots(), fetchTradesAndPositions(), fetchLeaderboard()]);
           setModalInfo({
-            title: '고속 시뮬레이션 완료',
-            message: '최근 30영업일 시뮬레이션 분석이 완료되었습니다.\n\n아레나 하단의 성과 리포트와 최적 알고리즘 추천 내역을 확인해 주세요.',
+            title: '과거 30영업일 실데이터 백테스팅 완료',
+            message: '실제 과거 30영업일 KRX 일봉 차트 기반 백테스팅 및 가상 원장 반영이 완료되었습니다.\n\n11대 봇 리더보드와 체결 내역에서 실제 과거 거래 성적을 확인해 주세요.',
             type: 'success',
           });
         } catch (err) {
-          setModalInfo({ title: '시뮬레이션 실패', message: err.message, type: 'error' });
+          setModalInfo({ title: '백테스팅 실패', message: err.message, type: 'error' });
         } finally {
           setIsReplaying(false);
         }
@@ -928,6 +1237,7 @@ export default function App() {
     });
   };
 
+  /** [Antigravity-Comment] 가상 아레나 우수 봇 실전 승격 요청 */
   const handlePromoteBot = async (botId) => {
     try {
       const res = await api.botPromote(botId);
@@ -939,6 +1249,9 @@ export default function App() {
     }
   };
 
+  /**
+   * [Antigravity-Comment] 가상 매매 총 운용 예산 및 봇별 비율 저장 (미수정 봇 비율은 기본 10% 폴백)
+   */
   const handleSaveBudget = async () => {
     setModalInfo({
       type: 'confirm',
@@ -968,6 +1281,7 @@ export default function App() {
     });
   };
 
+  /** [Antigravity-Comment] 주식 구매 우선순위(KR_UNIT / US_UNIT / US_FRACTIONAL) JSON 직렬화 저장 */
   const handleSavePurchasePriority = async (newPriority) => {
     setModalInfo({
       type: 'confirm',
@@ -1002,6 +1316,10 @@ export default function App() {
     });
   };
 
+  /**
+   * [Antigravity-Comment] 특정 봇의 익절/손절/거래대금/수식 파라미터(`config_json`) 무중단 저장
+   * - 호출 컴포넌트(`SettingsPanel` 내 에디터)에서 에러 상태를 표시할 수 있도록 실패 시 에러를 rethrow합니다.
+   */
   const handleSaveBotConfig = async (botId, payload) => {
     try {
       const res = await api.saveBotStrategyConfig(botId, payload);
@@ -1026,6 +1344,7 @@ export default function App() {
     }
   };
 
+  /** [Antigravity-Comment] 개별 또는 전체('ALL') 봇 전략 파라미터를 팩토리 기본값으로 복원 */
   const handleResetBotConfig = async (botId = 'ALL') => {
     try {
       const res = await api.resetBotStrategyConfig(botId);
@@ -1052,8 +1371,10 @@ export default function App() {
     }
   };
 
+  /** [Antigravity-Comment] 시스템 보안 입장 코드(Passcode) 변경 저장 및 기본 코드('coin') 여부 메타 갱신 */
   const handleSaveGatePasscode = async (newPasscode) => {
-    if (!newPasscode || !newPasscode.trim()) {
+    const cleanCode = (newPasscode || '').trim();
+    if (!cleanCode) {
       setModalInfo({ title: '오류', message: '변경할 입장 코드를 입력해주세요.', type: 'error' });
       return;
     }
@@ -1062,14 +1383,14 @@ export default function App() {
       confirmColor: 'success',
       confirmText: '🔑 입장 코드 변경',
       title: '🔑 시스템 입장 코드(Passcode) 변경 확인',
-      message: `시스템 보안 입장 코드를 "${newPasscode.trim()}"(으)로 변경하시겠습니까?\n\n변경 후에는 새로운 입장 코드로 인증하셔야 시스템에 접속하실 수 있습니다.`,
+      message: '시스템 보안 입장 코드를 변경하시겠습니까?\n\n변경 후에는 새로운 입장 코드로 인증하셔야 시스템에 접속하실 수 있습니다.',
       onConfirm: async () => {
         try {
-          await api.saveSettings({ settings: { gate_passcode: newPasscode.trim() } });
-          setGatePasscode(newPasscode.trim());
+          await api.saveSettings({ settings: { gate_passcode: cleanCode } });
+          setGatePasscodeMeta({ configured: true, isDefault: cleanCode === 'coin' });
           setModalInfo({
             title: '입장 코드 변경 완료',
-            message: `시스템 보안 입장 코드가 "${newPasscode.trim()}"(으)로 성공적으로 변경되었습니다.`,
+            message: '시스템 보안 입장 코드가 안전하게 변경되었습니다.',
             type: 'success',
           });
           await fetchSettingsAndBalance();
@@ -1080,19 +1401,20 @@ export default function App() {
     });
   };
 
+  /** [Antigravity-Comment] 증권사 Open API · Gemini · 로컬 Ollama AI 연동 키 설정 저장 */
   const handleSaveKeys = async (form, onSuccess) => {
     setModalInfo({
       type: 'confirm',
       confirmColor: 'success',
       confirmText: '🔑 설정 저장',
-      title: '🔑 API 인증키 변경 확인',
-      message: '입력하신 신규 증권사 Open API 및 Gemini API 키 설정을 저장하시겠습니까?\n\n기존 설정 파일이 갱신됩니다.',
+      title: '🔑 API / AI 연동 설정 변경 확인',
+      message: '입력하신 증권사 Open API · Gemini · 로컬 Ollama AI 설정을 저장하시겠습니까?\n\n기존 설정 파일이 갱신됩니다.',
       onConfirm: async () => {
         try {
           const res = await api.saveSettings({ brokerConfig: form });
-          setModalInfo({ title: '키 갱신 완료', message: res.message, type: 'success' });
+          setModalInfo({ title: '설정 갱신 완료', message: res.message, type: 'success' });
           if (onSuccess) onSuccess();
-          fetchSettingsAndBalance();
+          await Promise.all([fetchSettingsAndBalance(), fetchHealth()]);
         } catch (err) {
           setModalInfo({ title: '오류', message: err.message, type: 'error' });
         }
@@ -1100,6 +1422,7 @@ export default function App() {
     });
   };
 
+  /** [Antigravity-Comment] PostgreSQL DB 및 거래 원장 JSON 백업 파일 다운로드 트리거 */
   const handleExportBackup = () => {
     setModalInfo({
       type: 'confirm',
@@ -1118,6 +1441,7 @@ export default function App() {
     });
   };
 
+  /** [Antigravity-Comment] 사용자 수동 요청으로 실전 계좌 잔고/예수금 즉시 재동기화 */
   const handleUserRefreshBalance = async () => {
     try {
       await fetchSettingsAndBalance();
@@ -1131,6 +1455,7 @@ export default function App() {
     }
   };
 
+  /** [Antigravity-Comment] 사용자 수동 요청으로 아레나 리더보드 및 봇 수익률 즉시 갱신 */
   const handleUserRefreshLeaderboard = async () => {
     try {
       await Promise.all([fetchLeaderboard(), fetchBots()]);
@@ -1144,6 +1469,10 @@ export default function App() {
     }
   };
 
+  /**
+   * [Antigravity-Comment] 로컬 백업 JSON 파일을 FileReader로 읽어 `/api/backup/import`로 DB 원장 복원
+   * - 401 응답 시 일반 API 래퍼와 동일하게 `kis:auth-expired` 이벤트를 발행합니다.
+   */
   const handleImportBackup = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1155,9 +1484,13 @@ export default function App() {
           const parsed = JSON.parse(evt.target.result);
           const res = await fetch('/api/backup/import', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(parsed),
           });
+          if (res.status === 401) {
+            window.dispatchEvent(new CustomEvent('kis:auth-expired'));
+          }
           const data = await res.json();
           if (res.ok) {
             setModalInfo({ title: '복원 성공', message: data.message, type: 'success' });
@@ -1176,7 +1509,10 @@ export default function App() {
     }
   };
 
-  // Streaming Briefing handlers
+  /**
+   * [Antigravity-Comment] AI 실시간 시장 분석 & 봇 진단 SSE 스트리밍 시작
+   * - 토큰(`parsed.char`)을 누적 표시하다가 `parsed.done` 수신 시 쿼터/최신분석/판단목록을 일괄 갱신합니다.
+   */
   const handleStartBriefing = () => {
     if ((aiQuota?.remainingManualCalls ?? 14) <= 0) {
       setModalInfo({
@@ -1233,7 +1569,10 @@ export default function App() {
     };
   };
 
-  // Streaming News Analysis handlers
+  /**
+   * [Antigravity-Comment] 증시 뉴스 Gemini AI 심층 시황 분석 SSE 스트리밍 시작
+   * - 사용자 클릭 제스처 시점에 브라우저 웹 알림 권한을 선요청해 두고, 스트리밍 완료(`parsed.done`) 시 웹푸시 + 차임벨 알림을 발송합니다.
+   */
   const handleStartAiNews = () => {
     requestNotificationPermission();
 
@@ -1272,6 +1611,7 @@ export default function App() {
         if (parsed.done) {
           setIsAiNewsStreaming(false);
           es.close();
+          // [Antigravity-Comment] 분석 완료 시 백그라운드 웹푸시 알림 및 2음 차임벨 사운드 트리거
           sendMarketAnalysisPushNotification({
             title: '시황 분석이 끝났습니다',
             body: '수집된 증시 뉴스에 대한 Gemini AI 심층 시황 분석이 완료되었습니다.',
@@ -1295,32 +1635,173 @@ export default function App() {
     };
   };
 
-  // If Gate is locked, show Gate Passcode Screen
+  /**
+   * [Antigravity-Comment] 긴급 실전 정지(Daily Kill-Switch) 수동 발동 핸들러
+   * - 모든 신규 실전 매수(BUY)만 즉시 차단하며, 기존 실전 보유 포지션의 손절/익절 청산(SELL) 및 가상 아레나는 정상 유지됩니다.
+   */
+  const handleEmergencyKillSwitch = () => {
+    setModalInfo({
+      type: 'confirm',
+      confirmColor: 'danger',
+      confirmText: '🚨 긴급 실전 정지 발동',
+      title: '🚨 긴급 실전 정지(Kill-Switch) 발동 확인',
+      message:
+        '일일 실전 킬스위치(Daily Kill-Switch)를 즉시 발동하시겠습니까?\n\n' +
+        '• 차단 범위: 모든 실전 봇·AI·수동 실전 신규 매수(BUY) 주문 즉시 전면 차단\n' +
+        '• 보유 포지션 보호(Position Stickiness): 이미 보유 중인 REAL OPEN 포지션의 손절·익절·트레일링 스탑 감시 및 매도 청산(SELL)은 정상 유지됩니다.\n' +
+        '• 가상 경쟁 아레나(Track A)는 영향 없이 계속 가동됩니다.\n\n' +
+        '긴급 실전 정지를 발동하시겠습니까?',
+      onConfirm: async () => {
+        try {
+          const res = await api.toggleRiskGuardKillSwitch('ACTIVATE', '대시보드 수동 긴급 실전 정지');
+          if (res?.status) setRiskGuardStatus(res.status);
+          else await fetchRiskGuardStatus();
+          await fetchBots();
+          setModalInfo({
+            title: '🚨 긴급 실전 킬스위치 발동 완료',
+            message: res?.message || '모든 실전 신규 매수가 전면 차단되었습니다.',
+            type: 'warning',
+          });
+        } catch (err) {
+          setModalInfo({ title: '킬스위치 발동 실패', message: err.message, type: 'error' });
+        }
+      },
+    });
+  };
+
+  /**
+   * [Antigravity-Comment] 발동 중인 일일 실전 킬스위치 수동 해제 핸들러
+   * - 해제 시 다음 스케줄러 틱부터 신규 실전 매수 게이트가 복구되고 연속 주문 에러 카운터가 0으로 초기화됩니다.
+   */
+  const handleReleaseKillSwitch = () => {
+    setModalInfo({
+      type: 'confirm',
+      confirmColor: 'success',
+      confirmText: '🔓 킬스위치 해제',
+      title: '🔓 일일 실전 킬스위치 해제 확인',
+      message:
+        '발동 중인 일일 실전 킬스위치를 수동 해제하시겠습니까?\n\n' +
+        `• 현재 발동 사유: ${riskGuardStatus?.killSwitch?.reason || '일일 실전 킬스위치 발동 중'}\n` +
+        '• 해제 시 다음 스케줄러 틱부터 실전 신규 매수 게이트가 정상 복구되며 연속 주문 에러 카운터가 0으로 초기화됩니다.',
+      onConfirm: async () => {
+        try {
+          const res = await api.toggleRiskGuardKillSwitch('DEACTIVATE', '대시보드 수동 해제');
+          if (res?.status) setRiskGuardStatus(res.status);
+          else await fetchRiskGuardStatus();
+          await fetchBots();
+          setModalInfo({
+            title: '🔓 킬스위치 해제 완료',
+            message: res?.message || '일일 실전 킬스위치가 안전하게 해제되었습니다.',
+            type: 'success',
+          });
+        } catch (err) {
+          setModalInfo({ title: '킬스위치 해제 실패', message: err.message, type: 'error' });
+        }
+      },
+    });
+  };
+
+  // [Antigravity-Comment] 최초 실행 온보딩 상태 확인 전 로딩 표시 -> 미초기화 시 5단계 온보딩 마법사 -> 이후 보안 게이트 순으로 진입
+  if (!onboardingChecked) {
+    return (
+      <div className="gate-screen">
+        <div className="gate-card" style={{ textAlign: 'center' }}>
+          <div className="gate-icon">🐳</div>
+          <h1 className="gate-title">시스템 상태 확인 중...</h1>
+          <p className="gate-desc">초기 설정 및 보안 세션을 점검하고 있습니다.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (onboardingRequired) {
+    return (
+      <OnboardingWizard
+        status={onboardingStatus}
+        onCompleted={() => {
+          setOnboardingRequired(false);
+          setIsAuthenticated(true);
+        }}
+      />
+    );
+  }
+
   if (!isAuthenticated) {
     return <GateModal onAuthenticated={() => setIsAuthenticated(true)} />;
   }
 
   // ========================================================
-  // RENDER: MAIN APPLICATION (2:8 LAYOUT VIA styles.css)
+  // [Antigravity-Comment] RENDER: MAIN APPLICATION (2:8 LAYOUT VIA styles.css)
   // ========================================================
 
   return (
     <div className="app-container">
-      {/* 20% Sidebar */}
+      {/* [Antigravity-Comment] 좌측 20% 고정 사이드바 네비게이션 및 긴급 킬스위치/로그아웃 제어 */}
       <Header
         healthData={healthData}
         activeMenu={activeMenu}
         setActiveMenu={setActiveMenu}
+        botsCount={bots?.length || 11}
+        riskGuardStatus={riskGuardStatus}
+        onEmergencyKillSwitch={handleEmergencyKillSwitch}
+        onReleaseKillSwitch={handleReleaseKillSwitch}
         onLogout={() => {
+          api.logoutGate().catch(() => {});
           clearGateSessionStorage();
           setIsAuthenticated(false);
         }}
       />
 
-      {/* 80% Main Content Area */}
+      {/* [Antigravity-Comment] 우측 80% 메인 대시보드 콘텐츠 영역 */}
       <main className="main-content">
-        {/* ========================================================
-            MENU 1: 실전 매매 (선택된 1~3개 실전 봇 전용)
+        {/* [Antigravity-Comment] 전역 일일 실전 킬스위치 발동 시 상단에 상시 표시되는 긴급 경고 배너 */}
+        {riskGuardStatus?.killSwitch?.active && (
+          <div
+            style={{
+              background: 'linear-gradient(90deg, rgba(185, 28, 28, 0.92), rgba(153, 27, 27, 0.88))',
+              border: '1px solid rgba(248, 113, 113, 0.85)',
+              borderRadius: '10px',
+              padding: '14px 18px',
+              marginBottom: '16px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '12px',
+              flexWrap: 'wrap',
+              boxShadow: '0 4px 18px rgba(220, 38, 38, 0.35)',
+            }}
+          >
+            <div style={{ flex: 1, minWidth: '240px' }}>
+              <div style={{ fontSize: '14px', fontWeight: 800, color: '#fff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span>🚨 일일 실전 킬스위치 발동 중 — 신규 실전 매수 전면 차단</span>
+              </div>
+              <div style={{ fontSize: '12.5px', color: '#fecaca', marginTop: '4px', lineHeight: 1.45 }}>
+                • 사유: <strong>{riskGuardStatus.killSwitch.reason || '일일 리스크 한도 도달 또는 수동 긴급 정지'}</strong>
+                {riskGuardStatus.killSwitch.openPositionsCount > 0 && (
+                  <span> · 기존 실전 보유 {riskGuardStatus.killSwitch.openPositionsCount}건은 손절/익절 책임 청산 정상 유지</span>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn-action success"
+              style={{
+                padding: '8px 14px',
+                fontSize: '12.5px',
+                fontWeight: 700,
+                whiteSpace: 'nowrap',
+                background: '#065f46',
+                borderColor: '#34d399',
+                color: '#ecfdf5',
+              }}
+              onClick={handleReleaseKillSwitch}
+            >
+              🔓 킬스위치 해제
+            </button>
+          </div>
+        )}
+        {/* [Antigravity-Comment] ========================================================
+            MENU 1: 실전 매매 (선택된 1~3개 실전 봇 전용; 미지정 시 아레나 이동/상위 3개 자동 지정 온보딩 카드 표시)
             ======================================================== */}
         {(activeMenu === 'REAL_TRADING' || activeMenu === 'TRADING') && (() => {
           const selectedRealBots = bots.filter((b) => Number(b.is_real_selected) === 1);
@@ -1361,7 +1842,7 @@ export default function App() {
 
           return (
             <div>
-              {/* Top AI Real-time KR/US Market Analysis & Bot Diagnosis Accordion Card */}
+              {/* [Antigravity-Comment] 상단 AI 한·미 시장 실시간 시황 분석 및 봇 진단 배너 */}
               <MarketBanner
                 aiQuota={aiQuota}
                 onQuotaUpdate={setAiQuota}
@@ -1369,7 +1850,7 @@ export default function App() {
                 onRefreshAiDecisions={fetchAiDecisions}
               />
 
-              {/* Account Assets Summary Bar */}
+              {/* [Antigravity-Comment] 실전 계좌 자산 요약 및 배정 예산 바 */}
               <BudgetBar
                 tradingModeFilter="REAL"
                 setTradingModeFilter={() => {}}
@@ -1379,7 +1860,7 @@ export default function App() {
                 onRefreshBalance={handleUserRefreshBalance}
               />
 
-              {/* Real Bot Tabs & Action Controls & Metrics */}
+              {/* [Antigravity-Comment] 선택된 1~3개 실전 봇 탭 전환, 가동/중지 제어 및 주간 로테이션 컨트롤 카드 */}
               <BotCard
                 bots={selectedRealBots}
                 selectedBotId={currentRealBot?.bot_id}
@@ -1387,6 +1868,10 @@ export default function App() {
                 selectedBot={currentRealBot}
                 onBotAction={handleBotAction}
                 onRealToggle={handleRealToggle}
+                weeklyRotation={weeklyRotation}
+                isRotatingWeekly={isRotatingWeekly}
+                onRotateWeeklyTopBots={handleRotateWeeklyTopBots}
+                onToggleWeeklyAuto={handleToggleWeeklyAuto}
                 positionsCount={
                   positions.filter(
                     (p) =>
@@ -1397,7 +1882,7 @@ export default function App() {
                 activeTradeMode="REAL"
               />
 
-              {/* Hybrid Architecture Board (AI LLM Decisions & Python Executor) */}
+              {/* [Antigravity-Comment] AI LLM 판단 결과 & Python Core Executor 하이브리드 실행 보드 */}
               <HybridBoard
                 aiDecisions={aiDecisions}
                 latestAnalysis={latestAnalysis}
@@ -1406,14 +1891,14 @@ export default function App() {
                 onAiEvaluateAndTrade={handleAiEvaluateAndTrade}
               />
 
-              {/* Active Real Positions Table */}
+              {/* [Antigravity-Comment] 현재 보유 중인 실전 포지션 목록 및 즉시 청산(매도) 테이블 */}
               <PositionsTable
                 positions={positions.filter((p) => p.trade_mode === 'REAL')}
                 onSellPosition={handleSellPosition}
                 activeTradeMode="REAL"
               />
 
-              {/* Closed Real Trades History Table - 선택된 실전 봇의 체결 및 실현 손익 내역 */}
+              {/* [Antigravity-Comment] 선택된 실전 봇의 체결 및 실현 손익 내역 테이블 */}
               <TradesTable
                 trades={trades.filter(
                   (t) => t.trade_mode === 'REAL' && t.bot_id === currentRealBot?.bot_id
@@ -1427,8 +1912,8 @@ export default function App() {
           );
         })()}
 
-        {/* ========================================================
-            MENU 2: 가상 경쟁 아레나 (11대 퀀트 봇 상시 거래 및 랭킹)
+        {/* [Antigravity-Comment] ========================================================
+            MENU 2: 가상 경쟁 아레나 (11대 퀀트 봇 24시간 모의 경쟁, 백테스팅 및 실전 봇 선출)
             ======================================================== */}
         {(activeMenu === 'VIRTUAL_ARENA' || activeMenu === 'LAB') && (
           <LabPanel
@@ -1451,8 +1936,8 @@ export default function App() {
           />
         )}
 
-        {/* ========================================================
-            MENU 3: 통계 (실전 매매 전용)
+        {/* [Antigravity-Comment] ========================================================
+            MENU 3: 통계 (실전 매매 전용 일/주/월별 수익률 통계; 탭 상태는 localStorage 'kis_stats_tab' 영속화)
             ======================================================== */}
         {activeMenu === 'STATS' && (
           <StatsPanel
@@ -1466,8 +1951,15 @@ export default function App() {
           />
         )}
 
-        {/* ========================================================
-            MENU 4: 증시뉴스 & 공시
+        {/* [Antigravity-Comment] ========================================================
+            MENU 3-2: 해외 주식 배당 (키움 REST API 수동 증분 동기화 · 월별 추이 선그래프 · 50건 페이징 게시판)
+            ======================================================== */}
+        {activeMenu === 'OVERSEAS_DIVIDENDS' && (
+          <OverseasDividendPanel />
+        )}
+
+        {/* [Antigravity-Comment] ========================================================
+            MENU 4: 증시뉴스 & 공시 (검색/감성태그/기간 필터링 및 AI 심층 시황 분석)
             ======================================================== */}
         {activeMenu === 'NEWS' && (
           <NewsPanel
@@ -1504,12 +1996,13 @@ export default function App() {
           />
         )}
 
-        {/* ========================================================
-            MENU 5: 설정
+        {/* [Antigravity-Comment] ========================================================
+            MENU 5: 설정 (예산 배분, 11대 봇 전략 파라미터 튜닝, API 키, 백업/복원, 리스크 가드)
             ======================================================== */}
         {activeMenu === 'SETTINGS' && (
           <SettingsPanel
             appVersion={healthData?.version || (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.7')}
+            healthData={healthData}
             accountBalance={accountBalance}
             budgetSettings={budgetSettings}
             setBudgetSettings={setBudgetSettings}
@@ -1519,8 +2012,12 @@ export default function App() {
             brokerConfig={brokerConfig}
             purchasePriority={purchasePriority}
             setPurchasePriority={setPurchasePriority}
-            gatePasscode={gatePasscode}
+            gatePasscodeMeta={gatePasscodeMeta}
             tunnelUrl={tunnelUrl}
+            weeklyRotation={weeklyRotation}
+            isRotatingWeekly={isRotatingWeekly}
+            onRotateWeeklyTopBots={handleRotateWeeklyTopBots}
+            onToggleWeeklyAuto={handleToggleWeeklyAuto}
             onSavePasscode={handleSaveGatePasscode}
             onSavePriority={handleSavePurchasePriority}
             onSaveBudget={handleSaveBudget}
@@ -1531,10 +2028,15 @@ export default function App() {
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}
             onGoToArena={() => setActiveMenu('VIRTUAL_ARENA')}
+            onShowModal={setModalInfo}
+            riskGuardStatus={riskGuardStatus}
+            onRefreshRiskGuard={fetchRiskGuardStatus}
+            onEmergencyKillSwitch={handleEmergencyKillSwitch}
+            onReleaseKillSwitch={handleReleaseKillSwitch}
           />
         )}
 
-        {/* 4.3 푸터: 버전, Apache 2.0 라이선스 배지 및 투자 손실 법적 면책 조항 */}
+        {/* [Antigravity-Comment] 4.3 푸터: 버전, Apache 2.0 라이선스 배지 및 투자 손실 법적 면책 조항 */}
         <footer className="app-footer">
           <div className="app-footer-top">
             <span className="app-footer-badge" style={{ borderColor: 'rgba(56, 189, 248, 0.4)', color: '#38bdf8' }}>
@@ -1551,7 +2053,7 @@ export default function App() {
         </footer>
       </main>
 
-      {/* Modal Dialog */}
+      {/* [Antigravity-Comment] 전역 알림/확인 모달 다이얼로그 */}
       <Modal modalInfo={modalInfo} onClose={() => setModalInfo(null)} />
     </div>
   );

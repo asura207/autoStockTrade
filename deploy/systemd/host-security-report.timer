@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily Host Security Summary Report Timer
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

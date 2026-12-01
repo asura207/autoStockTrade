@@ -1,7 +1,29 @@
+/**
+ * [Antigravity-Comment]
+ * @file StatsPanel.jsx
+ * @description 실전 투자 성과 및 기간별 통계 탭의 최상위 컨테이너 컴포넌트.
+ *
+ * 아키텍처 내 위치:
+ * - 대시보드 내 '통계(Stats)' 탭의 루트 뷰로, 실전 매매(토스증권 실계좌) 전용 통계 전체를 조합한다.
+ *
+ * 주요 구성 및 의존 모듈:
+ * - `EquityCurveChart`: 상단 누적 수익곡선 및 최대 낙폭(MDD) 차트.
+ * - `MonthlyAssetSection`: 월별 보유 평가자산 스냅샷 및 증감 분석 섹션.
+ * - 자체 SVG 스플라인 선형 차트: 일간/주간/월간, 기간별/누적별, 14일/30일/전체 구간 전환 지원.
+ * - 기간별 성과 테이블, 종목별 수익 기여도 순위 테이블.
+ * - `AllTradesHistoryTable`: 최하단 20건 단위 실전 매매 원장 테이블.
+ */
 import React, { useState, useMemo, useRef, useCallback } from 'react';
 import AllTradesHistoryTable from './AllTradesHistoryTable';
 import MonthlyAssetSection from './MonthlyAssetSection';
+import EquityCurveChart from './EquityCurveChart';
 
+/**
+ * [Antigravity-Comment] 한국 표준시(Asia/Seoul, KST) 기준 오늘 날짜를 'YYYY-MM-DD' 문자열로 반환하는 헬퍼 함수
+ * - 사용자 PC의 로컬 타임존 설정과 무관하게 국내 증시 거래일 기준에 맞추기 위해 Intl.DateTimeFormat('en-CA')를 사용한다.
+ *
+ * @returns {string} KST 오늘 날짜 (예: '2026-11-25')
+ */
 function getTodayKstString() {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Seoul',
@@ -11,6 +33,12 @@ function getTodayKstString() {
   }).format(new Date());
 }
 
+/**
+ * [Antigravity-Comment] 'YYYY-MM-DD' 날짜 문자열로부터 연도 내 주차 식별 키('YYYY-Www')를 산출하는 헬퍼 함수
+ *
+ * @param {string} ymd - 'YYYY-MM-DD' 형식의 날짜 문자열
+ * @returns {string} 주차 키 (예: '2026-W48')
+ */
 function getWeekKeyFromDateStr(ymd) {
   const [y, m, day] = ymd.split('-').map(Number);
   const d = new Date(Date.UTC(y, m - 1, day));
@@ -19,6 +47,19 @@ function getWeekKeyFromDateStr(ymd) {
   return `${y}-W${String(weekNum).padStart(2, '0')}`;
 }
 
+/**
+ * [Antigravity-Comment] 거래가 없는 날짜/주/월도 누락 없이 0으로 채우고 누적 손익을 재계산하는 타임라인 정규화 함수
+ *
+ * 동작 흐름:
+ * 1. `baseDate`부터 KST 오늘(`todayKst`)까지 하루씩 UTC 날짜를 순회하며 period 단위('daily'|'weekly'|'monthly') 키를 Map에 0으로 초기화한다.
+ * 2. 백엔드에서 받은 `rawTimeline` 항목을 동일 키로 덮어쓴다(NaN은 0으로 폴백).
+ * 3. 오름차순 정렬 순서를 유지하며 `profitKrw`를 순차 누적(`running`)해 `cumulativeProfitKrw`를 일관되게 재산출한다.
+ *
+ * @param {Array<Object>} [rawTimeline=[]] - 백엔드에서 전달된 기간별 집계 배열
+ * @param {string} [period='daily'] - 집계 단위 ('daily' | 'weekly' | 'monthly')
+ * @param {string} [baseDate='2026-10-01'] - 타임라인 시작 기준일 ('YYYY-MM-DD')
+ * @returns {Array<Object>} 0-padding 및 누적 손익 재계산이 완료된 오름차순 타임라인 배열
+ */
 function buildZeroFilledTimeline(rawTimeline = [], period = 'daily', baseDate = '2026-10-01') {
   const todayKst = getTodayKstString();
   const map = new Map();
@@ -28,6 +69,7 @@ function buildZeroFilledTimeline(rawTimeline = [], period = 'daily', baseDate = 
   const cur = new Date(Date.UTC(startY, startM - 1, startD));
   const end = new Date(Date.UTC(endY, endM - 1, endD));
 
+  // [Antigravity-Comment] 기준일부터 오늘까지 전 구간을 순회하며 무거래 기간을 0원 기본 엔트리로 생성
   while (cur <= end) {
     const y = cur.getUTCFullYear();
     const m = String(cur.getUTCMonth() + 1).padStart(2, '0');
@@ -45,6 +87,7 @@ function buildZeroFilledTimeline(rawTimeline = [], period = 'daily', baseDate = 
       map.set(key, {
         period: key,
         profitKrw: 0,
+        returnPct: 0,
         cumulativeProfitKrw: 0,
         tradesCount: 0,
         winRate: 0,
@@ -53,14 +96,17 @@ function buildZeroFilledTimeline(rawTimeline = [], period = 'daily', baseDate = 
     cur.setUTCDate(cur.getUTCDate() + 1);
   }
 
+  // [Antigravity-Comment] 실제 거래 실적이 있는 기간 데이터를 Map에 병합
   if (Array.isArray(rawTimeline)) {
     for (const item of rawTimeline) {
       if (!item || !item.period) continue;
       const profit = Number(item.profitKrw);
+      const returnPct = Number(item.returnPct);
       const cumProfit = Number(item.cumulativeProfitKrw);
       map.set(item.period, {
         period: item.period,
         profitKrw: isNaN(profit) ? 0 : profit,
+        returnPct: isNaN(returnPct) ? 0 : returnPct,
         cumulativeProfitKrw: isNaN(cumProfit) ? 0 : cumProfit,
         tradesCount: Number(item.tradesCount || 0),
         winRate: Number(item.winRate || 0),
@@ -68,17 +114,26 @@ function buildZeroFilledTimeline(rawTimeline = [], period = 'daily', baseDate = 
     }
   }
 
+  // [Antigravity-Comment] 0으로 채워진 구간까지 포함해 누적 손익(running)이 끊기지 않도록 순차 합산
   let running = 0;
   return Array.from(map.values()).map((entry) => {
     running += (Number(entry.profitKrw) || 0);
     return {
       ...entry,
       profitKrw: Number(entry.profitKrw) || 0,
+      returnPct: Number(entry.returnPct) || 0,
       cumulativeProfitKrw: running,
     };
   });
 }
 
+/**
+ * [Antigravity-Comment] X축 기간 키 포맷터 (일간 모드의 'YYYY-MM-DD'는 'MM/DD'로 축약)
+ *
+ * @param {string} periodKey - 기간 키 문자열
+ * @param {string} periodMode - 집계 주기 ('daily' | 'weekly' | 'monthly')
+ * @returns {string} 화면 표시용 라벨
+ */
 function formatAxisLabel(periodKey, periodMode) {
   if (!periodKey) return '';
   if (periodMode === 'daily' && periodKey.length === 10) {
@@ -88,6 +143,15 @@ function formatAxisLabel(periodKey, periodMode) {
 }
 
 // 부드러운 스플라인 곡선 Path 생성 함수
+/**
+ * [Antigravity-Comment] 데이터 포인트 배열을 Catmull-Rom 기반 3차 베지어 곡선(SVG Path 'C')으로 변환하는 함수
+ *
+ * - 포인트가 0개면 빈 문자열, 1개면 점 이동('M'), 2개면 직선('L')을 반환한다.
+ * - 3개 이상일 때는 인접 4점(p0, p1, p2, p3)의 기울기(/ 6)로 제어점(cp1, cp2)을 구해 부드러운 곡선을 연결한다.
+ *
+ * @param {Array<{x: number, y: number}>} points - SVG 캔버스 좌표 포인트 배열
+ * @returns {string} SVG `<path d="...">` 문자열
+ */
 function createSmoothCurvePath(points) {
   if (!points || points.length === 0) return '';
   if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
@@ -112,6 +176,16 @@ function createSmoothCurvePath(points) {
   return path;
 }
 
+/**
+ * [Antigravity-Comment] 실전 투자 성과 및 기간별 통계 대시보드 패널 컴포넌트
+ *
+ * @param {Object} props
+ * @param {Object} props.statsData - 백엔드 통계 API 응답 객체 (`baseDate`, `timeline`, `monthlyAssets`, `totalProfitKrw`, `totalTrades`, `winRate`, `stockRanking`)
+ * @param {string} props.statsPeriodTab - 현재 선택된 기간 탭 ('daily' | 'weekly' | 'monthly')
+ * @param {Function} props.setStatsPeriodTab - 기간 탭 변경 setter (상위 상태 제어)
+ * @param {Array<Object>} [props.bots=[]] - 전체 봇 목록 (하단 실전 거래 원장의 봇 필터에 전달)
+ * @returns {JSX.Element} 통계 탭 전체 UI
+ */
 export default function StatsPanel({
   statsData,
   statsPeriodTab,
@@ -125,6 +199,7 @@ export default function StatsPanel({
   // 마우스 호버된 데이터 포인트 인덱스
   const [hoveredIndex, setHoveredIndex] = useState(null);
 
+  // [Antigravity-Comment] 선형 차트 <svg> DOM 폭 측정용 참조 및 KST 기준 오늘 날짜 캐시
   const svgRef = useRef(null);
   const todayKst = getTodayKstString();
 
@@ -135,6 +210,7 @@ export default function StatsPanel({
   );
 
   // 그래프에 표시할 타임라인 슬라이스
+  // [Antigravity-Comment] 일간('daily') 탭에서만 최근 14일/30일/전체 슬라이싱을 적용하고, 주간·월간은 전체 표시
   const chartTimeline = useMemo(() => {
     if (statsPeriodTab !== 'daily') return fullTimeline;
     if (dailyChartRange === '14d') return fullTimeline.slice(-14);
@@ -146,6 +222,7 @@ export default function StatsPanel({
   const tableTimeline = useMemo(() => [...fullTimeline].reverse(), [fullTimeline]);
 
   // SVG 뷰박스 및 레이아웃 제원
+  // [Antigravity-Comment] 0원 기준선(zeroY)이 플롯 영역의 수직 정중앙에 오도록 대칭 레이아웃 설정
   const svgWidth = 860;
   const svgHeight = 270;
   const padding = { top: 32, right: 35, bottom: 45, left: 75 };
@@ -207,6 +284,7 @@ export default function StatsPanel({
   // 선형 그래프 패스 및 그라디언트 영역 패스 생성
   const linePathD = useMemo(() => createSmoothCurvePath(points), [points]);
 
+  // [Antigravity-Comment] 곡선 경로 끝점과 시작점을 0원 기준선(zeroY)으로 연결해 채움용 폐곡선(Area) Path 생성
   const areaPathD = useMemo(() => {
     if (!points || points.length === 0) return '';
     const firstX = points[0].x;
@@ -215,6 +293,7 @@ export default function StatsPanel({
   }, [linePathD, points, zeroY]);
 
   // 마우스 이동 시 가장 가까운 X축 데이터 포인트 탐색
+  // [Antigravity-Comment] 실제 렌더링된 SVG 폭 기준으로 마우스 X좌표를 svgWidth(860) 좌표로 환산해 최단 거리 포인트 선택
   const handleSvgMouseMove = useCallback(
     (e) => {
       if (!svgRef.current || points.length === 0) return;
@@ -235,10 +314,12 @@ export default function StatsPanel({
     [points, svgWidth]
   );
 
+  // [Antigravity-Comment] 마우스가 SVG 영역을 벗어나면 호버 상태 초기화
   const handleSvgMouseLeave = useCallback(() => {
     setHoveredIndex(null);
   }, []);
 
+  // [Antigravity-Comment] 현재 호버된 포인트 객체 및 UI 표기용 한글 기간 라벨
   const activePoint = hoveredIndex !== null && points[hoveredIndex] ? points[hoveredIndex] : null;
   const periodLabel = statsPeriodTab === 'daily' ? '일간' : statsPeriodTab === 'weekly' ? '주간' : '월간';
 
@@ -276,10 +357,19 @@ export default function StatsPanel({
         </div>
       </div>
 
+      {/* 누적 수익곡선(Equity Curve) & 드로우다운(MDD) 차트 */}
+      {/* [Antigravity-Comment] 월초 자산 또는 현재 자산을 MDD 분모 기준 자본금으로 전달 */}
+      <EquityCurveChart
+        timeline={chartTimeline}
+        periodMode={statsPeriodTab}
+        baseCapital={statsData?.monthlyAssets?.currentMonth?.monthStartAsset || statsData?.monthlyAssets?.currentMonth?.currentAsset || 0}
+      />
+
       {/* 0. 실전 보유 평가자산 월별 현황 & 증감 분석 섹션 (이번 달 1일 vs 현재 자산 및 월별 증감 그래프) */}
       <MonthlyAssetSection monthlyAssets={statsData?.monthlyAssets} />
 
       {/* Overall Cumulative Metrics Cards */}
+      {/* [Antigravity-Comment] 핵심 누적 3대 지표 카드: 총 실현손익합계, 총 체결 거래수, 종합 승률(50% 기준 색상 분기) */}
       <div className="metrics-grid">
         <div className="metric-card">
           <div className="metric-title">실전 누적 실현 손익합계 (2026.10~)</div>
@@ -556,6 +646,7 @@ export default function StatsPanel({
           </div>
 
           {/* SVG 선형 차트 본체 */}
+          {/* [Antigravity-Comment] 포인트 수가 많을 때(예: 전체 일간 조회) 가로 스크롤이 가능하도록 동적 최소 너비 지정 */}
           <div style={{ minWidth: `${Math.max(680, points.length * 32)}px` }}>
             <svg
               ref={svgRef}
@@ -716,6 +807,7 @@ export default function StatsPanel({
               })}
 
               {/* 4. 호버 시 수직 가이드라인(Crosshair Guide Line) */}
+              {/* [Antigravity-Comment] 플로팅 툴팁 박스가 좌우/상단 SVG 경계를 벗어나 잘리지 않도록 clamp 보정 적용 */}
               {activePoint && (
                 <g pointerEvents="none">
                   <line
@@ -735,27 +827,27 @@ export default function StatsPanel({
                     )}, ${Math.max(12, activePoint.y - 65)})`}
                   >
                     <rect
-                      width="140"
+                      width="156"
                       height="52"
                       rx="6"
                       fill="rgba(15, 23, 42, 0.95)"
                       stroke="rgba(56, 189, 248, 0.5)"
                       strokeWidth="1"
                     />
-                    <text x="70" y="16" textAnchor="middle" fill="#f8fafc" fontSize="10.5px" fontWeight="700">
+                    <text x="78" y="16" textAnchor="middle" fill="#f8fafc" fontSize="10.5px" fontWeight="700">
                       {activePoint.period} {activePoint.isToday ? '(오늘)' : ''}
                     </text>
                     <text
-                      x="70"
+                      x="78"
                       y="32"
                       textAnchor="middle"
                       fill={activePoint.val > 0 ? '#f87171' : activePoint.val < 0 ? '#60a5fa' : '#cbd5e1'}
-                      fontSize="12px"
+                      fontSize="11.5px"
                       fontWeight="800"
                     >
-                      {activePoint.val > 0 ? '+' : ''}{activePoint.val.toLocaleString()}원
+                      {activePoint.val > 0 ? '+' : ''}{activePoint.val.toLocaleString()}원 ({Number(activePoint.returnPct || 0) > 0 ? '+' : ''}{Number(activePoint.returnPct || 0).toFixed(2)}%)
                     </text>
-                    <text x="70" y="46" textAnchor="middle" fill="#94a3b8" fontSize="9.5px">
+                    <text x="78" y="46" textAnchor="middle" fill="#94a3b8" fontSize="9.5px">
                       체결 {activePoint.tradesCount}건 · 승률 {activePoint.winRate}%
                     </text>
                   </g>
@@ -769,6 +861,7 @@ export default function StatsPanel({
       {/* ====================================================================
           📅 기간별 실전 실현 손익 및 체결 성과 내역 테이블 (무거래일 0 표기 유지)
           ==================================================================== */}
+      {/* [Antigravity-Comment] tableTimeline(최신 날짜 최상단 역순 정렬)을 스크롤 가능한 420px 높이 테이블로 표시 */}
       <div className="board-card">
         <div className="card-title-row">
           <div className="card-title">
@@ -781,6 +874,7 @@ export default function StatsPanel({
               <tr>
                 <th>기간 (Period)</th>
                 <th>실전 실현 손익금</th>
+                <th>{statsPeriodTab === 'daily' ? '해당일 수익률' : `${periodLabel} 수익률`}</th>
                 <th>실전 체결 횟수</th>
                 <th>승률</th>
               </tr>
@@ -789,6 +883,9 @@ export default function StatsPanel({
               {tableTimeline.map((item) => {
                 const isUp = item.profitKrw > 0;
                 const isDown = item.profitKrw < 0;
+                const retPct = Number(item.returnPct || 0);
+                const isRetUp = retPct > 0;
+                const isRetDown = retPct < 0;
                 const isToday = item.period === todayKst;
                 return (
                   <tr key={item.period}>
@@ -813,6 +910,12 @@ export default function StatsPanel({
                     <td className={isUp ? 'num-up' : isDown ? 'num-down' : 'num-zero'}>
                       {isUp ? '+' : ''}{Number(item.profitKrw || 0).toLocaleString()}원
                     </td>
+                    <td
+                      className={isRetUp ? 'num-up' : isRetDown ? 'num-down' : 'num-zero'}
+                      style={{ fontWeight: retPct !== 0 ? 700 : 500 }}
+                    >
+                      {isRetUp ? '+' : ''}{retPct.toFixed(2)}%
+                    </td>
                     <td style={{ color: item.tradesCount > 0 ? '#e2e8f0' : '#64748b' }}>
                       {Number(item.tradesCount || 0)}건
                     </td>
@@ -830,6 +933,7 @@ export default function StatsPanel({
       {/* ====================================================================
           🏆 종목별 실전 수익 기여도 순위 테이블
           ==================================================================== */}
+      {/* [Antigravity-Comment] 종목별 누적 실현 손익 기준 순위 테이블 (데이터 부재 시 빈 상태 안내 행 렌더링) */}
       <div className="board-card">
         <div className="card-title-row">
           <div className="card-title">🏆 종목별 실전 수익 기여도 순위</div>
@@ -875,11 +979,9 @@ export default function StatsPanel({
       </div>
 
       {/* ====================================================================
-          📋 전체 거래내역 원장 (50건 페이징 & 상세 필터링)
+          📋 전체 거래내역 원장 (20건 페이징 & 상세 필터링)
           ==================================================================== */}
       <AllTradesHistoryTable bots={bots} />
     </div>
   );
 }
-
-

@@ -1,0 +1,8 @@
+app/node_modules
+app/data/*.db*
+app/logs/*.log*
+app/config/broker_config.json
+.env
+setup_wizard
+*.bat
+*.sh

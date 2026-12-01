@@ -1,3 +1,22 @@
+/**
+ * [Antigravity-Comment]
+ * @file MarketBanner.jsx
+ * @description
+ * 대시보드 상단에 표시되는 한·미 시장 체제(Market Regime) 요약 및 Gemini AI 실시간 시황·봇 진단 아코디언 배너입니다.
+ *
+ * [아키텍처 내 위치]
+ * - `frontend/src/components/layout/`에 위치하며, `MarkdownViewer` 서브 컴포넌트와 `MarketBanner` 기본 컴포넌트를 제공합니다.
+ * - 주요 기능:
+ *   1. `/api/ai/briefing` 15초 주기 폴링 및 신규 분석 완료 시 Web Push 알림 발송
+ *   2. `/api/ai/stream-analyze` SSE(Server-Sent Events) 기반 실시간 스트리밍 수신 및 18ms 적응형 타이프라이터 렌더링
+ *   3. 커스텀 경량 마크다운 뷰어(`MarkdownViewer`)를 통한 구조화/비구조화 리포트 시각화
+ *   4. Gemini API 키 인라인 등록/마스킹 조회 및 일일 무료 호출 쿼터 시각화
+ *
+ * [주요 의존 모듈 및 외부 연동]
+ * - `../../services/api`: 브리핑 조회(`getAiBriefing`), API 키 저장(`saveAiKey`)
+ * - `../../services/notificationService`: 브라우저 Notification 권한 조회/요청 및 분석 완료 푸시 발송
+ * - `fetch('/api/ai/stream-analyze')`: 브라우저 `ReadableStream` 기반 SSE 스트리밍 직접 처리
+ */
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '../../services/api';
 import {
@@ -8,12 +27,21 @@ import {
 } from '../../services/notificationService';
 
 // ============================================================================
+// [Antigravity-Comment]
 // 5.4 커스텀 마크다운 렌더러 (MarkdownViewer)
 // - #, ##, ### 헤더 스타일링 (하단 보더 및 포인트 컬러)
 // - - 또는 * 불릿 리스트 렌더링 (좌측 파란색 포인트 불릿 • 배치)
 // - **볼드 텍스트** 정규식(/\*\*(.*?)\*\*/g) 파싱 -> 하늘색(#38bdf8) 강조 및 fontWeight: 700
 // - 스트리밍 진행 중(isStreaming === true)일 때 마지막 줄 끝에 깜빡이는 수직 커서 렌더링
 // ============================================================================
+/**
+ * [Antigravity-Comment]
+ * 단일 줄 텍스트 내 `**강조**` 마크다운 구문을 분리하여 하늘색 볼드 `<strong>` 엘리먼트로 변환합니다.
+ * `String.prototype.split` 캡처 그룹을 사용하므로 홀수 인덱스(`idx % 2 === 1`)가 강조 대상 텍스트가 됩니다.
+ *
+ * @param {string} text - 변환할 한 줄 문자열
+ * @returns {React.ReactNode[]|null}
+ */
 function renderInlineBold(text) {
   if (!text) return null;
   const parts = String(text).split(/\*\*(.*?)\*\*/g);
@@ -29,7 +57,16 @@ function renderInlineBold(text) {
   });
 }
 
+/**
+ * [Antigravity-Comment]
+ * AI 시황 브리핑 텍스트 또는 구조화 JSON 객체를 마크다운 스타일의 리포트로 렌더링합니다.
+ *
+ * @param {Object} props
+ * @param {string|Object} props.content - 마크다운 원문 문자열 또는 `{ krMarket, usMarket, botDiagnostic }` 구조화 객체
+ * @param {boolean} props.isStreaming - 현재 타이프라이터 스트리밍 진행 중 여부 (`true`면 마지막 줄 끝에 깜빡이는 커서 표시)
+ */
 export function MarkdownViewer({ content, isStreaming }) {
+  // [Antigravity-Comment] 입력 형태(문자열 / 한·미·봇 진단 객체 / 일반 키-값 객체)에 따라 마크다운 문자열(raw)로 정규화
   let raw = '';
   if (typeof content === 'string') {
     raw = content;
@@ -41,6 +78,7 @@ export function MarkdownViewer({ content, isStreaming }) {
     if (parts.length > 0) {
       raw = parts.join('\n\n');
     } else {
+      // [Antigravity-Comment] 정의된 요약 키가 없는 객체는 문자열 값 항목만 불릿 리스트로 변환하고, 모두 비면 pretty JSON 폴백
       raw = Object.entries(content)
         .map(([k, v]) => (typeof v === 'string' ? `- **${k}**: ${v}` : ''))
         .filter(Boolean)
@@ -56,6 +94,7 @@ export function MarkdownViewer({ content, isStreaming }) {
       {lines.map((line, index) => {
         const isLastLine = index === lines.length - 1;
         const trimmed = line.trim();
+        // [Antigravity-Comment] 스트리밍 중일 때만 마지막 줄 끝에 2px 수직 깜빡임 커서를 부착
         const cursorNode = isStreaming && isLastLine ? (
           <span
             style={{
@@ -70,6 +109,7 @@ export function MarkdownViewer({ content, isStreaming }) {
           />
         ) : null;
 
+        // [Antigravity-Comment] 빈 줄은 8px 여백 블록으로 변환해 문단 간 가독성 확보
         if (!trimmed) {
           return (
             <div key={index} style={{ height: '8px' }}>
@@ -78,6 +118,7 @@ export function MarkdownViewer({ content, isStreaming }) {
           );
         }
 
+        // [Antigravity-Comment] H3 ('### ') 소제목 렌더링
         if (trimmed.startsWith('### ')) {
           return (
             <h4
@@ -98,6 +139,7 @@ export function MarkdownViewer({ content, isStreaming }) {
           );
         }
 
+        // [Antigravity-Comment] H2 ('## ') 섹션 제목 렌더링 (첫 줄이면 상단 마진 축소)
         if (trimmed.startsWith('## ')) {
           return (
             <h3
@@ -118,6 +160,7 @@ export function MarkdownViewer({ content, isStreaming }) {
           );
         }
 
+        // [Antigravity-Comment] H1 ('# ') 최상위 대제목 렌더링
         if (trimmed.startsWith('# ')) {
           return (
             <h2
@@ -138,6 +181,7 @@ export function MarkdownViewer({ content, isStreaming }) {
           );
         }
 
+        // [Antigravity-Comment] '- ' 또는 '* ' 불릿 리스트 렌더링
         if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
           const bulletBody = trimmed.slice(2);
           return (
@@ -160,6 +204,7 @@ export function MarkdownViewer({ content, isStreaming }) {
           );
         }
 
+        // [Antigravity-Comment] 일반 문단 텍스트 렌더링
         return (
           <p key={index} style={{ marginBottom: '6px' }}>
             {renderInlineBold(line)}
@@ -171,6 +216,14 @@ export function MarkdownViewer({ content, isStreaming }) {
   );
 }
 
+/**
+ * [Antigravity-Comment]
+ * ISO 타임스탬프 또는 날짜 문자열을 한국 표준시(Asia/Seoul) `ko-KR` 포맷으로 변환합니다.
+ * 파싱 불가능한 입력이 들어오면 예외 없이 원본 문자열을 그대로 반환합니다.
+ *
+ * @param {string} isoOrStr - 서버에서 내려온 생성 시각 문자열
+ * @returns {string} 포맷팅된 KST 일시 문자열
+ */
 function formatKstTimestamp(isoOrStr) {
   if (!isoOrStr) return '';
   const d = new Date(isoOrStr);
@@ -187,16 +240,29 @@ function formatKstTimestamp(isoOrStr) {
   }).format(d);
 }
 
+/**
+ * [Antigravity-Comment]
+ * 한·미 시장 체제 및 Gemini AI 실시간 시황·봇 진단 아코디언 배너 컴포넌트입니다.
+ *
+ * @param {Object} props
+ * @param {Object|null} props.aiQuota - 일일 무료 Gemini API 호출 한도/잔여 횟수 및 다음 자동 실행 시각 정보
+ * @param {Function} props.onQuotaUpdate - 스트리밍/폴링/키 저장 후 최신 쿼터 정보를 상위로 동기화하는 콜백
+ * @param {Function} props.onShowModal - 한도 초과, 오류, 웹푸시 안내 등을 전역 `Modal`로 표시하는 콜백
+ * @param {Function} props.onRefreshAiDecisions - 분석 완료(`done`) 시 AI 의사결정 목록 재조회를 트리거하는 콜백
+ */
 export default function MarketBanner({
   aiQuota,
   onQuotaUpdate,
   onShowModal,
   onRefreshAiDecisions,
 }) {
-  // 5.1 기본 상태: 초기 렌더링 시 접힘(isAiBriefingExpanded = false) 상태로 시작
+  // [Antigravity-Comment] 5.1 기본 상태: 초기 렌더링 시 접힘(isAiBriefingExpanded = false) 상태로 시작
   const [isAiBriefingExpanded, setIsAiBriefingExpanded] = useState(false);
 
-  // 브리핑 데이터 및 API 키 상태
+  // [Antigravity-Comment] 브리핑 데이터 및 Gemini API 키 인라인 설정 UI 상태
+  // - aiBriefing: 최신/스트리밍 중인 시황 리포트, 한·미 지수, LLM 알고리즘 매매판정 메타데이터
+  // - hasKey / maskedKey: 서버에 저장된 API 키 존재 여부 및 마스킹 문자열
+  // - showKeyForm / keyInput / isSavingKey: API 키 입력 폼 토글, 입력값, 저장 중 로딩 플래그
   const [aiBriefing, setAiBriefing] = useState(null);
   const [hasKey, setHasKey] = useState(false);
   const [maskedKey, setMaskedKey] = useState('');
@@ -204,12 +270,21 @@ export default function MarketBanner({
   const [keyInput, setKeyInput] = useState('');
   const [isSavingKey, setIsSavingKey] = useState(false);
 
-  // 웹푸시(Web Push) 알림 상태
+  // [Antigravity-Comment] 웹푸시(Web Push) 알림 상태 및 중복 발송 방지용 ref
+  // - pushPermission: 'default' | 'granted' | 'denied'
+  // - hasNotifiedRef: 동일 수동 스트리밍 세션 내 `done` 이벤트와 타이프라이터 종료 시점 간 푸시 중복 발송 차단
+  // - lastBriefingIdRef: 직전 폴링/완료 브리핑 ID (정기 자동갱신으로 새 ID가 생성되었을 때 푸시 알림 트리거용)
   const [pushPermission, setPushPermission] = useState(() => getNotificationPermission());
   const hasNotifiedRef = useRef(false);
   const lastBriefingIdRef = useRef(null);
 
-  // 스트리밍 및 18ms 적응형 타이프라이터 엔진 상태
+  // [Antigravity-Comment] SSE 스트리밍 및 18ms 적응형 타이프라이터 엔진 제어 상태/ref
+  // - aiStreaming: 실시간 스트리밍 및 잔여 타이핑 진행 여부 (true일 때 15초 폴링 덮어쓰기 차단)
+  // - streamStage: 'CONNECTING' (서버 응답 대기) | 'STREAMING' (청크 수신 중) | '' (유휴)
+  // - typewriterQueueRef: 수신된 텍스트 청크를 누적해 두고 18ms 주기로 소비하는 문자열 버퍼
+  // - typingTimerRef: setInterval 핸들러 ID
+  // - isStreamDoneRef: SSE 스트림 수신 완료 여부 (true이고 큐가 비었을 때만 스트리밍 최종 종료)
+  // - abortControllerRef: 진행 중인 fetch SSE 요청을 언마운트 또는 재요청 시 취소하기 위한 컨트롤러
   const [aiStreaming, setAiStreaming] = useState(false);
   const [streamStage, setStreamStage] = useState(''); // 'CONNECTING' | 'STREAMING'
   const typewriterQueueRef = useRef('');
@@ -217,7 +292,13 @@ export default function MarketBanner({
   const isStreamDoneRef = useRef(false);
   const abortControllerRef = useRef(null);
 
-  // 초기 및 주기적 브리핑 상태 로드
+  /**
+   * [Antigravity-Comment]
+   * 초기 마운트 및 15초 주기 폴링으로 최신 AI 시황 브리핑, API 키 설정 상태, 쿼터 정보를 조회합니다.
+   * - 스트리밍 중(`aiStreaming === true`)에는 타이프라이터 중인 텍스트가 덮어써지지 않도록 즉시 반환합니다.
+   * - 기존 `lastBriefingIdRef.current`와 다른 신규 브리핑 ID가 감지되면 백그라운드 자동/수동 분석 완료로 간주해 Web Push 알림을 발송합니다.
+   * - 백그라운드 폴링 특성상 일시적 네트워크 실패는 UI 오류 모달을 띄우지 않고 무시합니다.
+   */
   const loadBriefingState = useCallback(async () => {
     if (aiStreaming) return;
     try {
@@ -243,12 +324,14 @@ export default function MarketBanner({
     } catch {}
   }, [aiStreaming, onQuotaUpdate]);
 
+  // [Antigravity-Comment] 마운트 시 즉시 1회 브리핑 상태를 로드하고 15,000ms(15초) 주기 폴링 타이머 등록
   useEffect(() => {
     loadBriefingState();
     const timer = setInterval(loadBriefingState, 15000);
     return () => clearInterval(timer);
   }, [loadBriefingState]);
 
+  // [Antigravity-Comment] 컴포넌트 언마운트 시 동작 중인 타이프라이터 인터벌 및 SSE fetch 스트림 안전 종료
   useEffect(() => {
     return () => {
       if (typingTimerRef.current) clearInterval(typingTimerRef.current);
@@ -256,7 +339,17 @@ export default function MarketBanner({
     };
   }, []);
 
-  // 5.3 18ms 적응형 큐 기반 타이프라이터(Typewriter) 엔진
+  /**
+   * [Antigravity-Comment]
+   * 5.3 18ms 적응형 큐 기반 타이프라이터(Typewriter) 엔진을 시작합니다.
+   * - 이미 타이머가 동작 중이면 중복 생성하지 않습니다.
+   * - 큐 길이(`qLen`)에 따라 18ms마다 소비 글자 수를 동적으로 조절합니다:
+   *   - 80자 초과: 4글자씩 (버퍼 지연 해소 가속)
+   *   - 30자 초과: 2글자씩
+   *   - 30자 이하: 1글자씩 (부드러운 실시간 타이핑 연출)
+   * - 큐가 완전히 비고 `isStreamDoneRef.current === true`이면 타이머를 정리하고,
+   *   스트리밍 상태를 종료하며 아직 발송되지 않았다면 완료 Web Push 알림을 전송합니다.
+   */
   const startTypewriter = useCallback(() => {
     if (typingTimerRef.current) return;
     typingTimerRef.current = setInterval(() => {
@@ -286,7 +379,11 @@ export default function MarketBanner({
     }, 18);
   }, []);
 
-  // 웹푸시 테스트 및 권한 요청 핸들러
+  /**
+   * [Antigravity-Comment]
+   * 웹푸시 알림 권한 요청 및 테스트 알림 발송 버튼 핸들러입니다.
+   * 브라우저 권한이 'denied'인 경우 브라우저 설정 안내 경고 모달을, 성공 시 확인 안내 모달을 표시합니다.
+   */
   const handleTestPushNotification = async () => {
     const res = await testMarketAnalysisNotification();
     setPushPermission(res.permission);
@@ -309,7 +406,21 @@ export default function MarketBanner({
     }
   };
 
-  // [⚡ AI 시황 분석 요청] 클릭 핸들러 (SSE 스트리밍)
+  /**
+   * [Antigravity-Comment]
+   * [⚡ AI 시황 분석 요청] 버튼 클릭 핸들러 (SSE 스트리밍 실행).
+   *
+   * [실행 흐름]
+   * 1. 사전 검증: 잔여 수동 호출 횟수(`remainingCalls <= 0`) 초과 시 경고 모달 표시 후 중단, 이미 스트리밍 중이면 무시
+   * 2. 권한 선제 요청: 사용자 클릭 제스처 컨텍스트에서 Notification 권한이 'default'이면 비동기 요청
+   * 3. UI 초기화: 아코디언 자동 펼침, 기존 타이프라이터 타이머·AbortController 정리, 브리핑 본문 초기화
+   * 4. SSE 연결: `POST /api/ai/stream-analyze` 호출 (HTTP 429 한도 초과 시 쿼터 동기화 및 경고 모달 후 조기 종료)
+   * 5. 스트림 파싱: `TextDecoder`로 청크를 누적하고 `\n\n` 프레임 경계 및 `data:` 접두사를 파싱해 JSON 이벤트 처리
+   *    - `meta`: 한·미 지수, 이동평균선, 체제, 환율, LLM 매매판정 및 쿼터 갱신
+   *    - `chunk`: 텍스트 조각을 타이프라이터 큐에 적재하고 타이프라이터 가동
+   *    - `done`: 스트림 완료 플래그 설정, 푸시 알림 발송, 브리핑 메타 확정, 쿼터/AI 의사결정 목록 갱신
+   * 6. 예외 처리: `AbortError`는 의도적 취소로 간주해 무시하고, 그 외 오류는 스트리밍 상태 해제 후 오류 모달 표시
+   */
   const handleRequestStreamAnalyze = async () => {
     const remainingCalls = aiQuota?.remaining_calls ?? aiQuota?.remainingManualCalls ?? 14;
     if (remainingCalls <= 0) {
@@ -325,7 +436,7 @@ export default function MarketBanner({
 
     if (aiStreaming) return;
 
-    // 사용자 제스처(버튼 클릭) 시점에 브라우저 알림 권한 선제 요청
+    // [Antigravity-Comment] 사용자 제스처(버튼 클릭) 시점에 브라우저 알림 권한 선제 요청
     if (pushPermission === 'default') {
       requestNotificationPermission().then((granted) => {
         setPushPermission(getNotificationPermission());
@@ -334,10 +445,10 @@ export default function MarketBanner({
 
     hasNotifiedRef.current = false;
 
-    // 1. 카드가 접혀 있으면 자동으로 펼침
+    // [Antigravity-Comment] 1. 카드가 접혀 있으면 자동으로 펼침
     setIsAiBriefingExpanded(true);
 
-    // 2. 기존 타이머/스트림 정리 및 초기화
+    // [Antigravity-Comment] 2. 기존 타이머/스트림 정리 및 초기화
     if (typingTimerRef.current) {
       clearInterval(typingTimerRef.current);
       typingTimerRef.current = null;
@@ -367,6 +478,7 @@ export default function MarketBanner({
         signal: controller.signal,
       });
 
+      // [Antigravity-Comment] HTTP 429(Rate Limit / 일일 무료 한도 소진) 응답 시 서버 최신 쿼터를 반영하고 안내 모달 표시
       if (response.status === 429) {
         const errData = await response.json().catch(() => ({}));
         setAiStreaming(false);
@@ -394,8 +506,10 @@ export default function MarketBanner({
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
+        // [Antigravity-Comment] 멀티바이트 UTF-8 문자가 청크 경계에서 잘리지 않도록 `{ stream: true }` 옵션으로 디코딩
         buffer += decoder.decode(value, { stream: true });
 
+        // [Antigravity-Comment] SSE 이벤트 프레임 구분자(\n\n)로 분리하고, 미완성 마지막 조각은 다음 청크 처리를 위해 buffer에 유지
         const parts = buffer.split('\n\n');
         buffer = parts.pop() || '';
 
@@ -464,6 +578,7 @@ export default function MarketBanner({
         }
       }
 
+      // [Antigravity-Comment] 서버가 별도 `done` 이벤트 없이 스트림을 정상 종료한 경우에도 타이프라이터 종료 처리가 돌도록 보장
       isStreamDoneRef.current = true;
       startTypewriter();
     } catch (err) {
@@ -481,7 +596,11 @@ export default function MarketBanner({
     }
   };
 
-  // 인라인 API 키 저장 핸들러
+  /**
+   * [Antigravity-Comment]
+   * 인라인 Gemini API 키 저장 폼 제출 핸들러입니다.
+   * 저장 성공 시 마스킹된 키와 쿼터 상태를 갱신하고 폼을 닫은 뒤 성공 모달을 띄웁니다.
+   */
   const handleSaveApiKey = async (e) => {
     e.preventDefault();
     if (!keyInput.trim()) return;
@@ -513,11 +632,12 @@ export default function MarketBanner({
     }
   };
 
+  // [Antigravity-Comment] API 쿼터 파생 값 (신/구 응답 키 호환 폴백 + 기본 일일 수동 한도 14건)
   const remainingCalls = aiQuota?.remaining_calls ?? aiQuota?.remainingManualCalls ?? 14;
   const manualLimit = aiQuota?.manual_limit ?? aiQuota?.manualDailyLimit ?? 14;
   const nextScheduledAt = aiQuota?.next_scheduled_at || aiQuota?.nextAutoSlotLabel || '00:00';
 
-  // 잔여 횟수 색상 분기: 0건(적색 #f87171), 1~3건(황색 #fbbf24), 4건 이상(녹색 #34d399)
+  // [Antigravity-Comment] 잔여 횟수 색상 분기: 0건(적색 #f87171), 1~3건(황색 #fbbf24), 4건 이상(녹색 #34d399)
   const quotaColor =
     remainingCalls <= 0 ? '#f87171' : remainingCalls <= 3 ? '#fbbf24' : '#34d399';
   const quotaBg =
@@ -533,6 +653,7 @@ export default function MarketBanner({
       ? 'rgba(245, 158, 11, 0.45)'
       : 'rgba(16, 185, 129, 0.4)';
 
+  // [Antigravity-Comment] 한국 시장(KOSPI) 및 미국 시장(NASDAQ/QQQ) 지수·이동평균·체제 메타데이터 (초기 로딩 전 기본 폴백 포함)
   const krPrice = aiBriefing?.kr_index_price ?? 2580;
   const kr20Ma = aiBriefing?.kr_daily_20ma ?? 2565;
   const kr60Ma = aiBriefing?.kr_intraday_60ma ?? 2572;
@@ -547,6 +668,7 @@ export default function MarketBanner({
   const triggerType = aiBriefing?.trigger_type || 'AUTO';
   const createdAtStr = formatKstTimestamp(aiBriefing?.created_at);
 
+  // [Antigravity-Comment] LLM 종합 매매 알고리즘 판정 상태 파생 변수 (BUY/HOLD/SELL 건수 및 주요 매수 추천 종목)
   const llmAlgo = aiBriefing?.llm_algo_status || {};
   const isAlgoProceeding = llmAlgo.is_proceeding !== false;
   const algoStatusCode = llmAlgo.status_code || 'ACTIVE';
@@ -560,7 +682,7 @@ export default function MarketBanner({
     ? llmAlgo.top_buy_stocks.slice(0, 3).join(', ')
     : '엔비디아(NVDA), QQQ, SK하이닉스';
 
-  // 🇰🇷 한국 및 🇺🇸 미국 분리 LLM 매매 판정 상태
+  // [Antigravity-Comment] 🇰🇷 한국(온주) 및 🇺🇸 미국(소수점) 분리 LLM 매매 판정 상태 (미수신 시 각 시장 체제 기반 폴백 생성)
   const krAlgo = llmAlgo.kr || {
     statusCode: isKrHold ? 'HALT_NEW_BUYS' : algoStatusCode,
     badgeText: isKrHold ? '🔴 국내 온주 매수 차단' : '🟢 국내 온주 정상 매매',
@@ -587,6 +709,7 @@ export default function MarketBanner({
       }}
     >
       {/* ====================================================================
+          [Antigravity-Comment]
           5.1 아코디언 헤더 (좌측 타이틀/요약 뱃지 + 우측 액션 바)
           ==================================================================== */}
       <div
@@ -598,7 +721,7 @@ export default function MarketBanner({
           flexWrap: 'wrap',
         }}
       >
-        {/* 헤더 좌측 영역 (클릭 시 펼치기/접기 토글) */}
+        {/* [Antigravity-Comment] 헤더 좌측 영역 (클릭 시 아코디언 펼치기/접기 토글) */}
         <div
           onClick={() => setIsAiBriefingExpanded((prev) => !prev)}
           style={{
@@ -653,7 +776,7 @@ export default function MarketBanner({
             </span>
           )}
 
-          {/* 접혀 있을 때(!isAiBriefingExpanded) 요약 뱃지 */}
+          {/* [Antigravity-Comment] 접혀 있을 때(!isAiBriefingExpanded)만 노출되는 한국·미국 시장/봇 요약 뱃지 묶음 */}
           {!isAiBriefingExpanded && (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
               <span
@@ -725,7 +848,7 @@ export default function MarketBanner({
           )}
         </div>
 
-        {/* 헤더 우측 액션 바 */}
+        {/* [Antigravity-Comment] 헤더 우측 액션 바: 쿼터 표시, 수동 스트리밍 분석, 웹푸시 제어, API 키 폼 토글, 아코디언 토글 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           {/* 무료 API 잔여 건수 뱃지 */}
           <span
@@ -743,7 +866,7 @@ export default function MarketBanner({
             무료 API 잔여: {remainingCalls}/{manualLimit}건 (자동예약 제외)
           </span>
 
-          {/* [⚡ AI 시황 분석 요청 ({remaining_calls}건 남음)] 버튼 */}
+          {/* [Antigravity-Comment] [⚡ AI 시황 분석 요청] 버튼: 스트리밍 중 비활성화 및 진행 단계 텍스트 표시 */}
           <button
             type="button"
             className="btn-action"
@@ -773,7 +896,7 @@ export default function MarketBanner({
             )}
           </button>
 
-          {/* 웹푸시(Web Push) 알림 상태 버튼 (클릭 시 권한 요청 및 테스트 발송) */}
+          {/* [Antigravity-Comment] 웹푸시(Web Push) 알림 상태 버튼: 브라우저 권한('granted' | 'denied' | 'default')별 3분기 UI */}
           {pushPermission === 'granted' ? (
             <button
               type="button"
@@ -852,7 +975,7 @@ export default function MarketBanner({
         </div>
       </div>
 
-      {/* 인라인 API 키 입력 폼 */}
+      {/* [Antigravity-Comment] 인라인 Gemini API 키 입력/저장 폼 (showKeyForm 토글 시 노출) */}
       {showKeyForm && (
         <form
           onSubmit={handleSaveApiKey}
@@ -899,11 +1022,12 @@ export default function MarketBanner({
       )}
 
       {/* ====================================================================
+          [Antigravity-Comment]
           5.2 펼쳐졌을 때 본문 영역 (상단 메타 요약 바 + 커스텀 마크다운 뷰어)
           ==================================================================== */}
       {isAiBriefingExpanded && (
         <div style={{ marginTop: '14px', paddingTop: '14px', borderTop: '1px solid rgba(148, 163, 184, 0.2)' }}>
-          {/* 상단 메타 요약 바 */}
+          {/* [Antigravity-Comment] 상단 메타 요약 바: 한·미 지수·이평선·환율 + 한국/미국 LLM 매매판정 상태 */}
           <div
             style={{
               display: 'flex',
@@ -954,7 +1078,7 @@ export default function MarketBanner({
               )}
             </div>
 
-            {/* LLM 판단 알고리즘 매매 진행 여부 & 예약대기 작동 원리 */}
+            {/* [Antigravity-Comment] LLM 판단 알고리즘 매매 진행 여부 & 소수점 예약대기 작동 원리 안내 */}
             <div
               style={{
                 paddingTop: '8px',
@@ -1014,7 +1138,7 @@ export default function MarketBanner({
             </div>
           </div>
 
-          {/* 마크다운 브리핑 본문 */}
+          {/* [Antigravity-Comment] 마크다운 브리핑 본문 스크롤 컨테이너 (데이터 부재 시 스트리밍/유휴 안내 문구 폴백) */}
           <div
             style={{
               background: 'rgba(9, 13, 24, 0.6)',

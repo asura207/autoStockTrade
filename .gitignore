@@ -7,9 +7,13 @@ config/broker_config.json
 config/stock_config.json
 config/.toss_token.json
 config/.*_token.json
+.gemini/
+.agents/
+.github/
 
 # Databases & Runtime Data
 data/
+data/.session_secret
 *.db
 *.db-wal
 *.db-shm
@@ -45,3 +49,4 @@ Thumbs.db
 # Local State & Dumps
 .setup_completed
 full_source*.md
+botCheck.md

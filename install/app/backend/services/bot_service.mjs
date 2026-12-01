@@ -1,10 +1,39 @@
+/**
+ * [Antigravity-Comment]
+ * bot_service.mjs - 11대 자동매매 봇 생명주기, 성과 집계, 실전 배분 및 주간 로테이션 핵심 서비스
+ *
+ * [아키텍처 위치 및 역할]
+ * - 백엔드 서비스 레이어의 중심 모듈로서 11개 전략 봇의 가상 아레나 경쟁과 실전 매매 투입을 총괄합니다.
+ * - 주요 책임:
+ *   1) 가상/실전 성과(수익률, 승률, 최근 7일 시가평가 MTM·MDD 기반 복합점수) 산출 (`getAllBotsWithArenaMetrics`)
+ *   2) 개별 봇 전략 파라미터(익절/손절/최소거래대금/알고리즘 JSON) 검증·수정·초기화
+ *   3) 토스증권 실계좌 예수금(원화+달러) 기반 동적 실전 운영원금(90%) 산출 및 봇별 가용 현금 분배
+ *   4) Position Stickiness(선택 해제된 봇의 미청산 실전 포지션을 타 봇으로 이관하지 않고 원 소유 봇이 끝까지 책임 청산)
+ *   5) 3대 전략군(BREAKOUT, TREND, REVERSION)별 주간 1위 봇 무중단 자동 로테이션
+ *
+ * [주요 의존 모듈 및 외부 연동]
+ * - `../db/index.mjs` (`getDb`, `runTransaction`): SQLite `bots`, `bot_positions`, `trades`, `system_settings` 트랜잭션 처리
+ * - `./market_service.mjs` (`kiwoomClient`, `tossClient`): 실시간 시세 캐시 및 토스 실계좌 잔고 조회
+ * - `../common/virtual_engine.mjs`: 가상 아레나 전체/개별 계좌 및 거래내역 초기화
+ * - `../common/quant_algorithms.mjs`: 봇 ID/전략명 기준 3대 전략군(`BREAKOUT`/`TREND`/`REVERSION`) 분류
+ * - `../common/event_bus.mjs`: 대시보드 실시간 갱신을 위한 `bots_updated` SSE/이벤트 브로드캐스트
+ */
+
 import { getDb, runTransaction } from '../db/index.mjs';
 import { kiwoomClient, tossClient } from './market_service.mjs';
 import { VirtualPaperTradingEngine } from '../common/virtual_engine.mjs';
 import { getBotStrategyFamily } from '../common/quant_algorithms.mjs';
+import { dashboardEventBus } from '../common/event_bus.mjs';
 
+// [Antigravity-Comment] 주간 로테이션 및 전략군별 1위 선출에 사용하는 3대 퀀트 전략군 식별자
 const STRATEGY_FAMILIES = ['BREAKOUT', 'TREND', 'REVERSION'];
 
+/**
+ * [Antigravity-Comment]
+ * Date 객체를 KST(`Asia/Seoul`) 기준 `'YYYY-MM-DD'` 문자열로 포맷팅합니다.
+ * @param {Date} [date=new Date()] 변환할 시각
+ * @returns {string} `'YYYY-MM-DD'` 형식의 KST 날짜
+ */
 function formatKstDate(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Seoul',
@@ -14,6 +43,16 @@ function formatKstDate(date = new Date()) {
   }).format(date);
 }
 
+/**
+ * [Antigravity-Comment]
+ * 주입된 `db` 인스턴스 형태(better-sqlite3 래퍼 vs raw SQLite 커넥션)에 무관하게 트랜잭션을 실행하는 헬퍼입니다.
+ * - 테스트에서 mock/인메모리 DB를 직접 주입할 때 `db.transaction` 메서드가 없을 수 있어
+ *   `BEGIN / COMMIT / ROLLBACK` 폴백 경로를 함께 지원합니다.
+ *
+ * @param {Object} db DB 인스턴스
+ * @param {Function} fn 트랜잭션 내부에서 동기 실행할 콜백
+ * @returns {*} 콜백 반환값
+ */
 function execInTx(db, fn) {
   if (typeof db.transaction === 'function') {
     return db.transaction(fn)();
@@ -29,6 +68,34 @@ function execInTx(db, fn) {
   }
 }
 
+/**
+ * [Antigravity-Comment]
+ * 토스 잔고 객체(`tossBal`)가 모의 응답이 아니고 원화/달러 현금 검증을 모두 통과한 실계좌 응답인지 판별합니다.
+ * - 부분 장애나 미검증 상태에서 가용 현금을 0원으로 잘못 캡핑(capping)하는 사고를 막기 위한 가드 함수입니다.
+ *
+ * @param {Object|null} tossBal 토스 계좌 잔고 객체
+ * @returns {boolean} 검증된 실계좌 현금 잔고 여부
+ */
+function isLiveVerifiedCashBalance(tossBal) {
+  if (!tossBal || tossBal.isMock) return false;
+  if (
+    tossBal.cashVerified === false ||
+    tossBal.krwCashVerified === false ||
+    tossBal.usdCashVerified === false
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * [Antigravity-Comment]
+ * 실시간 시세 배열(`liveQuotes`)을 `{ stockCode -> currentPrice }` Map으로 색인화합니다.
+ * - 시세 객체의 필드명 변형(`stock_code`/`code`/`symbol`, `current_price`/`currentPrice`/`price`)을 모두 흡수합니다.
+ *
+ * @param {Array<Object>} [liveQuotes=[]] 실시간 시세 객체 배열
+ * @returns {Map<string, number>} 종목 코드별 유효 현재가(>0) 매핑
+ */
 function buildQuotePriceMap(liveQuotes = []) {
   const quoteMap = new Map();
   if (!Array.isArray(liveQuotes)) return quoteMap;
@@ -43,6 +110,16 @@ function buildQuotePriceMap(liveQuotes = []) {
   return quoteMap;
 }
 
+/**
+ * [Antigravity-Comment]
+ * 미청산 포지션의 시가평가(MTM)를 위해 우선순위에 따라 종목의 현재가를 결정합니다.
+ * - 우선순위: 1) 전달받은 `quoteMap` 실시간가 -> 2) 키움/토스 `priceCache` 캐시 -> 3) 포지션 평균매입가(`fallbackPrice`)
+ *
+ * @param {string} stockCode 종목 코드
+ * @param {number} [fallbackPrice=0] 시세 부재 시 사용할 폴백 가격
+ * @param {Map<string, number>|null} [quoteMap=null] 사전 색인화된 실시간 시세 맵
+ * @returns {number} 결정된 현재가 (원)
+ */
 function resolveCurrentPrice(stockCode, fallbackPrice = 0, quoteMap = null) {
   if (quoteMap && quoteMap.has(stockCode)) {
     const p = Number(quoteMap.get(stockCode));
@@ -54,6 +131,15 @@ function resolveCurrentPrice(stockCode, fallbackPrice = 0, quoteMap = null) {
   return Number(fallbackPrice || 0);
 }
 
+/**
+ * [Antigravity-Comment]
+ * 미청산 포지션 목록의 총 시가평가액(`openEvalSum`)과 미실현 평가손익(`openUnrealizedSum`)을 계산합니다.
+ * - 미실현 손익은 `평가금액 - 매수원금(buy_amount) - 매수수수료(buy_fee)`로 산출합니다.
+ *
+ * @param {Array<Object>} [positions=[]] OPEN 상태 포지션 행 배열
+ * @param {Map<string, number>|null} [quoteMap=null] 실시간 시세 맵
+ * @returns {{ openEvalSum: number, openUnrealizedSum: number }} 평가액 합계 및 미실현 손익 합계 (원)
+ */
 function computeOpenPositionMetrics(positions = [], quoteMap = null) {
   let openEvalSum = 0;
   let openUnrealizedSum = 0;
@@ -69,6 +155,17 @@ function computeOpenPositionMetrics(positions = [], quoteMap = null) {
   return { openEvalSum, openUnrealizedSum };
 }
 
+/**
+ * [Antigravity-Comment]
+ * 정적/복리 예산 모델에서 개별 실전 봇의 사용 가능 현금(`availKrw`)을 계산합니다.
+ * - `availKrw = max(0, allocatedCap + rProfit - openAmt)`
+ * - 단, 토스 잔고 동기화로 유입된 기존 보유분(`TOSS_SYNC_%`)과 가상 주문(`VORD_%`)은 봇 예산 계산에서 제외합니다.
+ *
+ * @param {Object} db DB 인스턴스
+ * @param {string} botId 봇 ID
+ * @param {number} allocatedCap 봇에 배정된 실전 목표 원금 (원)
+ * @returns {{ allocatedCap: number, openAmt: number, rProfit: number, availKrw: number }}
+ */
 function computeRealBotCompoundAvailable(db, botId, allocatedCap) {
   const openAmt = db.prepare(`
     SELECT COALESCE(SUM(buy_amount), 0) as amt
@@ -93,9 +190,22 @@ function computeRealBotCompoundAvailable(db, botId, allocatedCap) {
   };
 }
 
-function reconcileDeselectedStickiness(db, nowIso, preferWeeklyMsg = false) {
+/**
+ * [Antigravity-Comment]
+ * 실전 선택 해제(`is_real_selected = 0`)된 봇들의 Position Stickiness(포지션 고수) 정합성을 보정합니다.
+ * - 미청산 실전 포지션(`openCnt > 0`)이 남아 있으면 `is_real_running = 0`, `real_available_krw = 0`으로 신규 매수만 막고,
+ *   `real_allocated_capital`에 묶여 있는 원금(`totalLockedAmt`)과 청산 대기 상태 메시지를 보존합니다.
+ * - 모든 포지션이 청산 완료(`openCnt === 0`)된 봇 중 아직 실전 잔재(할당금/모드/상태메시지)가 남아 있으면
+ *   가상 아레나 전용(`VIRTUAL`) 상태로 깔끔히 복원합니다.
+ *
+ * @param {Object} db DB 인스턴스
+ * @param {string} [nowIso=new Date().toISOString()] 갱신 시각 ISO 문자열
+ * @param {boolean} [preferWeeklyMsg=false] 주간 로테이션에 의한 탈락 시 전용 안내 문구 우선 사용 여부
+ * @returns {{ deselectedLockedBudget: number, stickinessBots: Array<Object> }} 탈락 봇 점유 총예산 및 보호 대상 목록
+ */
+function reconcileDeselectedStickiness(db, nowIso = new Date().toISOString(), preferWeeklyMsg = false) {
   const deselectedBots = db.prepare(`
-    SELECT bot_id, nickname, real_allocated_capital, real_available_krw, real_status_msg
+    SELECT bot_id, nickname, trade_mode, real_allocated_capital, real_available_krw, real_status_msg, last_status_msg
     FROM bots WHERE is_real_selected = 0
   `).all();
 
@@ -123,10 +233,12 @@ function reconcileDeselectedStickiness(db, nowIso, preferWeeklyMsg = false) {
         open_positions: openCnt,
         locked_capital: totalLockedAmt,
       });
+      const existingRealMsg = String(dbBot.real_status_msg || '');
+      // [Antigravity-Comment] 주간 로테이션 또는 기존 청산대기 문구가 이미 있으면 유지하여 UI 맥락 손실 방지
       const keepWeeklyMsg = preferWeeklyMsg
         ? '주간 로테이션 교체됨 (보유 포지션 책임 청산 감시 중)'
-        : (String(dbBot.real_status_msg || '').includes('주간 로테이션')
-            ? dbBot.real_status_msg
+        : ((existingRealMsg.includes('주간 로테이션') || existingRealMsg.includes('청산대기:'))
+            ? existingRealMsg
             : '청산 대기 중 (보유 포지션 자동 관리)');
       db.prepare(`
         UPDATE bots
@@ -143,18 +255,31 @@ function reconcileDeselectedStickiness(db, nowIso, preferWeeklyMsg = false) {
     } else if (
       Number(dbBot.real_allocated_capital || 0) > 0 ||
       Number(dbBot.real_available_krw || 0) > 0 ||
+      dbBot.trade_mode === 'REAL' ||
       String(dbBot.real_status_msg || '').includes('청산 대기') ||
-      String(dbBot.real_status_msg || '').includes('주간 로테이션')
+      String(dbBot.real_status_msg || '').includes('주간 로테이션') ||
+      String(dbBot.last_status_msg || '').startsWith('[🐍 Python 실전') ||
+      String(dbBot.last_status_msg || '').includes('청산 대기') ||
+      String(dbBot.last_status_msg || '').includes('주간 로테이션')
     ) {
+      // [Antigravity-Comment] 미청산 포지션이 모두 정리된 탈락 봇의 실전 플래그·잔여 예산·상태 메시지를 가상 전용으로 초기화
       db.prepare(`
         UPDATE bots
-        SET is_real_running = 0,
+        SET trade_mode = 'VIRTUAL',
+            is_real_running = 0,
             real_allocation_ratio = 0,
             real_allocated_capital = 0,
             real_available_krw = 0,
             allocated_capital = 0,
             allocation_ratio = 0,
             real_status_msg = '가상 아레나 전용 (실전 미선택)',
+            last_status_msg = CASE
+              WHEN last_status_msg LIKE '[🐍 Python 실전%'
+                OR last_status_msg LIKE '%청산 대기%'
+                OR last_status_msg LIKE '%주간 로테이션%'
+              THEN '가상 아레나 전용 (실전 미선택)'
+              ELSE last_status_msg
+            END,
             updated_at = ?
         WHERE bot_id = ?
       `).run(nowIso, dbBot.bot_id);
@@ -164,6 +289,14 @@ function reconcileDeselectedStickiness(db, nowIso, preferWeeklyMsg = false) {
   return { deselectedLockedBudget, stickinessBots };
 }
 
+/**
+ * [Antigravity-Comment]
+ * 11개 전략 봇의 공장 초기화(Factory Default) 파라미터 프리셋입니다.
+ * - `stop_loss_pct`: 손절 기준선(%, 음수)
+ * - `take_profit_pct`: 목표 익절률(%, 양수)
+ * - `min_volume_krw`: 진입 최소 일일 거래대금 필터(원, 기본 50억 원)
+ * - `config_json`: 각 봇 전략 알고리즘별 고유 하이퍼파라미터
+ */
 export const DEFAULT_BOT_PRESETS = {
   bot_01_volatility_breakout: {
     stop_loss_pct: -2.0,
@@ -234,7 +367,16 @@ export const DEFAULT_BOT_PRESETS = {
 };
 
 /**
- * 개별 봇 알고리즘 파라미터(익절/손절/거래대금/config_json) 업데이트
+ * [Antigravity-Comment]
+ * 개별 봇 알고리즘 파라미터(익절/손절/거래대금/config_json)를 검증 후 업데이트합니다.
+ * - `take_profit_pct`는 +0.3% ~ +50.0%, `stop_loss_pct`는 -0.2% ~ -30.0% 범위만 허용하며
+ *   사용자가 손절률을 양수로 입력한 경우 자동으로 음수 부호로 보정합니다.
+ * - 기존 `config_json`과 부분 병합(merge)하며 숫자 변환 가능한 값은 숫자로 정규화해 저장합니다.
+ * - 저장 직후 `dashboardEventBus`에 `bots_updated` 이벤트를 발행해 프론트엔드에 즉시 반영합니다.
+ *
+ * @param {string} botId 대상 봇 ID
+ * @param {Object} [payload={}] 수정할 파라미터 (`take_profit_pct`, `stop_loss_pct`, `min_volume_krw`, `config_json`)
+ * @returns {Array<Object>} 갱신된 전체 봇 목록 및 성과 지표
  */
 export function updateBotStrategyConfig(botId, payload = {}) {
   const db = getDb();
@@ -265,6 +407,7 @@ export function updateBotStrategyConfig(botId, payload = {}) {
       ? JSON.parse(payload.config_json)
       : (payload.config_json || {});
 
+  // [Antigravity-Comment] 기존 config_json 키를 유지하면서 전달된 키만 덮어쓰고 숫자형 문자열은 숫자로 변환
   const mergedConfig = { ...currentConfig };
   for (const [k, v] of Object.entries(incomingConfig)) {
     const numVal = Number(v);
@@ -289,11 +432,17 @@ export function updateBotStrategyConfig(botId, payload = {}) {
     botId
   );
 
+  dashboardEventBus.publish('bots_updated', { action: 'update_strategy_config', botId });
   return BotService.getAllBotsWithMetrics();
 }
 
 /**
- * 개별 봇 또는 전체 11대 봇 파라미터를 초기 시드값(Factory Default)으로 복원
+ * [Antigravity-Comment]
+ * 개별 봇 또는 전체 11대 봇 파라미터를 초기 시드값(Factory Default, `DEFAULT_BOT_PRESETS`)으로 복원합니다.
+ * - 단일 트랜잭션(`runTransaction`)으로 묶어 부분 복원 상태를 방지합니다.
+ *
+ * @param {string} [targetBotId='ALL'] `'ALL'`이면 전체 11대 복원, 특정 ID면 해당 봇만 복원
+ * @returns {Array<Object>} 복원된 전체 봇 목록 및 성과 지표
  */
 export function resetBotStrategyConfig(targetBotId = 'ALL') {
   const db = getDb();
@@ -335,30 +484,72 @@ export function resetBotStrategyConfig(targetBotId = 'ALL') {
     }
   });
 
+  dashboardEventBus.publish('bots_updated', { action: 'reset_strategy_config', targetBotId });
   return BotService.getAllBotsWithMetrics();
 }
 
+// [Antigravity-Comment] 레거시 라우터/서비스 호환용 별칭 export
 export const getAllBotsWithMetrics = () => BotService.getAllBotsWithMetrics();
 
+// [Antigravity-Comment] 가상 아레나 계좌 및 포지션 초기화를 담당하는 가상 매매 엔진 인스턴스
 export const virtualEngine = new VirtualPaperTradingEngine(getDb, kiwoomClient);
 
+/**
+ * [Antigravity-Comment]
+ * 11개 봇의 성과 집계, 실전 봇 선택/예산 배분, 가동 제어 및 주간 로테이션을 제공하는 정적 서비스 클래스입니다.
+ */
 export class BotService {
   /**
-   * 토스증권 실제 주문가능 예수금(원화 availableCash + 달러 availableUsd 원화 환산액)의 90%를 계산하여
+   * [Antigravity-Comment]
+   * 실전 선택 해제(is_real_selected = 0)된 봇의 미청산 포지션 책임 청산 상태 보호 및 청산 완료 잔재 정리를 수행합니다.
+   *
+   * @param {Object} [db=getDb()] SQLite DB 인스턴스
+   * @param {string} [nowIso=new Date().toISOString()] 갱신 시각 ISO 문자열
+   * @param {boolean} [preferWeeklyMsg=false] 주간 로테이션 안내 메시지 우선 여부
+   * @returns {{ deselectedLockedBudget: number, stickinessBots: Array<Object> }}
+   */
+  static reconcileDeselectedStickiness(db = getDb(), nowIso = new Date().toISOString(), preferWeeklyMsg = false) {
+    if (!db) return { deselectedLockedBudget: 0, stickinessBots: [] };
+    return reconcileDeselectedStickiness(db, nowIso, preferWeeklyMsg);
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 토스증권 실제 주문가능 예수금(원화 availableCash + 달러 availableUsd 원화 환산액) 및 총평가자산의 90%를 계산하여
    * 총 실전 운영원금(real_total_budget)으로 자동 설정하고,
-   * 실전 선택된 봇들에게 설정된 비율(real_allocation_ratio)대로 실시간 분배
-   * @param {Object} db DB 인스턴스 (선택)
-   * @param {Object} tossBal 토스 잔고 객체 ({ availableCash, availableUsd, ... })
-   * @returns {number} 동적 산출된 총 실전 운영원금
+   * 실전 선택된 봇들에게 설정된 비율(real_allocation_ratio)대로 실시간 분배합니다.
+   * - 현금 조회 검증 실패(`cashVerified === false`이면서 원화/달러 미검증 또는 총액<=0) 시
+   *   기존 DB `real_total_budget` 값을 유지하고 즉시 반환해 장애 시 0원 오염을 막습니다.
+   *
+   * @param {Object} [db=getDb()] DB 인스턴스 (선택)
+   * @param {Object|null} [tossBal=null] 토스 잔고 객체 ({ availableCash, availableUsd, totalAssetAmount, ... })
+   * @returns {number} 동적 산출된 총 실전 운영원금 (원)
    */
   static syncDynamicRealBudget(db = getDb(), tossBal = null) {
     if (!db || !tossBal) return 0;
     const availableCash = Number(tossBal.availableCash || 0);
     const availableUsd = Number(tossBal.availableUsd || 0);
     const usdRate = Number(tossBal.usdRate || 1345);
-    const availableUsdKrw = tossBal.availableUsdKrw !== undefined ? Number(tossBal.availableUsdKrw) : Math.floor(availableUsd * usdRate);
-    const totalCash = availableCash + availableUsdKrw;
-    const dynamicBudget = Math.floor(totalCash * 0.90);
+    // 매수/매도 직후 메모리상 availableUsd만 갱신되고 availableUsdKrw가 stale해지는 문제 방지: availableUsd 기준 항상 재계산
+    const availableUsdKrw = tossBal.availableUsd !== undefined && tossBal.availableUsd !== null
+      ? Math.floor(availableUsd * usdRate)
+      : Number(tossBal.availableUsdKrw || 0);
+    const totalCash = Math.max(0, availableCash + availableUsdKrw);
+    const totalAssetAmount = Number(tossBal.totalAssetAmount || 0);
+    if (
+      tossBal.cashVerified === false &&
+      (
+        tossBal.krwCashVerified === false ||
+        tossBal.usdCashVerified === false ||
+        (totalCash <= 0 && totalAssetAmount <= 0)
+      )
+    ) {
+      const existingRow = db.prepare("SELECT value FROM system_settings WHERE key = 'real_total_budget'").get();
+      return existingRow ? parseInt(existingRow.value, 10) || 0 : 0;
+    }
+    // 총평가자산(현금 + 보유 평가액) 기준 90%로 운용원금을 산출하여 보유 포지션 이중 차감 방지
+    const baseAssetForBudget = totalAssetAmount > 0 ? Math.max(totalAssetAmount, totalCash) : totalCash;
+    const dynamicBudget = Math.floor(baseAssetForBudget * 0.90);
     const nowIso = new Date().toISOString();
 
     try {
@@ -373,10 +564,16 @@ export class BotService {
       `).all();
 
       if (selectedBots.length > 0) {
+        const isLiveBrokerBalance = !tossBal.isMock;
         for (const b of selectedBots) {
           const ratio = Number(b.real_allocation_ratio || 0);
           const allocatedCap = Math.floor(dynamicBudget * (ratio / 100));
-          const { availKrw } = computeRealBotCompoundAvailable(db, b.bot_id, allocatedCap);
+          const { openAmt, availKrw: compoundAvail } = computeRealBotCompoundAvailable(db, b.bot_id, allocatedCap);
+          // 실계좌 동적 잔고(tossBal)는 이미 과거 실현손익이 반영된 현재 자산이므로 rProfit 이중 가감을 방지
+          const baseAvail = isLiveBrokerBalance ? Math.max(0, allocatedCap - openAmt) : compoundAvail;
+          // 실제 가용 현금(원화+달러 환산) 배분 한도(totalCashShare)로 캡핑하여 현금 초과 매수 원천 차단
+          const totalCashShare = Math.floor(totalCash * (ratio / 100));
+          const availKrw = Math.max(0, Math.min(baseAvail, totalCashShare));
 
           db.prepare(`
             UPDATE bots
@@ -398,15 +595,36 @@ export class BotService {
     return dynamicBudget;
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 전체 봇 목록과 아레나/실전 성과 지표를 조회하는 편의 메서드입니다.
+   * @returns {Array<Object>} 성과 지표가 결합된 봇 목록
+   */
   static getBots() {
     return this.getAllBotsWithArenaMetrics();
   }
 
+  /**
+   * [Antigravity-Comment]
+   * `getAllBotsWithArenaMetrics()`의 호환 별칭 메서드입니다.
+   * @returns {Array<Object>} 성과 지표가 결합된 봇 목록
+   */
   static getAllBotsWithMetrics() {
     return this.getAllBotsWithArenaMetrics();
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 11대 봇 각각의 누적 가상 성과, 최근 7일(또는 `BT_` 백테스트) 시가평가 복합점수·MDD, 실전 성과를 집계하고
+   * 3대 전략군(`BREAKOUT`, `TREND`, `REVERSION`)별 주간 1위 봇(`is_family_weekly_top`)을 마킹합니다.
+   * - 첫 번째 인자로 실시간 시세 배열(`liveQuotes`) 또는 DB 오버라이드 인스턴스를 모두 받을 수 있는 오버로드 시그니처를 지원합니다.
+   *
+   * @param {Array<Object>|Object|null} [dbOverrideOrQuotes=null] 실시간 시세 배열 또는 DB 인스턴스
+   * @param {Object|null} [maybeDb=null] 첫 번째 인자가 시세 배열일 때 사용할 DB 인스턴스
+   * @returns {Array<Object>} 가상/주간/실전 지표가 풍부화된 봇 객체 배열
+   */
   static getAllBotsWithArenaMetrics(dbOverrideOrQuotes = null, maybeDb = null) {
+    // [Antigravity-Comment] 인자 타입에 따라 liveQuotes와 db 인스턴스를 유연하게 분리
     const liveQuotes = Array.isArray(dbOverrideOrQuotes) ? dbOverrideOrQuotes : [];
     const db = (!Array.isArray(dbOverrideOrQuotes) && dbOverrideOrQuotes)
       ? dbOverrideOrQuotes
@@ -456,18 +674,27 @@ export class BotService {
       const lossTrades = totalTrades - winTrades;
       const winRate = totalTrades > 0 ? (winTrades / totalTrades) * 100 : 0;
 
-      // 1-3. 최근 7일(Rolling 7-Day) 가상 매매 성과 + 미실현 MTM 결합 점수 산출
+      // 1-3. 최근 7일(Rolling 7-Day) 가상 매매 성과(또는 30일 실데이터 백테스팅 BT_ 원장) + 미실현 MTM + MDD 결합 점수 산출
       const wStats = db.prepare(`
         SELECT COUNT(*) as weekly_trades,
                SUM(CASE WHEN profit_krw > 0 THEN 1 ELSE 0 END) as weekly_wins,
                COALESCE(SUM(profit_krw), 0) as weekly_realized_profit
         FROM trades
         WHERE bot_id = ? AND trade_mode = 'VIRTUAL' AND status = 'CLOSED'
-          AND COALESCE(sell_date, buy_date) >= ?
+          AND (COALESCE(sell_date, buy_date) >= ? OR buy_order_no LIKE 'BT_%')
       `).get(bot.bot_id, sevenDaysAgoIso);
+
+      const wTrades = db.prepare(`
+        SELECT COALESCE(profit_krw, 0) as profit_krw
+        FROM trades
+        WHERE bot_id = ? AND trade_mode = 'VIRTUAL' AND status = 'CLOSED'
+          AND (COALESCE(sell_date, buy_date) >= ? OR buy_order_no LIKE 'BT_%')
+        ORDER BY COALESCE(sell_date, buy_date) ASC, id ASC
+      `).all(bot.bot_id, sevenDaysAgoIso);
 
       const weeklyTradeCnt = Number(wStats?.weekly_trades || 0);
       const weeklyWins = Number(wStats?.weekly_wins || 0);
+      // [Antigravity-Comment] 주간 거래 표본이 0건일 때는 중립 승률 50.0%를 부여해 과도한 페널티 방지
       const weeklyWinRate = weeklyTradeCnt > 0
         ? Number(((weeklyWins / weeklyTradeCnt) * 100).toFixed(1))
         : 50.0;
@@ -476,17 +703,42 @@ export class BotService {
       const weeklyProfitKrw = Math.round(weeklyRealized + weeklyUnrealized);
       const weeklyReturnPct = initCap > 0 ? Number(((weeklyProfitKrw / initCap) * 100).toFixed(2)) : 0;
 
+      // 최근 7일 Equity Curve 기반 주간 최대낙폭(MDD, %) 산출
+      let runningEq = initCap > 0 ? initCap : 1000000;
+      let peakEq = runningEq;
+      let maxDdPct = 0;
+      for (const tr of wTrades) {
+        runningEq += Number(tr.profit_krw || 0);
+        if (runningEq > peakEq) peakEq = runningEq;
+        if (peakEq > 0) {
+          const dd = ((peakEq - runningEq) / peakEq) * 100;
+          if (dd > maxDdPct) maxDdPct = dd;
+        }
+      }
+      // [Antigravity-Comment] 현재 미청산 포지션의 미실현 손익까지 자산곡선 마지막 점에 합산해 실시간 낙폭 반영
+      runningEq += weeklyUnrealized;
+      if (runningEq > peakEq) peakEq = runningEq;
+      if (peakEq > 0) {
+        const dd = ((peakEq - runningEq) / peakEq) * 100;
+        if (dd > maxDdPct) maxDdPct = dd;
+      }
+      const weeklyMddPct = Number(maxDdPct.toFixed(2));
+
+      // [Antigravity-Comment] 복합 점수 = (수익률*0.65 + 승률편차*0.25 - MDD*0.1) * 거래표본 신뢰도 계수(0.65/0.8/1.0)
       const sampleConfidence = weeklyTradeCnt >= 3 ? 1.0 : (weeklyTradeCnt >= 1 ? 0.8 : 0.65);
       const weeklyCompositeScore = Number(
-        ((weeklyReturnPct * 0.7 + ((weeklyWinRate - 50) / 10) * 0.3) * sampleConfidence).toFixed(4)
+        ((weeklyReturnPct * 0.65 + ((weeklyWinRate - 50) / 10) * 0.25 - (weeklyMddPct * 0.1)) * sampleConfidence).toFixed(4)
       );
 
-      // 2. 실전 매매 거래 통계 집계 (실제 집행된 실전 거래만 엄격 반영)
+      // 2. 실전 매매 거래 통계 집계 (실제 집행된 실전 거래만 엄격 반영, TOSS_SYNC 정합성 보정/중복 정리 0원 합성 행 제외)
       const rStats = db.prepare(`
         SELECT COUNT(*) as total_trades,
                COALESCE(SUM(profit_krw), 0) as realized_profit
         FROM trades
-        WHERE bot_id = ? AND trade_mode = 'REAL' AND status = 'CLOSED' AND (buy_order_no NOT LIKE 'VORD_%' OR buy_order_no IS NULL)
+        WHERE bot_id = ? AND trade_mode = 'REAL' AND status = 'CLOSED'
+          AND (buy_order_no NOT LIKE 'VORD_%' OR buy_order_no IS NULL)
+          AND (sell_order_no NOT LIKE 'DUP_CLEANUP_%' OR sell_order_no IS NULL)
+          AND COALESCE(sell_reason, '') NOT IN ('DUPLICATE_TOSS_SYNC_CLEANUP', '[토스잔고동기화] 기존 포지션 종료 정합성 보정')
       `).get(bot.bot_id);
 
       const rOpen = db.prepare(`
@@ -515,6 +767,7 @@ export class BotService {
         weekly_return_pct: weeklyReturnPct,
         weekly_profit_krw: weeklyProfitKrw,
         weekly_win_rate: weeklyWinRate,
+        weekly_mdd_pct: weeklyMddPct,
         weekly_trade_count: weeklyTradeCnt,
         weekly_composite_score: weeklyCompositeScore,
         is_family_weekly_top: false,
@@ -546,14 +799,28 @@ export class BotService {
     return enrichedBots;
   }
 
+  /**
+   * [Antigravity-Comment]
+   * `bot_id`로 단일 봇의 원시 DB 레코드를 조회합니다.
+   * @param {string} botId 봇 ID
+   * @returns {Object|undefined} `bots` 테이블 행
+   */
   static getBotById(botId) {
     const db = getDb();
     return db.prepare('SELECT * FROM bots WHERE bot_id = ?').get(botId);
   }
 
-  // 1~3개 실전 담당 봇 선택 확정 (Position Stickiness)
-  // - 기존 봇이 선택 해제되더라도 보유 중인 실전 미청산 포지션(pos.bot_id)은 절대 타 봇으로 이관하지 않음
-  // - 원 소유 봇의 고유 청산 조건 도달 시까지 끝까지 자동 관리(청산 대기 중) 및 투자 원금 보호
+  /**
+   * [Antigravity-Comment]
+   * 1~3개 실전 담당 봇 선택 확정 (Position Stickiness)
+   * - 기존 봇이 선택 해제되더라도 보유 중인 실전 미청산 포지션(pos.bot_id)은 절대 타 봇으로 이관하지 않음
+   * - 원 소유 봇의 고유 청산 조건 도달 시까지 끝까지 자동 관리(청산 대기 중) 및 투자 원금 보호
+   * - 선택된 봇들의 투자 비율 합계가 100%가 되도록 기존 비율 승계 및 잔여 비율 균등 분배/정규화를 수행합니다.
+   *
+   * @param {Array<string>} selectedBotIds 실전에 투입할 1~3개의 고유 봇 ID 목록
+   * @param {Object} [options={}] `{ db, tossBal, skipTossSync }` 옵션
+   * @returns {Promise<{bots: Array<Object>, inheritance: Array, retained: Array<string>, stickinessBots: Array<Object>}>}
+   */
   static async selectRealTradingBots(selectedBotIds, options = {}) {
     if (!Array.isArray(selectedBotIds) || selectedBotIds.length < 1 || selectedBotIds.length > 3) {
       throw new Error('실전 거래 담당 봇은 1개에서 최대 3개까지 선택해야 합니다.');
@@ -566,11 +833,15 @@ export class BotService {
 
     // 토스 실시간 주문가능 예수금(원화 + 달러 환산)의 90%를 총 실전 운영원금으로 동적 산출
     let dynamicBudget = 0;
+    let liveTossBal = options.tossBal || null;
     if (!options.skipTossSync) {
       try {
-        const tossBal = await tossClient.getAccountBalance();
+        const tossBal = liveTossBal || (await tossClient.getAccountBalance());
+        if (tossBal && !tossBal.isMock) liveTossBal = tossBal;
         dynamicBudget = this.syncDynamicRealBudget(db, tossBal);
       } catch (e) {}
+    } else if (liveTossBal && !liveTossBal.isMock) {
+      dynamicBudget = this.syncDynamicRealBudget(db, liveTossBal);
     }
 
     const settingRow = db.prepare("SELECT value FROM system_settings WHERE key = 'real_total_budget'").get();
@@ -597,10 +868,12 @@ export class BotService {
     const addedIds = selectedBotIds.filter((id) => !prevIds.includes(id));
     const removedSelectedIds = prevIds.filter((id) => !selectedBotIds.includes(id));
 
-    db.exec('BEGIN');
-    try {
+    const inheritance = [];
+    let deselectedLockedBudget = 0;
+    const stickinessBots = [];
+
+    execInTx(db, () => {
       // 1) Position Stickiness: 미청산 실전 포지션(bot_positions.bot_id)은 원 소유 봇에 그대로 귀속 유지
-      const inheritance = [];
 
       // 2) 투자 비율 결정: 유지 봇은 기존 비율, 신규 봇은 해제된 봇의 목표 비율 순차 참고 후 100% 정규화
       const ratioMap = new Map();
@@ -611,6 +884,7 @@ export class BotService {
       });
       const assignedSum = [...ratioMap.values()].reduce((a, b) => a + b, 0);
       const zeroIds = selectedBotIds.filter((id) => !(ratioMap.get(id) > 0));
+      // [Antigravity-Comment] 비율 미배정 봇(0%)이 존재하면 잔여 비율을 균등 분배하고, 잔여분이 없으면 전체 봇을 균등 분할
       if (zeroIds.length > 0) {
         const remain = Math.max(0, 100 - assignedSum);
         if (remain <= 0) {
@@ -632,6 +906,7 @@ export class BotService {
           });
         }
       }
+      // [Antigravity-Comment] 합계가 100%에서 ±0.5% 이상 벗어나면(예: 기존 1봇 100% -> 2봇 선택) 전체 균등 재정규화
       const totalRatio = [...ratioMap.values()].reduce((a, b) => a + b, 0);
       if (Math.abs(totalRatio - 100) > 0.5) {
         const count = selectedBotIds.length;
@@ -649,9 +924,6 @@ export class BotService {
       const deselectedAll = db.prepare(`
         SELECT bot_id FROM bots WHERE bot_id NOT IN (${notInPlaceholders})
       `).all(...selectedBotIds);
-
-      let deselectedLockedBudget = 0;
-      const stickinessBots = [];
 
       for (const row of deselectedAll) {
         const posStats = db.prepare(`
@@ -679,6 +951,7 @@ export class BotService {
                 allocated_capital = ?,
                 allocation_ratio = 0,
                 real_status_msg = '청산 대기 중 (보유 포지션 자동 관리)',
+                last_status_msg = '청산 대기 중 (보유 포지션 자동 관리)',
                 updated_at = ?
             WHERE bot_id = ?
           `).run(totalLockedAmt, totalLockedAmt, nowIso, row.bot_id);
@@ -693,6 +966,18 @@ export class BotService {
                 allocated_capital = 0,
                 allocation_ratio = 0,
                 real_status_msg = '가상 아레나 전용 (실전 미선택)',
+                last_status_msg = CASE
+                  WHEN last_status_msg LIKE '[🐍 Python 실전%'
+                    OR last_status_msg LIKE '%청산 대기%'
+                    OR last_status_msg LIKE '%주간 로테이션%'
+                    OR last_status_msg LIKE '%실전 담당%'
+                    OR last_status_msg LIKE '[🌙 휴장 대기%'
+                    OR last_status_msg LIKE '[🛡️%'
+                    OR last_status_msg LIKE '[🔍%'
+                    OR last_status_msg LIKE '[⏳%'
+                  THEN '가상 아레나 전용 (실전 미선택)'
+                  ELSE last_status_msg
+                END,
                 updated_at = ?
             WHERE bot_id = ?
           `).run(nowIso, row.bot_id);
@@ -715,16 +1000,33 @@ export class BotService {
             AND (order_no NOT LIKE 'TOSS_SYNC_%' OR order_no IS NULL)
         `).get(botId)?.amt || 0;
 
-        // 2.3 실전 가용 현금(real_available_krw)에 누적 실현손익 복리 반영
-        const rProfitRow = db.prepare(`
-          SELECT COALESCE(SUM(profit_krw), 0) as profit
-          FROM trades
-          WHERE bot_id = ? AND trade_mode = 'REAL' AND status = 'CLOSED'
-            AND (buy_order_no NOT LIKE 'VORD_%' OR buy_order_no IS NULL)
-        `).get(botId);
-        const rProfit = Number(rProfitRow?.profit || 0);
-
-        const available = Math.max(0, allocated + rProfit - Number(openReal));
+        const isLiveBroker = isLiveVerifiedCashBalance(liveTossBal);
+        let available;
+        if (isLiveBroker) {
+          const availCash = Number(liveTossBal.availableCash || 0);
+          const availUsd = Number(liveTossBal.availableUsd || 0);
+          const usdRate = Number(liveTossBal.usdRate || 1345);
+          const availUsdKrw = liveTossBal.availableUsd !== undefined && liveTossBal.availableUsd !== null
+            ? Math.floor(availUsd * usdRate)
+            : Number(liveTossBal.availableUsdKrw || 0);
+          const totalCash = Math.max(0, availCash + availUsdKrw);
+          const baseAvail = Math.max(0, allocated - Number(openReal));
+          const totalCashShare = Math.floor(totalCash * (ratio / 100));
+          available = Math.max(0, Math.min(baseAvail, totalCashShare));
+        } else {
+          // 정적/모의/부분장애 예산 시 기존 설정 실전예산 기반 산출 (미검증 0원 캡핑 방지)
+          const rProfitRow = db.prepare(`
+            SELECT COALESCE(SUM(profit_krw), 0) as profit
+            FROM trades
+            WHERE bot_id = ? AND trade_mode = 'REAL' AND status = 'CLOSED'
+              AND (buy_order_no NOT LIKE 'VORD_%' OR buy_order_no IS NULL)
+          `).get(botId);
+          const rProfit = Number(rProfitRow?.profit || 0);
+          const isUnverifiedLive = Boolean(liveTossBal && !liveTossBal.isMock);
+          available = isUnverifiedLive
+            ? Math.max(0, allocated - Number(openReal))
+            : Math.max(0, allocated + rProfit - Number(openReal));
+        }
 
         // 기존에 이미 실전 담당으로 가동 중이던(is_real_running = 1) 봇이 재선택된 경우 기존 가동 상태 그대로 유지
         const prevRun = prevRunningMap.get(botId);
@@ -745,30 +1047,38 @@ export class BotService {
               allocated_capital = ?,
               allocation_ratio = ?,
               real_status_msg = ?,
+              last_status_msg = ?,
               updated_at = ?
           WHERE bot_id = ?
-        `).run(targetRunning, ratio, allocated, available, allocated, ratio / 100, statusMsg, nowIso, botId);
+        `).run(targetRunning, ratio, allocated, available, allocated, ratio / 100, statusMsg, statusMsg, nowIso, botId);
       }
+    });
 
-      db.exec('COMMIT');
-
-      if (stickinessBots.length > 0) {
-        console.log('[BotService] 🛡️ Position Stickiness 활성 (원 소유 봇 청산 대기 관리):', JSON.stringify(stickinessBots));
-      }
-
-      return {
-        bots: this.getAllBotsWithArenaMetrics(db),
-        inheritance,
-        retained: retainedIds,
-        stickinessBots,
-      };
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
+    if (stickinessBots.length > 0) {
+      console.log('[BotService] 🛡️ Position Stickiness 활성 (원 소유 봇 청산 대기 관리):', JSON.stringify(stickinessBots));
     }
+
+    dashboardEventBus.publish('bots_updated', { action: 'select_real_bots', selectedBotIds });
+    return {
+      bots: this.getAllBotsWithArenaMetrics(db),
+      inheritance,
+      retained: retainedIds,
+      stickinessBots,
+    };
   }
 
-  // 환경설정에서 선택된 1~3개 실전 봇의 동적 투자금 비율(%) 및 총 예산 저장
+  /**
+   * [Antigravity-Comment]
+   * 환경설정에서 선택된 1~3개 실전 봇의 동적 투자금 비율(%) 및 총 예산을 검증·저장합니다.
+   * - 비율 합계가 100% (±0.5% 허용 오차)가 아니면 예외를 발생시킵니다.
+   * - 토스 실계좌 동기화가 가능하면 동적 예산(90%)을 우선 적용하고, 불가능하면 전달된 `realTotalBudget`에서
+   *   탈락 봇의 미청산 포지션 점유 원금(`deselectedLockedBudget`)을 차감한 뒤 배분합니다.
+   *
+   * @param {number} realTotalBudget 요청 실전 총 예산 (동적 예산 산출 실패 시 폴백)
+   * @param {Array<{bot_id: string, ratio: number}>} allocations 봇별 배분 비율(%) 목록
+   * @param {Object} [options={}] `{ db, tossBal, skipTossSync }` 옵션
+   * @returns {Promise<Array<Object>>} 갱신된 전체 봇 목록 및 성과 지표
+   */
   static async updateRealBudgetAllocations(realTotalBudget, allocations, options = {}) {
     if (!Array.isArray(allocations) || allocations.length < 1 || allocations.length > 3) {
       throw new Error('실전 거래 담당 봇(1~3개)의 비율을 설정해야 합니다.');
@@ -783,18 +1093,21 @@ export class BotService {
 
     // 토스 실시간 주문가능 예수금(원화 + 달러 환산)의 90%를 총 실전 운영원금으로 동적 산출
     let dynamicBudget = 0;
+    let liveTossBal = options.tossBal || null;
     if (!options.skipTossSync) {
       try {
-        const tossBal = await tossClient.getAccountBalance();
+        const tossBal = liveTossBal || (await tossClient.getAccountBalance());
+        if (tossBal && !tossBal.isMock) liveTossBal = tossBal;
         dynamicBudget = this.syncDynamicRealBudget(db, tossBal);
       } catch (e) {}
+    } else if (liveTossBal && !liveTossBal.isMock) {
+      dynamicBudget = this.syncDynamicRealBudget(db, liveTossBal);
     }
 
     const targetBudget = dynamicBudget > 0 ? dynamicBudget : (Number(realTotalBudget) || 10000000);
     const nowIso = new Date().toISOString();
 
-    db.exec('BEGIN');
-    try {
+    execInTx(db, () => {
       db.prepare(`
         INSERT INTO system_settings (key, value, updated_at)
         VALUES ('real_total_budget', ?, ?)
@@ -831,16 +1144,33 @@ export class BotService {
             AND (order_no NOT LIKE 'TOSS_SYNC_%' OR order_no IS NULL)
         `).get(item.bot_id)?.amt || 0;
 
-        // 2.3 실전 가용 현금(real_available_krw)에 누적 실현손익 복리 반영
-        const rProfitRow = db.prepare(`
-          SELECT COALESCE(SUM(profit_krw), 0) as profit
-          FROM trades
-          WHERE bot_id = ? AND trade_mode = 'REAL' AND status = 'CLOSED'
-            AND (buy_order_no NOT LIKE 'VORD_%' OR buy_order_no IS NULL)
-        `).get(item.bot_id);
-        const rProfit = Number(rProfitRow?.profit || 0);
-
-        const available = Math.max(0, allocated + rProfit - Number(openReal));
+        const isLiveBroker = isLiveVerifiedCashBalance(liveTossBal);
+        let available;
+        if (isLiveBroker) {
+          const availCash = Number(liveTossBal.availableCash || 0);
+          const availUsd = Number(liveTossBal.availableUsd || 0);
+          const usdRate = Number(liveTossBal.usdRate || 1345);
+          const availUsdKrw = liveTossBal.availableUsd !== undefined && liveTossBal.availableUsd !== null
+            ? Math.floor(availUsd * usdRate)
+            : Number(liveTossBal.availableUsdKrw || 0);
+          const totalCash = Math.max(0, availCash + availUsdKrw);
+          const baseAvail = Math.max(0, allocated - Number(openReal));
+          const totalCashShare = Math.floor(totalCash * (ratio / 100));
+          available = Math.max(0, Math.min(baseAvail, totalCashShare));
+        } else {
+          // 정적/모의/부분장애 예산 시 기존 설정 실전예산 기반 산출 (미검증 0원 캡핑 방지)
+          const rProfitRow = db.prepare(`
+            SELECT COALESCE(SUM(profit_krw), 0) as profit
+            FROM trades
+            WHERE bot_id = ? AND trade_mode = 'REAL' AND status = 'CLOSED'
+              AND (buy_order_no NOT LIKE 'VORD_%' OR buy_order_no IS NULL)
+          `).get(item.bot_id);
+          const rProfit = Number(rProfitRow?.profit || 0);
+          const isUnverifiedLive = Boolean(liveTossBal && !liveTossBal.isMock);
+          available = isUnverifiedLive
+            ? Math.max(0, allocated - Number(openReal))
+            : Math.max(0, allocated + rProfit - Number(openReal));
+        }
 
         db.prepare(`
           UPDATE bots
@@ -853,16 +1183,20 @@ export class BotService {
           WHERE bot_id = ? AND is_real_selected = 1
         `).run(ratio, allocated, available, allocated, ratio / 100, nowIso, item.bot_id);
       }
+    });
 
-      db.exec('COMMIT');
-      return this.getAllBotsWithArenaMetrics(db);
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+    dashboardEventBus.publish('bots_updated', { action: 'update_real_allocations', totalBudget: targetBudget });
+    return this.getAllBotsWithArenaMetrics(db);
   }
 
-  // 실전 봇 개별 가동/정지 토글
+  /**
+   * [Antigravity-Comment]
+   * 실전 담당으로 선택된(`is_real_selected = 1`) 개별 봇의 실전 매매 가동/일시정지 상태를 토글합니다.
+   *
+   * @param {string} botId 대상 봇 ID
+   * @param {boolean} isRealRunning 가동 여부 (`true`: 가동, `false`: 일시 중지)
+   * @returns {{ success: boolean, botId: string, is_real_running: number, message: string }}
+   */
   static toggleRealRunning(botId, isRealRunning) {
     const db = getDb();
     const nowIso = new Date().toISOString();
@@ -873,13 +1207,24 @@ export class BotService {
       UPDATE bots
       SET is_real_running = ?,
           real_status_msg = ?,
+          last_status_msg = ?,
           updated_at = ?
       WHERE bot_id = ? AND is_real_selected = 1
-    `).run(val, msg, nowIso, botId);
+    `).run(val, msg, msg, nowIso, botId);
 
+    dashboardEventBus.publish('bots_updated', { action: 'toggle_real_running', botId, is_real_running: val });
     return { success: true, botId, is_real_running: val, message: `[${botId}] ${msg}` };
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 대시보드에서 요청된 봇 제어 액션(`RESET_VIRTUAL_ALL`, `START`, `STOP`, `TOGGLE_MODE`, `RESET_VIRTUAL`)을 처리합니다.
+   *
+   * @param {string} botId 대상 봇 ID 또는 `'all'`
+   * @param {string} action 실행할 제어 명령
+   * @param {number|string} [seedCapital] 가상 계좌 초기화 시 적용할 초기 자본금 (원)
+   * @returns {Promise<Object>} 처리 결과 및 사용자 안내 메시지
+   */
   static async handleAction(botId, action, seedCapital) {
     const db = getDb();
 
@@ -899,12 +1244,31 @@ export class BotService {
     const nowIso = new Date().toISOString();
 
     if (action === 'START') {
-      db.prepare("UPDATE bots SET is_running = 1, is_real_running = 1, last_status_msg = '가동 중 (실시간 전략 실행)', updated_at = ? WHERE bot_id = ?").run(nowIso, botId);
+      // [Antigravity-Comment] 실전 선택된 봇일 때만 is_real_running도 함께 1로 활성화
+      db.prepare(`
+        UPDATE bots
+        SET is_running = 1,
+            is_real_running = CASE WHEN is_real_selected = 1 THEN 1 ELSE 0 END,
+            real_status_msg = CASE WHEN is_real_selected = 1 THEN '실전 거래 가동 중' ELSE real_status_msg END,
+            last_status_msg = '가동 중 (실시간 전략 실행)',
+            updated_at = ?
+        WHERE bot_id = ?
+      `).run(nowIso, botId);
+      dashboardEventBus.publish('bots_updated', { action: 'start', botId });
       return { success: true, message: `[${bot.name}] 거래가 시작되었습니다.` };
     }
 
     if (action === 'STOP') {
-      db.prepare("UPDATE bots SET is_running = 0, is_real_running = 0, last_status_msg = '사용자 수동 중지됨', updated_at = ? WHERE bot_id = ?").run(nowIso, botId);
+      db.prepare(`
+        UPDATE bots
+        SET is_running = 0,
+            is_real_running = 0,
+            real_status_msg = CASE WHEN is_real_selected = 1 THEN '사용자 실전 일시 중지' ELSE real_status_msg END,
+            last_status_msg = '사용자 수동 중지됨',
+            updated_at = ?
+        WHERE bot_id = ?
+      `).run(nowIso, botId);
+      dashboardEventBus.publish('bots_updated', { action: 'stop', botId });
       return { success: true, message: `[${bot.name}] 거래가 중지되었습니다.` };
     }
 
@@ -940,6 +1304,14 @@ export class BotService {
     throw new Error('알 수 없는 액션입니다.');
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 봇 별명/배분/손익절/거래대금/설정 JSON 중 전달된 필드만 `COALESCE`로 선택적 갱신합니다.
+   *
+   * @param {string} botId 봇 ID
+   * @param {Object} body 부분 업데이트 페이로드
+   * @returns {{ success: boolean, message: string }}
+   */
   static updateBot(botId, body) {
     const db = getDb();
     const nowIso = new Date().toISOString();
@@ -970,17 +1342,36 @@ export class BotService {
     return { success: true, message: '봇 파라미터가 갱신되었습니다.' };
   }
 
+  /**
+   * [Antigravity-Comment]
+   * `updateBotStrategyConfig`를 호출하는 정적 래퍼 메서드입니다.
+   * @param {string} botId 봇 ID
+   * @param {Object} payload 전략 설정 페이로드
+   * @returns {Array<Object>} 갱신된 전체 봇 목록
+   */
   static updateStrategyConfig(botId, payload) {
     return updateBotStrategyConfig(botId, payload);
   }
 
+  /**
+   * [Antigravity-Comment]
+   * `resetBotStrategyConfig`를 호출하는 정적 래퍼 메서드입니다.
+   * @param {string} [targetBotId='ALL'] 복원 대상 봇 ID 또는 `'ALL'`
+   * @returns {Array<Object>} 복원된 전체 봇 목록
+   */
   static resetStrategyConfig(targetBotId = 'ALL') {
     return resetBotStrategyConfig(targetBotId);
   }
 
   /**
-   * 실전 담당 봇(is_real_selected = 1)들의 가용 현금(real_available_krw) 및 미선택 봇 청산 상태를 최신화.
+   * [Antigravity-Comment]
+   * 실전 담당 봇(is_real_selected = 1)들의 가용 현금(real_available_krw) 및 미선택 봇 청산 상태를 최신화합니다.
    * 탈락 봇의 미청산 포지션이 Phase B-1에서 청산될 때마다 호출되어 회수된 원금을 활성 실전 봇에 즉시 편입합니다.
+   * - 실계좌 현금 잔고(`tossBal`)가 있으면 `syncDynamicRealBudget`로 즉시 동적 재분배를 위임합니다.
+   *
+   * @param {Object} [db=getDb()] SQLite DB 인스턴스
+   * @param {Object|null} [tossBal=null] 토스 잔고 객체 (선택)
+   * @returns {{totalBudget: number, selectedCount: number, deselectedLockedBudget: number, stickinessBots?: Array<Object>}|null}
    */
   static syncActiveRealBotsAvailableKrw(db = getDb(), tossBal = null) {
     if (!db) return null;
@@ -1026,12 +1417,19 @@ export class BotService {
   }
 
   /**
-   * 3대 전략군(BREAKOUT / TREND / REVERSION)별 최근 7일 시가평가 복합점수 1위 봇을 선출하여 실전 담당 봇으로 무중단 로테이션.
+   * [Antigravity-Comment]
+   * 3대 전략군(BREAKOUT / TREND / REVERSION)별 최근 7일 시가평가 복합점수 1위 봇을 선출하여 실전 담당 봇으로 무중단 로테이션합니다.
    * - 기존 실전 담당 봇 중 1개라도 가동 중(is_real_running=1)이면 신규 3대 봇 모두 is_real_running=1 자동 승계
    * - 탈락 봇의 OPEN 실전 포지션은 강제 청산/이관하지 않고 원 소유 봇 책임 청산 상태 유지(Position Stickiness)
-   * - 주간 수익률 < -1.0% 군은 비중 축소(15.0), >= +2.0% 군은 비중 상향(40.0), 나머지 33.3 -> 100.0% 정확 정규화
+   * - 주간 수익률 <= -1.0% 또는 표본 부족 군은 비중 축소(15.0), >= +2.0% 군은 비중 상향(40.0), 나머지 33.3 -> 100.0% 정확 정규화
+   * - 로테이션 이력과 상세 요약을 `system_settings`(`last_weekly_rotation_date`, `last_weekly_rotation_summary`)에 기록합니다.
+   *
+   * @param {Array<Object>|Object} [liveQuotes=[]] 실시간 시세 배열 또는 옵션 객체(오버로드 지원)
+   * @param {Object|string} [options={}] 옵션 객체(`db`, `trigger`, `nowDate`, `tossBal`, `skipTossSync`, `forceRunning`) 또는 트리거 문자열
+   * @returns {Promise<Object>} 로테이션 요약 정보 및 갱신된 `bots` 목록
    */
   static async rotateWeeklyTopBotsByFamily(liveQuotes = [], options = {}) {
+    // [Antigravity-Comment] 첫 번째 인자에 옵션 객체만 전달된 호출 형태도 허용하도록 인자 정규화
     const opts = (!Array.isArray(liveQuotes) && liveQuotes && typeof liveQuotes === 'object')
       ? liveQuotes
       : (options || {});
@@ -1075,15 +1473,18 @@ export class BotService {
       throw new Error('전략군별 주간 1위 후보 봇이 존재하지 않습니다.');
     }
 
-    // 2. 성과 기반 가중치 산정 (부진 < -1.0%: 15.0, 우수 >= +2.0%: 40.0, 기본: 33.3) -> 정확히 100.0% 정규화
+    // 2. 성과 기반 가중치 산정 (Floor 필터: 주간 수익률 <= -1.0% 또는 표본 부족 시 15.0 축소, 우수 >= +2.0%: 40.0, 기본: 33.3) -> 정확히 100.0% 정규화
     const weighted = winners.map((bot) => {
       const wRet = Number(bot.weekly_return_pct || 0);
+      const wTrades = Number(bot.weekly_trade_count || 0) + Number(bot.virtual_open_count || 0);
       let rawWeight = 33.3;
-      if (wRet < -1.0) rawWeight = 15.0;
+      if (wRet <= -1.0) rawWeight = 15.0;
       else if (wRet >= 2.0) rawWeight = 40.0;
+      else if (wTrades === 0 && wRet <= 0) rawWeight = 15.0;
       return { bot, rawWeight, finalRatio: 0 };
     });
 
+    // [Antigravity-Comment] 소수 첫째 자리 반올림 오차(예: 99.9% 또는 100.1%)는 첫 번째 선출 봇 비율에 보정해 정확히 100.0% 유지
     const rawSum = weighted.reduce((sum, item) => sum + item.rawWeight, 0);
     weighted.forEach((item) => {
       item.finalRatio = rawSum > 0 ? Number(((item.rawWeight / rawSum) * 100).toFixed(1)) : 33.3;
@@ -1119,14 +1520,19 @@ export class BotService {
 
       // 3-3. 실전 배분 원금 산출 (실계좌 동적 예산 또는 정적 총예산 - 탈락 봇 점유 원금)
       let dynamicBudget = 0;
-      if (resolvedTossBal && !resolvedTossBal.isMock) {
+      let liveTotalCash = 0;
+      const isLiveBrokerBal = isLiveVerifiedCashBalance(resolvedTossBal);
+      if (isLiveBrokerBal) {
         const availableCash = Number(resolvedTossBal.availableCash || 0);
         const availableUsd = Number(resolvedTossBal.availableUsd || 0);
         const usdRate = Number(resolvedTossBal.usdRate || 1345);
-        const availableUsdKrw = resolvedTossBal.availableUsdKrw !== undefined
-          ? Number(resolvedTossBal.availableUsdKrw)
-          : Math.floor(availableUsd * usdRate);
-        dynamicBudget = Math.floor((availableCash + availableUsdKrw) * 0.90);
+        const availableUsdKrw = resolvedTossBal.availableUsd !== undefined && resolvedTossBal.availableUsd !== null
+          ? Math.floor(availableUsd * usdRate)
+          : Number(resolvedTossBal.availableUsdKrw || 0);
+        liveTotalCash = Math.max(0, availableCash + availableUsdKrw);
+        const totalAssetAmount = Number(resolvedTossBal.totalAssetAmount || 0);
+        const baseAssetForBudget = totalAssetAmount > 0 ? Math.max(totalAssetAmount, liveTotalCash) : liveTotalCash;
+        dynamicBudget = Math.floor(baseAssetForBudget * 0.90);
         db.prepare(`
           INSERT INTO system_settings (key, value, updated_at)
           VALUES ('real_total_budget', ?, ?)
@@ -1145,7 +1551,11 @@ export class BotService {
       for (const item of weighted) {
         const { bot, finalRatio } = item;
         const allocatedCap = Math.floor(distributableBudget * (finalRatio / 100));
-        const { rProfit, openAmt, availKrw } = computeRealBotCompoundAvailable(db, bot.bot_id, allocatedCap);
+        const { rProfit, openAmt, availKrw: compoundAvail } = computeRealBotCompoundAvailable(db, bot.bot_id, allocatedCap);
+        const isUnverifiedLive = Boolean(resolvedTossBal && !resolvedTossBal.isMock && !isLiveBrokerBal);
+        const availKrw = isLiveBrokerBal
+          ? Math.max(0, Math.min(Math.max(0, allocatedCap - openAmt), Math.floor(liveTotalCash * (finalRatio / 100))))
+          : (isUnverifiedLive ? Math.max(0, allocatedCap - openAmt) : compoundAvail);
         const statusMsg = targetRunningFlag === 1
           ? `주간 ${bot.strategy_family} 1위 선출 (가동 승계, 비중 ${finalRatio}%)`
           : `주간 ${bot.strategy_family} 1위 선출 (대기 중, 비중 ${finalRatio}%)`;
@@ -1161,6 +1571,7 @@ export class BotService {
               allocated_capital = ?,
               allocation_ratio = ?,
               real_status_msg = ?,
+              last_status_msg = ?,
               updated_at = ?
           WHERE bot_id = ?
         `).run(
@@ -1170,6 +1581,7 @@ export class BotService {
           availKrw,
           allocatedCap,
           finalRatio / 100,
+          statusMsg,
           statusMsg,
           nowIso,
           bot.bot_id
@@ -1221,12 +1633,20 @@ export class BotService {
     });
 
     const refreshedBots = this.getAllBotsWithArenaMetrics(quotes, db);
+    dashboardEventBus.publish('bots_updated', { action: 'weekly_rotation', trigger: options?.trigger || 'MANUAL' });
     return {
       ...rotationResult,
       bots: refreshedBots,
     };
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 주간 자동 로테이션 활성화 여부, 마지막 로테이션 일자 및 요약 리포트를 조회합니다.
+   *
+   * @param {Object} [db=getDb()] SQLite DB 인스턴스
+   * @returns {{ enabled: boolean, lastRotationDate: string, lastSummary: Object|null, nextScheduledKst: string }}
+   */
   static getWeeklyRotationStatus(db = getDb()) {
     if (!db) {
       return {
@@ -1261,6 +1681,14 @@ export class BotService {
     };
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 매주 월요일 08:30 KST 주간 자동 로테이션의 ON/OFF 설정을 저장하고 최신 상태 객체를 반환합니다.
+   *
+   * @param {boolean|string|number} enabled 활성화 여부
+   * @param {Object} [db=getDb()] SQLite DB 인스턴스
+   * @returns {Object} 갱신된 `getWeeklyRotationStatus` 결과
+   */
   static setWeeklyRotationEnabled(enabled, db = getDb()) {
     if (!db) throw new Error('DB 인스턴스를 찾을 수 없습니다.');
     const normalized = enabled === true || enabled === 'true' || enabled === 1 ? 'true' : 'false';
@@ -1274,6 +1702,7 @@ export class BotService {
   }
 }
 
+// [Antigravity-Comment] 외부 스케줄러/컨트롤러에서 함수형 import로 직접 호출할 수 있도록 정적 메서드 래퍼 export
 export const getAllBotsWithArenaMetrics = (dbOverrideOrQuotes = null, maybeDb = null) =>
   BotService.getAllBotsWithArenaMetrics(dbOverrideOrQuotes, maybeDb);
 

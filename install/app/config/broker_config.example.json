@@ -1,21 +1,28 @@
 {
   "account_mode": "VIRTUAL",
   "kiwoom": {
-    "description": "키움증권 Open API (국내주식 실시간 시세, 호가 및 종목 조회)",
-    "app_key": "YOUR_KIWOOM_APP_KEY",
-    "app_secret": "YOUR_KIWOOM_APP_SECRET",
-    "base_url": "https://openapi.kiwoom.com"
+    "description": "키움증권 Open API (국내주식 실시간 시세, 호가, 종목 및 해외주식 배당 조회)",
+    "app_key": "",
+    "app_secret": "",
+    "base_url": "https://api.kiwoom.com",
+    "overseas_dividend_api_id": "kt00015",
+    "overseas_dividend_path": "/api/dostk/acnt"
   },
   "toss": {
     "description": "토스증권 Open API (실전 주문 체결 및 계좌 예수금/잔고 조회)",
-    "api_key": "YOUR_TOSS_API_KEY",
-    "api_secret": "YOUR_TOSS_API_SECRET",
-    "account_no": "12345678",
+    "api_key": "",
+    "api_secret": "",
+    "account_no": "",
     "base_url": "https://openapi.tossinvest.com"
   },
   "gemini": {
-    "api_key": "YOUR_GEMINI_API_KEY",
+    "api_key": "",
     "model": "gemini-2.5-flash"
-  }
+  },
+  "use_local_ollama_news": true,
+  "ollama_base_url": "http://127.0.0.1:11434",
+  "ollama_news_model": "qwen3-news",
+  "ollama_timeout_ms": 25000,
+  "ollama_keep_alive": -1,
+  "gemini_max_retry_wait_ms": 30000
 }
-

@@ -1,0 +1,11 @@
+[Unit]
+Description=Generate Host Security Summary Report for non-root review
+After=network.target nginx.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/sbin/generate_host_security_report.sh
+StandardOutput=journal
+StandardError=journal

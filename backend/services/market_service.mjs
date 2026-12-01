@@ -1,7 +1,27 @@
+/**
+ * [Antigravity-Comment]
+ * market_service.mjs - 국내(키움)·미국(토스) 통합 시세, 캔들 캐시, 장중 VWAP 및 기술적 지표 조립 서비스
+ *
+ * [아키텍처 위치 및 역할]
+ * - 백엔드 서비스 레이어에서 외부 증권사 API 클라이언트(`KiwoomClient`, `TossClient`)를 단일 파사드로 묶어 제공합니다.
+ * - 일봉(OHLCV) 3계층 캐시(메모리 -> SQLite `ohlcv_candles` -> 키움/토스 API -> 합성 캔들 폴백),
+ *   장중 틱 체결량 기반 누적 VWAP 추적, 보조지표(`enrichStockWithIndicators`) 결합을 담당합니다.
+ *
+ * [주요 의존 모듈 및 외부 연동]
+ * - `../config/env.mjs` (`PROJECT_ROOT`): 증권사 클라이언트 인증/설정 루트 경로
+ * - `../db/index.mjs` (`getDb`): SQLite `ohlcv_candles` 영속 캐시 읽기/쓰기
+ * - `../common/kiwoom_client.mjs`: 국내 주식 시세, 일봉, 장 상태, 시장 국면(Regime) 및 후보 종목 목록
+ * - `../common/toss_client.mjs`: 미국 주식 실시간 시세, 실계좌 잔고, 미국 장 상태 조회
+ * - `../common/indicator_calculator.mjs`: RSI/MACD/볼린저밴드/VWAP 등 퀀트 보조지표 계산 및 합성 캔들 생성
+ */
+
 import { PROJECT_ROOT } from '../config/env.mjs';
+import { getDb } from '../db/index.mjs';
 import { KiwoomClient, TOP_KR_STOCKS, TOP_US_STOCKS, ALL_CANDIDATE_STOCKS } from '../common/kiwoom_client.mjs';
 import { TossClient } from '../common/toss_client.mjs';
+import { enrichStockWithIndicators, generateSyntheticCandles } from '../common/indicator_calculator.mjs';
 
+// [Antigravity-Comment] 프로세스 전역에서 공유되는 키움·토스 싱글턴 클라이언트 인스턴스
 export const kiwoomClient = new KiwoomClient(PROJECT_ROOT);
 export const tossClient = new TossClient(PROJECT_ROOT);
 
@@ -10,7 +30,422 @@ kiwoomClient.setTossClient(tossClient);
 
 export { TOP_KR_STOCKS, TOP_US_STOCKS, ALL_CANDIDATE_STOCKS };
 
+// 종목별 최근 65개 캔들(OHLCV) 롤링 버퍼 캐시 ({ candles, fetchedAt, isSynthetic })
+const candleHistoryCache = new Map();
+// 종목별 당일(KST) 장중 실시간 누적 VWAP 트래커 ({ kstDate, cumPriceVolume, cumVolume, lastVolume, sampleCount })
+const intradayVwapTracker = new Map();
+// [Antigravity-Comment] SQLite 영속 캔들 캐시(`ohlcv_candles`)의 유효기간(TTL): 6시간(ms)
+const DB_CANDLE_FRESH_TTL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * [Antigravity-Comment]
+ * 밀리초 타임스탬프를 KST(`Asia/Seoul`) 기준 `'YYYY-MM-DD'` 문자열로 변환합니다.
+ * - 장중 누적 VWAP 트래커가 날짜가 바뀔 때(`entry.kstDate !== todayKst`) 누적치를 초기화하기 위해 사용합니다.
+ *
+ * @param {number} [nowMs=Date.now()] 기준 Unix Epoch 밀리초
+ * @returns {string} `'YYYY-MM-DD'` 형식의 KST 날짜 문자열
+ */
+function getKstDateString(nowMs = Date.now()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(nowMs));
+}
+
+/**
+ * [Antigravity-Comment]
+ * 다양한 입력 포맷(`YYYYMMDD`, `YYYY-MM-DD`, ISO 문자열 등)의 캔들 날짜를 `'YYYY-MM-DD'`로 정규화합니다.
+ * - 숫자 8자리가 추출되지 않는 누락/비정상 날짜는 현재 시점으로부터 `fallbackOffset`일 이전 날짜로 보정합니다.
+ *
+ * @param {string|number} rawDate 원본 날짜 값
+ * @param {number} [fallbackOffset=0] 파싱 실패 시 적용할 과거 일수 오프셋
+ * @returns {string} `'YYYY-MM-DD'` 형식의 정규화된 날짜 문자열
+ */
+function normalizeCandleDate(rawDate, fallbackOffset = 0) {
+  const digits = String(rawDate || '').replace(/[^0-9]/g, '');
+  if (digits.length >= 8) {
+    return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`;
+  }
+  const d = new Date(Date.now() - fallbackOffset * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * [Antigravity-Comment]
+ * 영속 DB(`ohlcv_candles`)에서 특정 종목의 최근 일봉 캔들을 조회하여 시간 오름차순으로 반환합니다.
+ * - 최신순(`DESC LIMIT ?`)으로 먼저 잘라낸 뒤 `.reverse()`로 과거->최신 순서를 복원하며,
+ *   가장 최근 `updated_at` 타임스탬프(`latestUpdatedAtMs`)를 함께 반환해 TTL 신선도 판단에 사용합니다.
+ * - DB 오류 시 예외를 던지지 않고 빈 배열을 반환해 상위 호출자가 API/합성 폴백으로 진행할 수 있게 합니다.
+ *
+ * @param {string} symbol 종목 코드 또는 티커
+ * @param {string} [timeframe='1d'] 캔들 봉 단위
+ * @param {number} [limit=65] 최대 조회 봉 수
+ * @param {Object|null} [dbOverride=null] 테스트/주입용 DB 인스턴스
+ * @returns {{ candles: Array<Object>, latestUpdatedAtMs: number }} 조회된 캔들 목록과 최종 갱신 시각(ms)
+ */
+export function loadCandlesFromDb(symbol, timeframe = '1d', limit = 65, dbOverride = null) {
+  try {
+    const db = dbOverride || getDb();
+    if (!db || !symbol) return { candles: [], latestUpdatedAtMs: 0 };
+    const rows = db.prepare(`
+      SELECT candle_date, open, high, low, close, volume, updated_at
+      FROM ohlcv_candles
+      WHERE symbol = ? AND timeframe = ?
+      ORDER BY candle_date DESC
+      LIMIT ?
+    `).all(String(symbol), String(timeframe), Number(limit || 65));
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return { candles: [], latestUpdatedAtMs: 0 };
+    }
+    let latestUpdatedAtMs = 0;
+    const candles = rows.reverse().map((r) => {
+      const ts = Date.parse(r.updated_at || '');
+      if (Number.isFinite(ts) && ts > latestUpdatedAtMs) latestUpdatedAtMs = ts;
+      return {
+        date: String(r.candle_date),
+        open: Number(r.open),
+        high: Number(r.high),
+        low: Number(r.low),
+        close: Number(r.close),
+        volume: Number(r.volume || 0),
+        currency: 'KRW',
+      };
+    });
+    return { candles, latestUpdatedAtMs };
+  } catch (_) {
+    return { candles: [], latestUpdatedAtMs: 0 };
+  }
+}
+
+/**
+ * [Antigravity-Comment]
+ * 조회한 캔들 배열을 검증·보정하여 SQLite `ohlcv_candles` 테이블에 업서트(UPSERT)합니다.
+ * - 종가(`close`)가 0 이하이거나 비정상인 봉은 건너뛰며, 시가/고가/저가가 누락된 경우 종가·고가/저가 범위 정합성을 맞춥니다.
+ *
+ * @param {string} symbol 종목 코드 또는 티커
+ * @param {Array<Object>} [candles=[]] 저장할 OHLCV 캔들 배열
+ * @param {string} [timeframe='1d'] 캔들 봉 단위
+ * @param {Object|null} [dbOverride=null] 테스트/주입용 DB 인스턴스
+ * @returns {number} 실제 DB에 저장(UPSERT)된 캔들 수
+ */
+export function saveCandlesToDb(symbol, candles = [], timeframe = '1d', dbOverride = null) {
+  try {
+    const db = dbOverride || getDb();
+    if (!db || !symbol || !Array.isArray(candles) || candles.length === 0) return 0;
+    const nowIso = new Date().toISOString();
+    const stmt = db.prepare(`
+      INSERT INTO ohlcv_candles (symbol, timeframe, candle_date, open, high, low, close, volume, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (symbol, timeframe, candle_date) DO UPDATE SET
+        open = EXCLUDED.open,
+        high = EXCLUDED.high,
+        low = EXCLUDED.low,
+        close = EXCLUDED.close,
+        volume = EXCLUDED.volume,
+        updated_at = EXCLUDED.updated_at
+    `);
+    let saved = 0;
+    const len = candles.length;
+    for (let i = 0; i < len; i++) {
+      const c = candles[i];
+      const close = Number(c?.close);
+      if (!Number.isFinite(close) || close <= 0) continue;
+      const open = Number.isFinite(Number(c?.open)) && Number(c.open) > 0 ? Number(c.open) : close;
+      const high = Number.isFinite(Number(c?.high)) && Number(c.high) > 0 ? Math.max(Number(c.high), open, close) : Math.max(open, close);
+      const low = Number.isFinite(Number(c?.low)) && Number(c.low) > 0 ? Math.min(Number(c.low), open, close) : Math.min(open, close);
+      const volume = Number.isFinite(Number(c?.volume)) && Number(c.volume) >= 0 ? Number(c.volume) : 0;
+      const cDate = normalizeCandleDate(c?.date || c?.candle_date, len - 1 - i);
+      stmt.run(String(symbol), String(timeframe), cDate, open, high, low, close, volume, nowIso);
+      saved += 1;
+    }
+    return saved;
+  } catch (_) {
+    return 0;
+  }
+}
+
+/**
+ * [Antigravity-Comment]
+ * USD 단위의 미국주식 캔들을 적용 환율(`usdRate`, 기본 1345원/USD)을 곱해 KRW 단위로 환산합니다.
+ * - 국내·미국 종목 모두 동일한 원화 기준 매매 엔진 및 보조지표 파이프라인을 타도록 통화를 통일합니다.
+ *
+ * @param {Array<Object>} candles 원본 캔들 배열
+ * @param {number} usdRate 적용 환율 (KRW/USD)
+ * @returns {Array<Object>} 원화로 환산된 새 캔들 배열
+ */
+function scaleUsCandlesToKrw(candles, usdRate) {
+  const rate = Number(usdRate || 1345);
+  return candles.map((c) => {
+    if (c.currency !== 'USD') return { ...c };
+    return {
+      ...c,
+      currency: 'KRW',
+      open: Math.round(Number(c.open) * rate),
+      high: Math.round(Number(c.high) * rate),
+      low: Math.round(Number(c.low) * rate),
+      close: Math.round(Number(c.close) * rate),
+    };
+  });
+}
+
+/**
+ * [Antigravity-Comment]
+ * 실시간 시세 조회, 캔들 히스토리 관리, 장중 VWAP 추적 및 계좌 잔고 조회를 제공하는 정적 서비스 클래스입니다.
+ */
 export class MarketService {
+  /**
+   * [Antigravity-Comment]
+   * 단위 테스트 간 상태 격리를 위해 캔들 메모리 캐시와 장중 VWAP 트래커를 모두 초기화합니다.
+   * @returns {void}
+   */
+  static clearCandleMemoryCacheForTest() {
+    candleHistoryCache.clear();
+    intradayVwapTracker.clear();
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 단위 테스트 간 상태 격리를 위해 장중 VWAP 트래커만 초기화합니다.
+   * @returns {void}
+   */
+  static clearIntradayVwapForTest() {
+    intradayVwapTracker.clear();
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 7초 틱 체결량 증분(Δvol = volume - lastVolume > 0) 기반 당일 누적 Intraday VWAP 산출
+   * - 외부에서 유효한 `explicitVwap`이 제공되면 즉시 우선 반환합니다.
+   * - 날짜가 변경되었거나 거래량이 이전보다 감소(장 시작 리셋)한 경우 트래커를 새로 초기화합니다.
+   * - 누적 샘플 2회 이상(sampleCount >= 2) 시 cumPriceVolume / cumVolume 반환
+   * - 미누적(1회 이하) 또는 Mock 시세 시 undefined 반환하여 기존 당일 Typical Price (H+L+C)/3 폴백 유지
+   *
+   * @param {string} code 종목 코드
+   * @param {number} currentPrice 현재 체결가 (원)
+   * @param {number} volume 당일 누적 거래량
+   * @param {Object} [options] 추가 옵션 (`isMock`, `explicitVwap`, `nowMs`)
+   * @returns {number|undefined} 산출된 VWAP(소수점 2자리) 또는 폴백 유도를 위한 `undefined`
+   */
+  static updateAndResolveIntradayVwap(
+    code,
+    currentPrice,
+    volume,
+    { isMock = false, explicitVwap = undefined, nowMs = Date.now() } = {}
+  ) {
+    if (explicitVwap !== undefined && Number.isFinite(Number(explicitVwap)) && Number(explicitVwap) > 0) {
+      return Number(explicitVwap);
+    }
+    const price = Number(currentPrice || 0);
+    const vol = Number(volume || 0);
+    if (!code || isMock || !Number.isFinite(price) || price <= 0 || !Number.isFinite(vol) || vol <= 0) {
+      return undefined;
+    }
+
+    const todayKst = getKstDateString(nowMs);
+    let entry = intradayVwapTracker.get(code);
+    // [Antigravity-Comment] 최초 수신, KST 일자 변경, 또는 누적 거래량 역전(신규 장 개시) 시 누적 기준점 재설정
+    if (!entry || entry.kstDate !== todayKst || vol < entry.lastVolume) {
+      entry = {
+        kstDate: todayKst,
+        cumPriceVolume: price * vol,
+        cumVolume: vol,
+        lastVolume: vol,
+        sampleCount: 1,
+      };
+      intradayVwapTracker.set(code, entry);
+      return undefined;
+    }
+
+    // [Antigravity-Comment] 이전 틱 대비 증가한 신규 체결량(deltaVol)만큼만 현재가를 가중 누적
+    const deltaVol = vol - entry.lastVolume;
+    if (deltaVol > 0) {
+      entry.cumPriceVolume += price * deltaVol;
+      entry.cumVolume += deltaVol;
+      entry.lastVolume = vol;
+      entry.sampleCount += 1;
+    }
+
+    if (entry.sampleCount >= 2 && entry.cumVolume > 0) {
+      return Number((entry.cumPriceVolume / entry.cumVolume).toFixed(2));
+    }
+    return undefined;
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 종목별 일봉 캔들 시계열(최대 65봉)을 조회·캐싱하고, 마지막 봉에 최신 실시간 체결 시세를 반영합니다.
+   * - 조회 우선순위:
+   *   1) `priceInfo.candles`에 20봉 이상 직접 주입된 경우 즉시 환산·캐시 저장
+   *   2) 메모리 캐시(`candleHistoryCache`): 실캔들은 10분(600초), 합성 캔들은 빠른 복구를 위해 30초 TTL 적용
+   *   3) SQLite 영속 DB 캐시(`ohlcv_candles`): 테스트 모드이거나 6시간(`DB_CANDLE_FRESH_TTL_MS`) 이내면 재사용
+   *   4) 키움 API(`kiwoomClient.getDailyCandles`) 실조회 후 DB 저장
+   *   5) API 실패 시 만료된 DB 캐시 -> 최후 수단 `generateSyntheticCandles` 순 폴백
+   *
+   * @param {string} code 종목 코드
+   * @param {Object} priceInfo 현재 시세/환율/선택적 캔들 메타 객체
+   * @param {Object} [options] `{ withMeta: boolean }` (true 시 `{ candles, isSynthetic }` 반환)
+   * @returns {Promise<Array<Object>|{ candles: Array<Object>, isSynthetic: boolean }>} 캔들 배열 또는 메타 포함 객체
+   */
+  static async getOrUpdateCandles(code, priceInfo, options = {}) {
+    const price = Number(priceInfo?.currentPrice || priceInfo?.current_price || priceInfo?.price || 0);
+    const changePct = Number(priceInfo?.changeRate ?? priceInfo?.change_pct ?? 0);
+    const usdRate = Number(priceInfo?.exchangeRate || 1345);
+    const now = Date.now();
+
+    // [Antigravity-Comment] 호출자가 이미 충분한(20봉 이상) 캔들을 넘긴 경우 외부 조회를 생략하고 캐시/DB를 최신화
+    if (Array.isArray(priceInfo?.candles) && priceInfo.candles.length >= 20) {
+      const scaled = scaleUsCandlesToKrw(priceInfo.candles.slice(-65), usdRate);
+      candleHistoryCache.set(code, { candles: scaled, fetchedAt: now, isSynthetic: false });
+      saveCandlesToDb(code, scaled, '1d');
+      return options.withMeta ? { candles: scaled, isSynthetic: false } : scaled;
+    }
+
+    let entry = candleHistoryCache.get(code);
+    // [Antigravity-Comment] 합성 캔들은 30초마다 실데이터 재시도를 허용하고, 실제 캔들은 10분간 메모리 캐시 유지
+    const ttlMs = entry?.isSynthetic ? 30000 : 600000;
+    const isStale = !entry || !Array.isArray(entry.candles) || entry.candles.length < 20 || (now - entry.fetchedAt > ttlMs);
+
+    if (isStale) {
+      // 1) 영속 DB(ohlcv_candles) 캐시 우선 로드 (재기동 직후 외부 API 부하 및 합성 캔들 폴백 방지)
+      const dbCached = loadCandlesFromDb(code, '1d', 65);
+      const isDbFresh = dbCached.candles.length >= 20 && (
+        process.env.AUTOSTOCK_TEST_MODE === '1' ||
+        (dbCached.latestUpdatedAtMs > 0 && (now - dbCached.latestUpdatedAtMs) < DB_CANDLE_FRESH_TTL_MS)
+      );
+
+      if (isDbFresh) {
+        entry = {
+          candles: dbCached.candles,
+          fetchedAt: now,
+          isSynthetic: false,
+        };
+      } else {
+        const realCandles = await kiwoomClient.getDailyCandles(code, 65);
+        if (Array.isArray(realCandles) && realCandles.length >= 20) {
+          const scaled = scaleUsCandlesToKrw(realCandles, usdRate);
+          saveCandlesToDb(code, scaled, '1d');
+          entry = {
+            candles: scaled,
+            fetchedAt: now,
+            isSynthetic: false,
+          };
+        } else if (dbCached.candles.length >= 20) {
+          // 외부 API 장애 시 기간 만료되었더라도 영속 DB 실제 캔들을 합성 캔들보다 우선 사용
+          entry = {
+            candles: dbCached.candles,
+            fetchedAt: now,
+            isSynthetic: false,
+          };
+        } else {
+          entry = {
+            candles: generateSyntheticCandles(price, changePct, 60),
+            fetchedAt: now,
+            isSynthetic: true,
+          };
+        }
+      }
+      candleHistoryCache.set(code, entry);
+    }
+
+    const history = entry.candles;
+    // 최신 실시간 체결 시세를 마지막 캔들에 반영하여 60봉 시계열 유지
+    const lastIdx = history.length - 1;
+    const last = { ...history[lastIdx] };
+    last.close = price || last.close;
+    last.high = Math.max(Number(last.high || price), Number(priceInfo?.highPrice || price));
+    last.low = Math.min(Number(last.low || price), Number(priceInfo?.lowPrice || price));
+    // [Antigravity-Comment] 모의/기본 더미 거래량(100000)은 실제 캔들 거래량을 덮어쓰지 않도록 필터링
+    if (Number(priceInfo?.volume || 0) > 0 && Number(priceInfo?.volume) !== 100000) {
+      last.volume = Number(priceInfo.volume);
+    }
+    history[lastIdx] = last;
+    return options.withMeta ? { candles: history, isSynthetic: entry.isSynthetic } : history;
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 종목 시세(국내 키움 / 미국 토스)에 실제 일봉·거래량·등락률 메타와 보조지표를 결합합니다.
+   * - 미국 종목(`market === 'US'` 또는 영문자/점 티커)인 경우 `kiwoomClient.getUsMeta(code)`에서
+   *   시가/고가/저가/거래량/전일종가 기반 등락률을 보충하고 환율(`usdRate`)로 원화 환산합니다.
+   * - 장중 실시간 VWAP 추적을 수행한 뒤 `enrichStockWithIndicators`로 최종 전략 입력 시세 객체를 생성합니다.
+   *
+   * @param {Object} stockMeta 종목 기본 메타 (`code`, `symbol`, `name`, `market`, `isFractional`)
+   * @param {Object} pInfo 브로커 클라이언트로부터 받은 원시 시세 객체
+   * @returns {Promise<Object>} 보조지표(RSI, BB, MACD, ATR, VWAP 등)가 계산·부착된 통합 시세 객체
+   */
+  static async buildEnrichedQuote(stockMeta, pInfo) {
+    const code = stockMeta.code || stockMeta.symbol || pInfo?.stockCode;
+    const isUs = stockMeta.market === 'US' || pInfo?.market === 'US' || /^[A-Za-z.]+$/.test(String(code || ''));
+    const usdRate = Number(pInfo?.exchangeRate || 1345);
+    const { candles, isSynthetic } = await MarketService.getOrUpdateCandles(code, pInfo, { withMeta: true });
+
+    let openPrice = Number(pInfo?.openPrice || 0);
+    let highPrice = Number(pInfo?.highPrice || 0);
+    let lowPrice = Number(pInfo?.lowPrice || 0);
+    let volume = Number(pInfo?.volume || 0);
+    let changeRate = Number(pInfo?.changeRate ?? 0);
+
+    // [Antigravity-Comment] 미국 주식은 토스 실시간가에 일봉 시/고/저·거래량이 빠질 수 있어 US 메타 캐시로 보완
+    if (isUs) {
+      const usMeta = kiwoomClient.getUsMeta(code);
+      if (usMeta) {
+        if (!openPrice && usMeta.openUsd > 0) openPrice = Math.round(usMeta.openUsd * usdRate);
+        if (!highPrice && usMeta.highUsd > 0) highPrice = Math.round(usMeta.highUsd * usdRate);
+        if (!lowPrice && usMeta.lowUsd > 0) lowPrice = Math.round(usMeta.lowUsd * usdRate);
+        if ((!volume || volume === 100000) && usMeta.volume > 0) volume = usMeta.volume;
+        const curUsd = Number(pInfo?.currentPriceUsd || (pInfo?.currentPrice ? pInfo.currentPrice / usdRate : 0));
+        if (changeRate === 0 && usMeta.prevCloseUsd > 0 && curUsd > 0) {
+          changeRate = parseFloat((((curUsd - usMeta.prevCloseUsd) / usMeta.prevCloseUsd) * 100).toFixed(2));
+        }
+      }
+    }
+
+    // [Antigravity-Comment] 시/고/저·거래량 누락 시 등락률 역산 시가 및 보수적 폴백 값으로 보정
+    const currentPrice = Number(pInfo?.currentPrice || 0);
+    const resolvedOpen = openPrice || (currentPrice * (1 - changeRate / 100));
+    const resolvedHigh = highPrice || Math.max(currentPrice, resolvedOpen);
+    const resolvedLow = lowPrice || Math.min(currentPrice, resolvedOpen);
+    const resolvedVolume = volume || 100000;
+    const trackedVwap = MarketService.updateAndResolveIntradayVwap(code, currentPrice, resolvedVolume, {
+      isMock: Boolean(pInfo?.isMock),
+      explicitVwap: pInfo?.vwap,
+    });
+
+    return enrichStockWithIndicators(
+      {
+        ...pInfo,
+        code,
+        symbol: code,
+        name: stockMeta.name || pInfo?.stockName || code,
+        market: isUs ? 'US' : 'KR',
+        isFractional: stockMeta.isFractional !== undefined ? !!stockMeta.isFractional : !!pInfo?.isFractional,
+        isMock: Boolean(pInfo?.isMock),
+        isSyntheticCandles: Boolean(isSynthetic),
+        current_price: currentPrice,
+        price: currentPrice,
+        change_pct: changeRate,
+        open: resolvedOpen,
+        high: resolvedHigh,
+        low: resolvedLow,
+        askPrice1: pInfo?.askPrice1 || currentPrice,
+        bidPrice1: pInfo?.bidPrice1 || currentPrice,
+        volume: resolvedVolume,
+        ...(trackedVwap !== undefined ? { vwap: trackedVwap } : {}),
+        currentPriceUsd: pInfo?.currentPriceUsd,
+        exchangeRate: usdRate,
+        candles,
+      },
+      candles
+    );
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 국내(KRX) 및 미국(NASDAQ/NYSE) 장 개장·휴장·정규장 상태를 통합 조회합니다.
+   * @returns {Promise<Object>} KR 상태 필드와 `kr`, `us` 하위 상태 객체를 포함한 시장 상태 정보
+   */
   static async getMarketStatus() {
     const krStatus = kiwoomClient.getMarketStatus();
     const usStatus = await tossClient.getUsMarketStatus();
@@ -21,10 +456,20 @@ export class MarketService {
     };
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 현재 시장 국면(예: BULL/BEAR/SIDEWAYS 및 변동성 정보)을 키움 클라이언트로부터 조회합니다.
+   * @returns {Promise<Object>} 시장 국면 분석 결과
+   */
   static async getMarketRegime() {
     return await kiwoomClient.getMarketRegime();
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 키움·토스 API 연결 상태, 국내/미국 장 상태, 시장 국면을 묶어 헬스체크 리포트를 반환합니다.
+   * @returns {Promise<{kiwoomHealth: Object, tossHealth: Object, marketStatus: Object, regimeInfo: Object}>}
+   */
   static async getHealth() {
     const kiwoomHealth = await kiwoomClient.getApiHealth();
     const tossHealth = await tossClient.getApiHealth();
@@ -39,18 +484,38 @@ export class MarketService {
     };
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 자동매매 스캔 대상이 되는 전체 국내/미국 후보 종목 목록을 반환합니다.
+   * @returns {Array<Object>} 후보 종목 메타 배열 (`ALL_CANDIDATE_STOCKS`)
+   */
   static getCandidates() {
     return ALL_CANDIDATE_STOCKS;
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 종목 코드/티커 패턴으로 국내·미국 시장을 판별해 실시간 현재가를 조회하고 지표까지 결합해 반환합니다.
+   *
+   * @param {string} code 국내 6자리 종목코드 또는 미국 영문 티커
+   * @returns {Promise<Object>} 보조지표가 포함된 통합 시세 객체
+   */
   static async getCurrentPrice(code) {
     const isUsStock = /^[A-Za-z.]+$/.test(code);
-    if (isUsStock) {
-      return await tossClient.getCurrentPrice(code);
-    }
-    return await kiwoomClient.getCurrentPrice(code);
+    const rawInfo = isUsStock
+      ? await tossClient.getCurrentPrice(code)
+      : await kiwoomClient.getCurrentPrice(code);
+    return await MarketService.buildEnrichedQuote(
+      { code, name: rawInfo?.stockName || code, market: isUsStock ? 'US' : 'KR' },
+      rawInfo
+    );
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 토스증권 실계좌의 주문가능 예수금·보유 종목·총 평가자산을 조회합니다.
+   * @returns {Promise<Object>} 토스 계좌 잔고 객체
+   */
   static async getAccountBalance() {
     return await tossClient.getAccountBalance();
   }

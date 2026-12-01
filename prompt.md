@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 당신은 시니어 풀스택 개발자이자 퀀트 트레이딩 시스템 아키텍트, 또는 이 프로젝트의 유지보수 및 코드 검수를 담당하는 AI Agent입니다.  
-본 문서는 **키움증권(국내 실시간 시세/호가) + 토스증권(미국 실시간 시세 & 국내/미국 주식 실전 주문/소수점 매매) + Google Gemini 하이브리드 LLM(Flash/Pro 듀얼 트랙 리스크 관리) + PostgreSQL 16 + React 18/Vite** 기반의 엔터프라이즈급 멀티 봇 퀀트 트레이딩 플랫폼의 전체 아키텍처, 데이터 모델, 11대 알고리즘, 동작 원리, 최근 수정 내역 및 **다른 AI Agent를 위한 소스 코드 정밀 검수 지침(Audit Guide)**을 완벽하게 정리한 공식 기술 명세서입니다.
+본 문서는 **키움증권(국내 실시간 시세/호가) + 토스증권(미국 실시간 시세 & 국내/미국 주식 실전 주문/소수점 매매) + Google Gemini 하이브리드 LLM(Flash/Pro 듀얼 트랙 리스크 관리) + 듀얼 DB(내장 SQLite WAL 기본 + PostgreSQL 16 선택 동기화) + React 18/Vite** 기반의 엔터프라이즈급 멀티 봇 퀀트 트레이딩 플랫폼의 전체 아키텍처, 데이터 모델, 11대 알고리즘, 동작 원리, 최근 수정 내역 및 **다른 AI Agent를 위한 소스 코드 정밀 검수 지침(Audit Guide)**을 완벽하게 정리한 공식 기술 명세서입니다.
 
 ---
 
@@ -37,8 +37,8 @@ flowchart TD
         PY_BRIDGE --> TOSS_PY
     end
 
-    subgraph Storage_Layer["PostgreSQL 16 메인 원장 (Port 5432)"]
-        DB[(17개 핵심 테이블<br/>bots, trades, bot_positions, regime 등)]
+    subgraph Storage_Layer["듀얼 DB 원장 (SQLite WAL 기본 + PostgreSQL 16 선택)"]
+        DB[(18개 핵심 테이블<br/>bots, trades, bot_positions, regime 등)]
     end
 
     subgraph Frontend_App["React 18 & Vite 다크 테마 대시보드 (Port 9900)"]
@@ -60,20 +60,21 @@ flowchart TD
 ```
 
 ### 1.1 핵심 구성 요소
-- **Backend**: Node.js (v20+ / ES Module, `node:http`, PostgreSQL 16 기반 경량 서버, Port `8100`)
+- **Backend**: Node.js (v20+ / ES Module, `node:http`, 내장 SQLite WAL 기본 + PostgreSQL 16 듀얼 DB 지원 경량 서버, Port `8100`)
   - Express 등의 거대 프레임워크 없이 표준 `node:http`와 모듈형 라우터(`backend/routes/router.mjs`), 컨트롤러(`backend/controllers/`), 서비스(`backend/services/`)로 고성능·저지연 설계.
-  - **스케줄러 주기**: 7초 거래 루프, 30분 Gemini Flash 시황 브리핑, 60분 Gemini Pro 심층 거시 분석.
-  - **시세/주문 분리**: 국내 시세는 키움증권(`kiwoom_client.mjs`), 미국 시세 및 실전 주문은 토스증권 Python 모듈(`toss_executor.py`)이 100% 전담.
+  - **스케줄러 주기**: 7초 거래 루프, 30분 Gemini Flash 시황 브리핑, 60분 Gemini Pro 심층 거시 분석 (`isTickRunning`, `isFlashRunning`, `isProRunning` 뮤텍스 락 탑재).
+  - **시세/주문 분리**: 국내 시세는 키움증권(`kiwoom_client.mjs`), 미국 시세 및 실전 주문은 토스증권(`toss_client.mjs`, `toss_executor.py`)이 100% 전담.
 - **Python Core Executor & Worker**:
-  - `backend/python/toss_executor.py`: 토스증권 Open API를 직접 제어하는 파이썬 실행기. 국내 및 미국 정규장 주식 주문(1주 단위 및 $1 이상 소수점 매매), 잔고/환율 조회, 주문 취소 수행.
+  - `backend/python/toss_executor.py`: 토스증권 Open API를 직접 제어하는 파이썬 실행기. 국내 및 미국 정규장 주식 주문(1주 단위 및 $1.00 이상 소수점 매매), 잔고/환율 조회, 주문 취소 수행.
   - `backend/python/llm_filter_worker.py`: Gemini Flash(속보/감성 분석)와 Pro(거시 경제/금리/지정학 리스크)를 주기적으로 실행하여 DB `market_regime_filter` 테이블을 자동 갱신.
-- **Database (PostgreSQL 16)**:
-  - 데이터베이스명: `stock` (계정: `stock_trader`, 기본 포트: `5432`).
-  - 17개 테이블로 원장 무결성 보존. 한국 시장(`kr`)과 미국 시장(`us`)의 리스크 필터를 완벽 분리.
+- **Dual Database (SQLite WAL 기본 + PostgreSQL 16 선택)**:
+  - **기본 모드 (`USE_POSTGRES=false`, `DB_MODE=SQLITE_ONLY`)**: 무설치 내장 SQLite(`data/auto_stock_trade.db`, WAL 모드)로 모든 거래 원장과 11대 봇 상태를 독립 저장하며 PostgreSQL 연결을 완전 격리.
+  - **확장 모드 (`USE_POSTGRES=true`, `DB_MODE=POSTGRESQL`)**: PostgreSQL 16(`stock` DB, 계정 `stock_trader`, 기본 포트 `5432`) 연동 및 `pg_sync.mjs` 스키마(`CREATE TABLE IF NOT EXISTS`) 자동 동기화 지원.
+  - 한국 시장(`kr`)과 미국 시장(`us`)의 리스크 필터를 완벽 분리.
 - **Frontend**: React 18+ & Vite (Port `9900`)
   - Pretendard 폰트 기반 `#0b0f19` 프리미엄 다크 테마, 2:8 화면 분할.
   - Vite Proxy(`/api` -> `http://127.0.0.1:8100`)를 통해 CORS 이슈 없는 일관된 통신 보장.
-  - 입장 게이트 코드(`coin`), 18ms 간격 타자기 효과(Typewriter SSE), 실시간 시황 배너.
+  - 입장 게이트 패스코드(초기 기본값 `coin`, 환경변수 `GATE_PASSCODE` 연동 및 `kis_gate_auth_time` 24시간/자정 세션 만료 검증), 18ms 간격 타자기 효과(Typewriter SSE), 실시간 시황 배너.
 
 ---
 
@@ -97,48 +98,61 @@ autoStockTrader/
 │   │   ├── settings_controller.mjs     # 시스템 설정, 예산 배분, DB 백업/복원
 │   │   └── health_controller.mjs       # 시스템 및 외부 API 연동 상태 헬스체크
 │   ├── services/
-│   │   ├── bot_service.mjs             # 봇 비즈니스 로직 및 자금 배분
-│   │   ├── trade_service.mjs           # 실전/가상 매매 주문 트랜잭션 처리
-│   │   ├── scheduler_service.mjs       # 7초 매매 루프 및 장운영 스케줄러
+│   │   ├── bot_service.mjs             # 11대 봇 비즈니스 로직, MTM 시가평가, 주간 1위 로테이션 및 자금 배분
+│   │   ├── trade_service.mjs           # 실전/가상 매매 주문 트랜잭션 및 $1~$10 소수점 Fallback 처리
+│   │   ├── scheduler_service.mjs       # 7초 매매 루프(뮤텍스 락) 및 30분/60분 AI 스케줄러
 │   │   ├── budget_service.mjs          # 원화+달러 통합 예수금 및 90% 안전 운용원금 산출
+│   │   ├── asset_snapshot_service.mjs  # 월초 대비 실시간 평가자산 스냅샷 기록 서비스
 │   │   ├── ai_service.mjs              # Gemini API 브리핑 및 마켓 레짐 계산
-│   │   └── market_service.mjs          # 시장 상태 및 호가 보정 서비스
+│   │   └── market_service.mjs          # 시장 상태, 60봉 캔들 버퍼 및 호가 보정 서비스
 │   ├── common/
-│   │   ├── kiwoom_client.mjs           # 키움증권 Open API (국내 실시간 시세/호가, KRX 틱 보정)
-│   │   ├── toss_client.mjs             # 토스증권 Open API (미국 실시간 시세, 환율)
-│   │   ├── python_executor_bridge.mjs  # Node.js <-> toss_executor.py IPC 브릿지
+│   │   ├── kiwoom_client.mjs           # 키움증권 Open API (국내 실시간 시세/호가, KRX 틱 보정, KR 전용 장세 필터)
+│   │   ├── toss_client.mjs             # 토스증권 Open API (미국 실시간 시세, 환율, 주간 95% 환율우대 알림)
+│   │   ├── python_executor_bridge.mjs  # Node.js <-> toss_executor.py IPC 브릿지 (15초 타임아웃 보호)
 │   │   ├── virtual_engine.mjs          # 가상 매매(Paper Trading) 시뮬레이션 체결 엔진
-│   │   ├── quant_algorithms.mjs        # 11대 퀀트 매매 전략 기술적 지표 계산 로직
-│   │   ├── llm_decision_service.mjs    # 서킷 브레이커 내장 Gemini 의사결정 서비스
+│   │   ├── indicator_calculator.mjs    # 60봉 시계열 기반 11대 퀀트 지표(RSI, BB, MACD, ATR, VWAP 등) 계산기
+│   │   ├── quant_algorithms.mjs        # 11대 퀀트 매매 전략 진입/청산 수식 및 config_json 동적 바인딩
+│   │   ├── llm_decision_service.mjs    # 4단계 방어막(캐싱/백오프/서킷브레이커/토큰압축) 내장 Gemini 의사결정 서비스
+│   │   ├── notification_service.mjs    # 텔레그램/디스코드 웹훅 실시간 체결·서킷브레이커·일일결산 알림 서비스
 │   │   └── news_service.mjs            # 네이버 금융/한경/매경/공시 RSS 수집 및 감성 분석
 │   ├── db/
-│   │   ├── index.mjs                   # PostgreSQL 16 스키마 초기화 및 동기식 쿼리 래퍼
-│   │   └── pg_worker.mjs               # PostgreSQL 연결 풀 워커
+│   │   ├── index.mjs                   # SQLite (WAL) 기본 & PostgreSQL 16 듀얼 스키마 초기화 및 트랜잭션 래퍼
+│   │   ├── pg_worker.mjs               # PostgreSQL 연결 풀 워커
+│   │   └── pg_sync.mjs                 # USE_POSTGRES 분기 기반 PostgreSQL 스키마 및 데이터 동기화 워커
 │   └── python/
 │       ├── toss_executor.py            # 토스증권 실전 주문/체결/소수점 매매 파이썬 코어
 │       ├── llm_filter_worker.py        # Gemini Flash/Pro 백그라운드 거시 분석 워커
 │       └── init_db.py                  # 파이썬 DB 초기화 및 검증 스크립트
 ├── frontend/
 │   ├── src/
-│   │   ├── App.jsx                     # 프론트엔드 메인 컨테이너
+│   │   ├── App.jsx                     # 프론트엔드 메인 컨테이너 (24시간 세션 만료, 면책조항 푸터)
 │   │   ├── main.jsx                    # React 엔트리포인트
 │   │   ├── styles.css                  # 다크 테마, 2:8 레이아웃, 동일 Row 높이 테이블 스타일
+│   │   ├── utils/
+│   │   │   └── strategyFamilies.jsx    # 3대 전략군(BREAKOUT, TREND, REVERSION) 분류 유틸리티
 │   │   ├── components/
-│   │   │   ├── layout/                 # Header, BudgetBar, MarketBanner
-│   │   │   ├── trading/                # HybridBoard, BotCard, TradeHistoryTable
-│   │   │   ├── lab/                    # VirtualArena, LeaderboardCard, FastReplayModal
+│   │   │   ├── common/                 # Modal (다크 테마 커스텀 확인/알림 모달)
+│   │   │   ├── layout/                 # Header, BudgetBar (주간 환전 권장 배너 포함), MarketBanner
+│   │   │   ├── trading/                # HybridBoard, BotCard, PositionsTable, TradesTable
+│   │   │   ├── lab/                    # LabPanel (11대 봇 가상 아레나, 주간 로테이션, 고속 시뮬레이션)
 │   │   │   ├── stats/                  # StatsPanel, AllTradesHistoryTable, ContributionTable
 │   │   │   ├── news/                   # NewsPanel, NewsAccordion, GeminiStreamingModal
-│   │   │   ├── settings/               # SettingsPanel, BudgetSettingModal, BackupRestore
-│   │   │   └── auth/                   # GateCodeModal
+│   │   │   ├── settings/               # SettingsPanel (1~3봇 100% 슬라이더, 11대 봇 파라미터 튜너)
+│   │   │   └── auth/                   # GateModal (초기 기본 패스코드 coin 및 24시간 세션 인증)
 │   │   └── services/
-│   │       ├── api.js                  # Axios/Fetch 기반 백엔드 API 클라이언트
+│   │       ├── api.js                  # Fetch 기반 백엔드 API 클라이언트
 │   │       └── notificationService.js  # 알림 및 모달 팝업 서비스
-│   ├── vite.config.js                  # 0.0.0.0 바인딩, Port 9900, /api 프록시 설정
+│   ├── vite.config.js                  # 127.0.0.1 로컬 바인딩, Port 9900, /api 프록시 설정
 │   └── package.json
+├── install/                            # [비개발자용] Windows/Linux 원클릭 독립 배포 패키지
+├── setup_wizard/                       # 최초 실행 웹 온보딩 설정 마법사 (Port 9901)
 ├── config/
 │   └── broker_config.json              # 키움/토스/Gemini 키 설정 파일 (.gitignore 보호)
 ├── scripts/
+│   ├── build_installer.mjs             # /install 배포 패키지 자동 동기화 빌더
+│   ├── bump_version.mjs                # 버전 및 history.md 자동 업데이트 도구
+│   ├── test_quant_indicators.mjs       # 11대 퀀트 지표 및 알고리즘 검증 테스트
+│   ├── frontend_server.mjs             # 정적 프론트 서빙 및 API 리버스 프록시 서버
 │   ├── setup_postgresql.sh             # PostgreSQL 16 자동 설치 및 DB 생성 스크립트
 │   └── migrate_sqlite_to_pg.py         # SQLite -> PostgreSQL 데이터 마이그레이션 도구
 ├── start_services.sh                   # 백엔드(8100) + 프론트엔드(9900) + 파이썬 워커 백그라운드 원클릭 구동
@@ -151,7 +165,7 @@ autoStockTrader/
 
 ---
 
-## 3. 데이터베이스 스키마 명세 (PostgreSQL 16)
+## 3. 데이터베이스 스키마 명세 (SQLite WAL 기본 & PostgreSQL 16 듀얼 DB)
 
 본 시스템은 PostgreSQL 16(`stock` 데이터베이스)의 **17개 테이블**을 기반으로 운영됩니다.
 
@@ -204,16 +218,18 @@ autoStockTrader/
 ## 5. 미국 주식 소수점 매매 & 통합 환전 자금 관리 아키텍처
 
 ### 5.1 미국 소수점 매매(Fractional Trading) 동작 방식
-- **최소 주문 금액**: `$1.00 이상`
+- **최소 주문 금액**: `$1.00 이상` (1,000원 상당, 토스증권 실시간 USD/KRW 환율 연동 `minFractionalKrw = Math.ceil(usdRate * 1.0)`)
 - **수량 단위**: 소수점 6자리 (`0.000001주`)
 - **실행 주체**: `backend/python/toss_executor.py`의 `execute_order(side, symbol, quantity, is_fractional=True)`
-- **정규장 시간 가드**: 미국 정규장(한국시간 23:30 ~ 06:00, 서머타임 22:30 ~ 05:00) 내에서만 주문 접수 가능 (`marketStatus.us.isFractionalOrderable === true`). 정규장 외 시간에는 `청산대기` 상태로 홀딩.
+- **우선순위 자동 폴백(Fallback)**: `purchase_priority` (`["KR_UNIT", "US_UNIT", "US_FRACTIONAL"]`) 순회 시 상위 온주 매수가 가용 예산 부족이나 장외 시간으로 불가하더라도 루프를 중단하지 않고 하위 우선순위인 미국 소수점 매수(`US_FRACTIONAL`, `$1.00~$50.00` 동적 산정)로 자동 폴백 집행.
+- **정규장 시간 가드**: 미국 정규장(한국시간 23:30 ~ 06:00, 서머타임 22:30 ~ 05:00) 내에서만 주문 접수 가능 (`marketStatus.us.isFractionalOrderable === true`). 정규장 외 시간에는 `소수점 예약대기` 상태로 홀딩.
 
 ### 5.2 원화 + 달러 통합 예수금 및 90% 안전 운용원금 산출
 사용자가 토스증권 앱이나 웹에서 원화를 달러로 환전하더라도 시스템이 자금을 놓치지 않도록 **통합 예수금 공식**을 적용합니다:
 $$\text{통합 가용 예수금} = \text{availableCash (원화)} + (\text{availableUsd (달러)} \times \text{usdRate (환율)})$$
 $$\text{배정 운영원금 (Total Budget)} = \text{통합 가용 예수금} \times 0.9 \quad (10\% \text{ 슬리피지/수수료 완충 버퍼})$$
-- 미국 주식 매수 시에는 원화 잔고가 부족하더라도 계좌 내 보유 `availableUsd`를 직접 검증하여 $1 이상 잔고가 있으면 정상 주문이 집행됩니다.
+- 미국 주식 매수 시에는 원화 잔고가 부족하더라도 계좌 내 보유 `availableUsd`를 직접 검증하여 `$1.00` 이상 잔고가 있으면 정상 주문이 집행됩니다.
+- 평일 주간 정규장(09:00~15:30, 95% 환율 우대 시간대)에 외화(USD) 예수금이 `$10` 미만이면 대시보드 상단 `BudgetBar`에 야간 자동환전 수수료(50% 우대 및 ±3% 증거금) 절감을 위한 **주간 수동 환전 권장 배너**가 자동 표시됩니다.
 
 ---
 

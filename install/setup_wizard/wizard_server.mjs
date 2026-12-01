@@ -93,13 +93,29 @@ export function openBrowser(url) {
   }
 }
 
+const WIZARD_HOST = process.env.WIZARD_HOST || '127.0.0.1';
+
+function getWizardCorsHeaders(req) {
+  const origin = String(req?.headers?.origin || '').trim();
+  if (!origin) return {};
+  const host = String(req?.headers?.host || '').trim();
+  if (host && (origin === `http://${host}` || origin === `https://${host}`)) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      Vary: 'Origin',
+    };
+  }
+  return { Vary: 'Origin' };
+}
+
 // 헬퍼: JSON 응답 전송
 function sendJson(res, statusCode, data) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'X-Content-Type-Options': 'nosniff',
+    ...(res.__corsHeaders || {}),
   });
   res.end(JSON.stringify(data));
 }
@@ -125,14 +141,12 @@ const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = urlObj.pathname;
   const method = req.method;
+  const corsHeaders = getWizardCorsHeaders(req);
+  res.__corsHeaders = corsHeaders;
 
   // CORS 프리플라이트
   if (method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-    });
+    res.writeHead(204, corsHeaders);
     res.end();
     return;
   }
@@ -250,7 +264,7 @@ const server = http.createServer(async (req, res) => {
       const security = config.security || {};
       const budget = config.budget || {};
 
-      const gatePasscode = security.gate_passcode || 'sws@2129';
+      const gatePasscode = security.gate_passcode || 'coin';
       const realTotalBudget = parseInt(budget.real_total_budget || '10000000', 10);
       const virtualSeedPerBot = parseInt(budget.virtual_seed_per_bot || '10000000', 10);
 
@@ -277,11 +291,14 @@ const server = http.createServer(async (req, res) => {
         `LOCAL_PG_PASSWORD=${pgCfg.password || ''}`,
         '',
       ];
-      fs.writeFileSync(path.join(APP_DIR, '.env'), envLines.join('\n'), 'utf8');
+      const envFilePath = path.join(APP_DIR, '.env');
+      fs.writeFileSync(envFilePath, envLines.join('\n'), { encoding: 'utf8', mode: 0o600 });
+      try { fs.chmodSync(envFilePath, 0o600); } catch (_) {}
 
       // (2) config/broker_config.json 파일 자동 생성
       const configDir = path.join(APP_DIR, 'config');
-      fs.mkdirSync(configDir, { recursive: true });
+      fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+      try { fs.chmodSync(configDir, 0o700); } catch (_) {}
 
       const brokerConfig = {
         account_mode: 'VIRTUAL',
@@ -302,11 +319,13 @@ const server = http.createServer(async (req, res) => {
           model: gemini.model || 'gemini-1.5-flash',
         },
       };
+      const brokerConfigFilePath = path.join(configDir, 'broker_config.json');
       fs.writeFileSync(
-        path.join(configDir, 'broker_config.json'),
+        brokerConfigFilePath,
         JSON.stringify(brokerConfig, null, 2),
-        'utf8'
+        { encoding: 'utf8', mode: 0o600 }
       );
+      try { fs.chmodSync(brokerConfigFilePath, 0o600); } catch (_) {}
 
       // (3) 데이터베이스 초기화 및 시드 데이터 업데이트
       const dbModPath = path.join(APP_DIR, 'backend', 'db', 'index.mjs');
@@ -434,10 +453,10 @@ const server = http.createServer(async (req, res) => {
   res.end('404 Not Found');
 });
 
-server.listen(WIZARD_PORT, '0.0.0.0', () => {
+server.listen(WIZARD_PORT, WIZARD_HOST, () => {
   console.log('========================================================');
   console.log(`🪄 AutoStockTrader 초기 설정 마법사 서버 가동 완료`);
-  console.log(`• 마법사 주소 : http://127.0.0.1:${WIZARD_PORT}`);
+  console.log(`• 마법사 주소 : http://${WIZARD_HOST}:${WIZARD_PORT}`);
   console.log(`• 앱 설치 대상 : ${APP_DIR}`);
   console.log('========================================================');
 

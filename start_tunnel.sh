@@ -33,7 +33,10 @@ echo "========================================================"
 echo "• 로컬 포트 : http://127.0.0.1:$FRONTEND_PORT"
 
 LOG_FILE="$PROJECT_ROOT/logs/tunnel.log"
-rm -f "$LOG_FILE"
+node "$PROJECT_ROOT/scripts/rotate_logs.mjs" 2>/dev/null || true
+touch "$LOG_FILE"
+chmod 600 "$LOG_FILE" 2>/dev/null || true
+START_LINE=$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)
 
 # IPv6 충돌 방지를 위해 반드시 http://127.0.0.1:$FRONTEND_PORT로 바인딩
 setsid cloudflared tunnel --url "http://127.0.0.1:$FRONTEND_PORT" </dev/null >> "$LOG_FILE" 2>&1 &
@@ -44,7 +47,7 @@ echo "공개 HTTPS 도메인 발급 대기 중..."
 PUBLIC_URL=""
 for i in {1..25}; do
     if [ -f "$LOG_FILE" ]; then
-        PUBLIC_URL=$(grep -oE "https://[a-zA-Z0-9-]+\.trycloudflare\.com" "$LOG_FILE" | head -n 1 || true)
+        PUBLIC_URL=$(tail -n +"$((START_LINE + 1))" "$LOG_FILE" | grep -oE "https://[a-zA-Z0-9-]+\.trycloudflare\.com" | head -n 1 || true)
         if [ -n "$PUBLIC_URL" ]; then
             break
         fi

@@ -89,7 +89,7 @@ console.log('\n[4/6] ⚙️ 코어 애플리케이션(app/) 패키징...');
 copyDirRecursive(
   path.join(PROJECT_ROOT, 'backend'),
   path.join(INSTALL_DIR, 'app', 'backend'),
-  ['__pycache__', '.git', '*.pyc', 'node_modules']
+  ['__pycache__', '.git', /\.pyc$/, 'node_modules']
 );
 console.log('  -> 백엔드 코어 및 Python 토스 주문 브릿지 복사 완료');
 
@@ -162,9 +162,12 @@ if (fs.existsSync(path.join(PROJECT_ROOT, 'package-lock.json'))) {
   );
 }
 
-// 5. Windows & Linux 런처 및 README_INSTALL.txt 배치
-console.log('\n[5/6] 🖥️ Windows & Linux 듀얼 OS 원클릭 런처 생성...');
+// 5. Docker 구성 파일, Windows & Linux 원클릭 런처 및 README_INSTALL.txt 배치
+console.log('\n[5/6] 🐳 Docker 통합 구성(PostgreSQL 16 포함) 및 듀얼 OS 런처 생성...');
 const filesToPlace = [
+  'Dockerfile',
+  'docker-compose.yml',
+  '.env.example',
   'AutoStockTrader_Windows_Run.bat',
   'AutoStockTrader_Windows_Stop.bat',
   'AutoStockTrader_Linux_Run.sh',
@@ -177,10 +180,10 @@ for (const fname of filesToPlace) {
   const dest = path.join(INSTALL_DIR, fname);
   if (fs.existsSync(src)) {
     let content = fs.readFileSync(src, 'utf8');
-    // Windows .bat 파일은 CRLF, Linux .sh 파일은 LF 보장
+    // Windows .bat 파일은 CRLF, Linux .sh 및 Docker 파일은 LF 보장
     if (fname.endsWith('.bat')) {
       content = content.replace(/\r?\n/g, '\r\n');
-    } else if (fname.endsWith('.sh')) {
+    } else {
       content = content.replace(/\r\n/g, '\n');
     }
     fs.writeFileSync(dest, content, 'utf8');
@@ -195,6 +198,20 @@ for (const fname of filesToPlace) {
   }
 }
 
+// .dockerignore 생성 (이미지 빌드 컨텍스트 경량화 및 민감파일 유입 차단)
+const dockerIgnoreContent = [
+  'app/node_modules',
+  'app/data/*.db*',
+  'app/logs/*.log*',
+  'app/config/broker_config.json',
+  '.env',
+  'setup_wizard',
+  '*.bat',
+  '*.sh',
+].join('\n') + '\n';
+fs.writeFileSync(path.join(INSTALL_DIR, '.dockerignore'), dockerIgnoreContent, 'utf8');
+console.log('  -> 배치 완료: install/.dockerignore');
+
 // 6. 의존성 패키지 설치 (app/node_modules)
 console.log('\n[6/6] 📦 app/ 프로덕션 필수 의존성(npm install --omit=dev) 동기화...');
 try {
@@ -207,15 +224,21 @@ try {
   console.warn('  [주의] npm install 경고 (실행 환경에서 자동 설치 지원):', err.message);
 }
 
-// 7. 클린 초기 상태 보장 (테스트 잔여물 제거)
+// 7. 클린 초기 상태 보장 (테스트 잔여물 및 개인 설정 파일 제거)
 for (const cleanupTarget of [
+  path.join(INSTALL_DIR, '.env'),
   path.join(INSTALL_DIR, '.setup_completed'),
   path.join(INSTALL_DIR, 'app', '.setup_completed'),
   path.join(INSTALL_DIR, 'app', '.env'),
+  path.join(INSTALL_DIR, 'app', 'config', '.setup_completed'),
   path.join(INSTALL_DIR, 'app', 'config', 'broker_config.json'),
+  path.join(INSTALL_DIR, 'app', 'config', 'kis_config.json'),
+  path.join(INSTALL_DIR, 'app', 'config', 'stock_config.json'),
+  path.join(INSTALL_DIR, 'app', 'config', '.toss_token.json'),
+  path.join(INSTALL_DIR, 'app', 'backend', 'python', '__pycache__'),
 ]) {
   if (fs.existsSync(cleanupTarget)) {
-    fs.rmSync(cleanupTarget, { force: true });
+    fs.rmSync(cleanupTarget, { recursive: true, force: true });
   }
 }
 

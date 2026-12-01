@@ -25,13 +25,14 @@ const APP_VERSION = getVersion();
 
 export default defineConfig(({ mode }) => {
   const rootDir = path.resolve(__dirname, '..');
-  const env = { ...process.env, ...loadEnv(mode, rootDir, '') };
+  const viteEnv = loadEnv(mode, rootDir, 'VITE_');
 
-  const frontendPort = parseInt(env.FRONTEND_PORT || '9900', 10);
-  const backendPort = parseInt(env.PORT || '8100', 10);
-  const backendHost = env.BACKEND_HOST || '127.0.0.1';
-  const backendUrl = env.BACKEND_URL || `http://${backendHost}:${backendPort}`;
-  const host = env.HOST || '0.0.0.0';
+  const frontendPort = parseInt(process.env.FRONTEND_PORT || viteEnv.VITE_FRONTEND_PORT || '9900', 10);
+  const backendPort = parseInt(process.env.PORT || viteEnv.VITE_BACKEND_PORT || '8100', 10);
+  const backendHost = process.env.BACKEND_HOST || '127.0.0.1';
+  const backendUrl = process.env.BACKEND_URL || `http://${backendHost}:${backendPort}`;
+  // 보안 강화: 개발 서버는 기본적으로 로컬 루프백(127.0.0.1)에만 바인딩하여 외부 노출 차단
+  const host = process.env.FRONTEND_DEV_HOST || '127.0.0.1';
 
   return {
     plugins: [react()],
@@ -41,7 +42,21 @@ export default defineConfig(({ mode }) => {
     server: {
       host,
       port: frontendPort,
-      allowedHosts: true,
+      allowedHosts: ['localhost', '127.0.0.1'],
+      fs: {
+        strict: true,
+        allow: [__dirname],
+        deny: [
+          '.env',
+          '.env.*',
+          '*.{crt,pem}',
+          '**/.git/**',
+          '**/config/**',
+          '**/backend/**',
+          '**/data/**',
+          '**/logs/**',
+        ],
+      },
       proxy: {
         '/api': {
           target: backendUrl,
@@ -52,7 +67,7 @@ export default defineConfig(({ mode }) => {
     preview: {
       host,
       port: frontendPort,
-      allowedHosts: true,
+      allowedHosts: ['localhost', '127.0.0.1'],
     },
   };
 });

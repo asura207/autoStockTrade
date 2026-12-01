@@ -1,22 +1,102 @@
-version: '3.8'
-
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: autostocktrader-postgres
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Seoul
+      - POSTGRES_DB=${LOCAL_PG_DATABASE:-stock}
+      - POSTGRES_USER=${LOCAL_PG_USER:-stock_trader}
+      - POSTGRES_PASSWORD=${LOCAL_PG_PASSWORD:-autostock_pg_pass}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LOCAL_PG_USER:-stock_trader} -d ${LOCAL_PG_DATABASE:-stock}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
   backend:
     build:
       context: .
       target: backend
-    container_name: autostocktrader-install-backend
+    image: autostocktrader-backend:latest
+    container_name: autostocktrader-backend
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
-      - "8100:8100"
+      - "127.0.0.1:${PORT:-8100}:8100"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
+      - TZ=Asia/Seoul
+      - DOCKER_ENV=true
       - PORT=8100
-      - USE_POSTGRES=false
-      - DB_MODE=SQLITE_ONLY
-      - GATE_PASSCODE=${GATE_PASSCODE:-sws@2129}
+      - BACKEND_HOST=0.0.0.0
+      - USE_POSTGRES=true
+      - DB_MODE=POSTGRESQL
+      - LOCATION=local
+      - LOCAL_PG_HOST=postgres
+      - LOCAL_PG_PORT=5432
+      - LOCAL_PG_DATABASE=${LOCAL_PG_DATABASE:-stock}
+      - LOCAL_PG_USER=${LOCAL_PG_USER:-stock_trader}
+      - LOCAL_PG_PASSWORD=${LOCAL_PG_PASSWORD:-autostock_pg_pass}
+      - GATE_PASSCODE=${GATE_PASSCODE:-coin}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - USE_LOCAL_OLLAMA_NEWS=${USE_LOCAL_OLLAMA_NEWS:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}
+      - OLLAMA_NEWS_MODEL=${OLLAMA_NEWS_MODEL:-}
+      - OLLAMA_TIMEOUT_MS=${OLLAMA_TIMEOUT_MS:-}
+      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-}
+      - BACKUP_LLM_PROVIDER=${BACKUP_LLM_PROVIDER:-}
+      - BACKUP_LLM_BASE_URL=${BACKUP_LLM_BASE_URL:-}
+      - BACKUP_LLM_API_KEY=${BACKUP_LLM_API_KEY:-}
+      - BACKUP_LLM_MODEL=${BACKUP_LLM_MODEL:-}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
       - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
+    volumes:
+      - ./app/data:/app/data
+      - ./app/logs:/app/logs
+      - ./app/config:/app/config
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8100/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  llm-worker:
+    build:
+      context: .
+      target: llm-worker
+    image: autostocktrader-llm-worker:latest
+    container_name: autostocktrader-llm-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - TZ=Asia/Seoul
+      - DOCKER_ENV=true
+      - USE_POSTGRES=true
+      - DB_MODE=POSTGRESQL
+      - LOCATION=local
+      - LOCAL_PG_HOST=postgres
+      - LOCAL_PG_PORT=5432
+      - LOCAL_PG_DATABASE=${LOCAL_PG_DATABASE:-stock}
+      - LOCAL_PG_USER=${LOCAL_PG_USER:-stock_trader}
+      - LOCAL_PG_PASSWORD=${LOCAL_PG_PASSWORD:-autostock_pg_pass}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - USE_LOCAL_OLLAMA_NEWS=${USE_LOCAL_OLLAMA_NEWS:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}
+      - OLLAMA_NEWS_MODEL=${OLLAMA_NEWS_MODEL:-}
     volumes:
       - ./app/data:/app/data
       - ./app/logs:/app/logs
@@ -26,13 +106,23 @@ services:
     build:
       context: .
       target: frontend
-    container_name: autostocktrader-install-frontend
+    image: autostocktrader-frontend:latest
+    container_name: autostocktrader-frontend
     restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
     ports:
-      - "9900:9900"
+      - "${FRONTEND_PORT:-19900}:19900"
     environment:
-      - FRONTEND_PORT=9900
+      - TZ=Asia/Seoul
+      - DOCKER_ENV=true
+      - FRONTEND_HOST=0.0.0.0
+      - FRONTEND_PORT=19900
       - BACKEND_HOST=backend
       - PORT=8100
-    depends_on:
-      - backend
+    volumes:
+      - ./app/logs:/app/logs
+
+volumes:
+  pg_data:

@@ -1,25 +1,52 @@
+/**
+ * [Antigravity-Comment]
+ * 파일명: PositionsTable.jsx
+ * 역할: 현재 보유 중인 실전 계좌(토스증권 Open API 연동) 및 가상 아레나(Paper Trading) 포지션의
+ *       수량, 매수평균가, 현재가, 평가금액, 평가손익 및 수익률을 실시간 시가평가(MTM) 기준으로 표시한다.
+ * 아키텍처 위치: frontend/src/components/trading/PositionsTable.jsx
+ *   - 상위 트레이딩 대시보드에서 조회한 포지션 목록(positions)을 현재 거래 모드 필터(activeTradeMode)로 걸러 테이블로 렌더링한다.
+ * 주요 의존성:
+ *   - react: UI 테이블 컴포넌트 렌더링
+ */
 import React from 'react';
 
+/**
+ * [Antigravity-Comment]
+ * 실시간 보유 종목 & 평가 손익 테이블 컴포넌트.
+ * @param {Object} props
+ * @param {Array<Object>} props.positions - 보유 포지션 목록 (id, stock_name, stock_code, trade_mode, qty, avg_buy_price, currentPrice, evalAmount, unrealizedProfitKrw, unrealizedProfitPct, created_at)
+ * @param {Function} [props.onSellPosition] - 수동 매도 콜백(과거 수동 청산 UI 잔여 prop; 현재는 100% 자동 익절/손절 감시 배지로 운영)
+ * @param {string} props.activeTradeMode - 현재 화면의 거래 모드 필터 ('REAL' | 'VIRTUAL' | 'ALL')
+ * @returns {JSX.Element} 보유 포지션 현황 카드 및 데이터 테이블
+ */
 export default function PositionsTable({ positions, onSellPosition, activeTradeMode }) {
+  // [Antigravity-Comment] 'ALL' 모드가 아니면 선택된 거래 모드(REAL 또는 VIRTUAL)와 일치하는 포지션만 필터링
   const filteredPositions = positions.filter(
     (p) => activeTradeMode === 'ALL' || p.trade_mode === activeTradeMode
   );
 
+  // [Antigravity-Comment] 가상 아레나 전용 뷰 여부 (헤더 타이틀 및 시세 소스 배지 분기용)
+  const isVirtualView = activeTradeMode === 'VIRTUAL';
   return (
     <div className="board-card">
+      {/* [Antigravity-Comment] 테이블 상단 타이틀 바: 실전/가상 뷰에 맞는 설명과 총 보유 종목 건수 표시 */}
       <div className="card-title-row">
         <div className="card-title">
-          📌 실시간 보유 종목 & 평가 손익 현황 (토스증권 실전 계좌 연동)
+          {isVirtualView
+            ? '🧪 가상 아레나 실시간 보유 종목 & 평가 손익 현황 (Paper Trading)'
+            : '📌 실시간 보유 종목 & 평가 손익 현황 (토스증권 실전 계좌 연동)'}
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <span className="badge-mode real" style={{ fontSize: '11px' }}>
-            토스증권 공식 Open API 실시간
+          <span className={`badge-mode ${isVirtualView ? 'virtual' : 'real'}`} style={{ fontSize: '11px' }}>
+            {isVirtualView ? '가상 아레나 시가평가 (MTM)' : '토스증권 공식 Open API 실시간'}
           </span>
           <span style={{ fontSize: '12px', color: '#94a3b8' }}>
             총 {filteredPositions.length}개 보유 중
           </span>
         </div>
       </div>
+
+      {/* [Antigravity-Comment] 가로 스크롤 지원 보유 포지션 테이블 */}
       <div className="table-wrapper">
         <table className="custom-table">
           <thead>
@@ -47,8 +74,10 @@ export default function PositionsTable({ positions, onSellPosition, activeTradeM
               </tr>
             ) : (
               filteredPositions.map((pos) => {
+                // [Antigravity-Comment] 한국 증시 색상 규칙(수익=빨강 num-up, 손실=파랑 num-down, 0=회색 num-zero) 적용을 위한 부호 판별
                 const isUp = pos.unrealizedProfitKrw > 0;
                 const isDown = pos.unrealizedProfitKrw < 0;
+                // [Antigravity-Comment] 국내 온주(정수 수량)는 천단위 정수 표기, 미국 소수점 주식은 소수점 6자리 고정 표기
                 const formattedQty = Number(pos.qty) % 1 === 0
                   ? `${pos.qty.toLocaleString()}주`
                   : `${Number(pos.qty).toFixed(6)}주`;

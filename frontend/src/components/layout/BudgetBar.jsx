@@ -1,5 +1,32 @@
+/**
+ * [Antigravity-Comment]
+ * @file BudgetBar.jsx
+ * @description
+ * 실전 매매 화면 상단에서 토스증권 실전 계좌의 예수금(원화/달러), 운영원금(90% 배분),
+ * 주식 평가금액, 총 평가자산, 수익률 및 선택된 봇의 할당 자본 현황을 표시하는 레이아웃 컴포넌트입니다.
+ *
+ * [아키텍처 내 위치]
+ * - `frontend/src/components/layout/`에 위치하며, 실전 투자 뷰 상단에 배치되어
+ *   `accountBalance` 및 `selectedBot` 스냅샷을 직관적인 메트릭 카드 형태로 시각화합니다.
+ *
+ * [주요 의존 모듈 및 외부 연동]
+ * - 외부 API를 직접 호출하지 않고, 상위 컴포넌트에서 내려주는 `accountBalance` 객체와
+ *   `onRefreshBalance` / `setTradingModeFilter` 콜백을 통해 상태를 반영합니다.
+ */
 import React from 'react';
 
+/**
+ * [Antigravity-Comment]
+ * 토스증권 실전 계좌 자산 및 예산 배분 요약 바 컴포넌트입니다.
+ *
+ * @param {Object} props
+ * @param {string} props.tradingModeFilter - 현재 선택된 거래 모드 필터 값
+ * @param {Function} props.setTradingModeFilter - 거래 모드 필터 변경 콜백
+ * @param {string} props.activeTradeMode - 현재 활성 운용 모드 ('REAL' | 'VIRTUAL')
+ * @param {Object|null} props.selectedBot - 대시보드에서 현재 선택된 봇 객체 (할당 자본 및 배분 비율 표시용)
+ * @param {Object|null} props.accountBalance - 백엔드에서 조회한 계좌 잔고 및 환전 안내 정보
+ * @param {Function} props.onRefreshBalance - [🔄 잔고 갱신] 버튼 클릭 시 계좌 잔고 재조회를 트리거하는 콜백
+ */
 export default function BudgetBar({
   tradingModeFilter,
   setTradingModeFilter,
@@ -8,15 +35,19 @@ export default function BudgetBar({
   accountBalance,
   onRefreshBalance,
 }) {
+  // [Antigravity-Comment] 현재 활성 운용 모드가 실전('REAL')인지 판별
   const isReal = activeTradeMode === 'REAL';
+  // [Antigravity-Comment] 활성 모드에 맞는 계좌 수익률(%) 추출 (데이터 미존재 시 0% 폴백)
   const profitRate = isReal
     ? (accountBalance?.real?.profitRate || 0)
     : (accountBalance?.virtual?.profitRate || 0);
+  // [Antigravity-Comment] 주간 95% 환율 우대 사전 환전 권장 배너 데이터 (루트 또는 real 하위 경로 모두 지원)
   const daytimeExchange = accountBalance?.daytimeExchange || accountBalance?.real?.daytimeExchange;
 
   return (
     <>
       {/* 1.3 평일 주간(09:00~15:30) 95% 환율 우대 사전 달러 환전 권장 배너 */}
+      {/* [Antigravity-Comment] 백엔드가 주간 우대 시간대 환전 권장을 플래그(isRecommended)로 내려준 경우에만 노출 */}
       {daytimeExchange?.isRecommended && (
         <div style={{
           background: 'linear-gradient(90deg, rgba(245, 158, 11, 0.15), rgba(217, 119, 6, 0.15))',
@@ -42,6 +73,7 @@ export default function BudgetBar({
       )}
 
       {/* Mode Filter Bar & Prominent Status Notice */}
+      {/* [Antigravity-Comment] 실전/가상 데이터 혼선 방지를 위한 표시 모드 필터 바 및 실전 계좌 직결 상태 표기 */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', marginBottom: '14px', gap: '10px' }}>
         <div className="mode-filter-bar">
           <span style={{ fontSize: '11px', color: '#94a3b8', marginRight: '4px', fontWeight: 600 }}>표시 모드:</span>
@@ -58,6 +90,7 @@ export default function BudgetBar({
       </div>
 
       {/* Mode Banner: Real Trading Notice */}
+      {/* [Antigravity-Comment] 실전 자금 집행 주의 배너: 실제 예수금 주문 및 실전 데이터 엄격 분리 안내 */}
       <div className="mode-banner real">
         <span className="mode-pulse-dot real"></span>
         <div>
@@ -66,6 +99,7 @@ export default function BudgetBar({
       </div>
 
       {/* Account Assets Summary Card for Active Mode */}
+      {/* [Antigravity-Comment] 실전 계좌 자산 요약 카드: 5개 핵심 메트릭 및 수동 잔고 갱신 버튼 제공 */}
       <div className="board-card" style={{ marginBottom: '20px', borderColor: 'rgba(239, 68, 68, 0.45)' }}>
         <div className="card-title-row">
           <div className="card-title">
@@ -81,6 +115,7 @@ export default function BudgetBar({
           </div>
         </div>
         <div className="metrics-grid">
+          {/* [Antigravity-Comment] 1) 주문 가능 예수금: 원화(KRW) + 달러(USD) 및 통합 원화 환산액 (totalCashKrw 미제공 시 1345원/USD 기준 폴백 계산) */}
           <div className="metric-card">
             <div className="metric-title">주문 가능 예수금 (원화 / 달러)</div>
             <div className="metric-value">
@@ -93,6 +128,7 @@ export default function BudgetBar({
               통합 환산: 약 {(accountBalance?.real?.totalCashKrw ?? accountBalance?.totalCashKrw ?? ((accountBalance?.real?.availableCash ?? 0) + Math.floor((accountBalance?.real?.availableUsd ?? 0) * 1345))).toLocaleString()}원
             </div>
           </div>
+          {/* [Antigravity-Comment] 2) 총 실전 운영원금: 통합 예수금의 90%를 실시간 자동 배분한 실전 가용 원금 */}
           <div className="metric-card" style={{ border: '1px solid rgba(56, 189, 248, 0.45)', background: 'rgba(56, 189, 248, 0.08)' }}>
             <div className="metric-title" style={{ color: '#38bdf8' }}>총 실전 운영원금 (90% 자동)</div>
             <div className="metric-value" style={{ color: '#38bdf8' }}>
@@ -102,18 +138,21 @@ export default function BudgetBar({
               ⚡ 원화 + 달러 통합 예수금의 90% 실시간 배분
             </div>
           </div>
+          {/* [Antigravity-Comment] 3) 토스증권 계좌 내 현재 보유 주식 평가 금액 */}
           <div className="metric-card">
             <div className="metric-title">주식 매입/평가 금액 (토스)</div>
             <div className="metric-value">
               {(accountBalance?.real?.stockEvalAmount ?? accountBalance?.stockEvalAmount ?? 0).toLocaleString()}원
             </div>
           </div>
+          {/* [Antigravity-Comment] 4) 예수금 + 주식 평가금을 합산한 총 평가 자산 */}
           <div className="metric-card">
             <div className="metric-title">총 평가 자산 (토스)</div>
             <div className="metric-value">
               {(accountBalance?.real?.totalAssetAmount ?? accountBalance?.totalAssetAmount ?? 0).toLocaleString()}원
             </div>
           </div>
+          {/* [Antigravity-Comment] 5) 운용 수익률(양수/음수 색상 분기) 및 현재 선택된 봇의 할당 자본·비중(기본 33.3% 폴백) */}
           <div className="metric-card">
             <div className="metric-title">운용 수익률 / 선택 봇 배분</div>
             <div className="metric-value">

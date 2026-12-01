@@ -1,5 +1,21 @@
-// Stock News and Disclosure RSS Crawler & Sentiment Engine (국내 및 미국 주식 통합)
+/**
+ * [Antigravity-Comment]
+ * backend/common/news_service.mjs
+ *
+ * - 전체 역할: 국내(KR) 및 미국(US) 증시 주요 RSS 피드와 네이버 금융 속보 HTML을 주기적으로 수집하고,
+ *   규칙 기반 감성 분석(BULLISH/BEARISH/NEUTRAL) 및 섹터/테마 해시태그 추출 후 DB에 저장하는 뉴스 인텔리전스 서비스입니다.
+ * - 아키텍처 내 위치: 백엔드 공통 서비스 레이어(`backend/common`)에 위치하며, 대시보드 뉴스 피드 및 AI 시황 브리핑 생성 시
+ *   최신 호재/악재 뉴스 컨텍스트를 제공하는 데이터 파이프라인 역할을 담당합니다.
+ * - 주요 의존 모듈/외부 연동:
+ *   - 외부 연동: 네이버 금융 HTML, 한국경제/매일경제 RSS, Google News(한/영) RSS, MarketWatch RSS
+ *   - DB 연동: 생성자에서 주입받은 `getDb()`를 통해 `stock_news` 테이블에 `link` 기준 중복 무시(`ON CONFLICT DO NOTHING`) 적재
+ */
 
+/**
+ * [Antigravity-Comment]
+ * 수집 대상 국내외 증시 뉴스 피드 목록
+ * - `isHtml: true`인 채널은 전용 HTML 앵커 파서(`parseNaverFinanceHtml`)를, 그 외에는 XML RSS 파서(`parseRssXml`)를 사용합니다.
+ */
 const RSS_FEEDS = [
   // --- [국내 증시 채널] ---
   {
@@ -41,6 +57,11 @@ const RSS_FEEDS = [
   },
 ];
 
+/**
+ * [Antigravity-Comment]
+ * 강세(BULLISH) 감성 판별용 한·영 호재 키워드 사전
+ * - 제목 + 요약 본문 소문자 매칭 횟수로 긍정 점수를 가산합니다.
+ */
 const BULLISH_KEYWORDS = [
   // 한글 호재 키워드
   '상승', '급등', '돌파', '신고가', '최고가', '실적호조', '흑자전환', '호실적',
@@ -54,6 +75,11 @@ const BULLISH_KEYWORDS = [
   'breakout', 'expansion', 'optimism', 'dividend hike'
 ];
 
+/**
+ * [Antigravity-Comment]
+ * 약세(BEARISH) 감성 판별용 한·영 악재 키워드 사전
+ * - `BULLISH_KEYWORDS`와 동일 방식으로 부정 점수를 합산해 상대 비교에 사용됩니다.
+ */
 const BEARISH_KEYWORDS = [
   // 한글 악재 키워드
   '하락', '급락', '이탈', '신저가', '최저가', '적자', '충격', '어닝쇼크',
@@ -67,9 +93,13 @@ const BEARISH_KEYWORDS = [
   'inflation', 'selloff', 'probe', 'lawsuit', 'crash', 'deficit', 'threat'
 ];
 
+/**
+ * [Antigravity-Comment]
+ * 기사 제목/요약에서 섹터 및 매크로 해시태그(최대 3개)를 자동 분류하기 위한 규칙 테이블
+ */
 const TAG_RULES = [
-  { tag: '#미국빅테크', keywords: ['빅테크', '나스닥', '엔비디아', 'Nvidia', 'NVDA', '테슬라', 'Tesla', 'TSLA', '애플', 'Apple', 'AAPL', '마이크로소프트', 'Microsoft', 'MSFT', '구글', '알파벳', 'Google', '아마존', 'Amazon', 'AMZN', '메타', 'Meta'] },
-  { tag: '#미국우량주/ETF', keywords: ['QQQ', 'SPY', '스타벅스', 'SBUX', 'S&P500', '다우존스', 'Dow', '월가', 'Wall Street', '워런버핏'] },
+  { tag: '#미국빅테크', keywords: ['빅테크', '나스닥', '엔비디아', 'Nvidia', 'NVDA', '테슬라', 'Tesla', 'TSLA', '애플', 'Apple', 'AAPL', '마이크로소프트', 'Microsoft', 'MSFT', '구글', '알파벳', 'Google', 'GOOGL', '아마존', 'Amazon', 'AMZN', '메타', 'Meta', 'META', '브로드컴', 'Broadcom', 'AVGO', 'AMD'] },
+  { tag: '#미국우량주/ETF', keywords: ['QQQ', 'SPY', 'XLK', 'SMH', 'MAGS', '스타벅스', 'SBUX', 'S&P500', '다우존스', 'Dow', '월가', 'Wall Street', '워런버핏'] },
   { tag: '#반도체', keywords: ['반도체', 'HBM', '삼성전자', 'SK하이닉스', '파운드리', '웨이퍼', 'D램', '낸드', 'TSMC', '인텔', 'Intel'] },
   { tag: '#2차전지', keywords: ['2차전지', '배터리', '에코프로', 'LG엔솔', '포스코퓨처엠', '양극재', '음극재', '리튬', '전고체'] },
   { tag: '#바이오', keywords: ['바이오', '제약', '신약', '임상', 'FDA', '셀트리온', '삼바', '유한양행', 'HLB', '항암제'] },
@@ -82,13 +112,35 @@ const TAG_RULES = [
   { tag: '#공시/계약', keywords: ['공시', '공급계약', '수주', 'M&A', '인수합병', '지분', '최대주주', '유상증자'] },
 ];
 
+/**
+ * [Antigravity-Comment]
+ * 국내·미국 증시 뉴스 크롤링 및 감성·키워드 태깅 서비스 클래스
+ * - 역할: 주기적 RSS/HTML 수집 스케줄링, 동시 수집 중복 실행 방지(Single-flight), 감성 분석 및 SQLite 적재를 담당합니다.
+ */
 export class NewsService {
+  /**
+   * [Antigravity-Comment]
+   * NewsService 생성자
+   * - 매개변수: `getDb` — 호출 시점에 활성화된 DB 커넥션을 반환하는 팩토리 함수
+   * - 상태 필드:
+   *   - `timer`: 30분 간격 스케줄러 핸들
+   *   - `isFetching`: 현재 수집 작업 진행 여부 플래그
+   *   - `inFlightPromise`: 동시 중복 호출 시 기존 Promise를 공유하기 위한 Single-flight 잠금 객체
+   *   - `lastFetchedAtMs`: 마지막 수집 완료 시각(Unix ms) — `minIntervalMs` 스로틀링 기준
+   */
   constructor(getDb) {
     this.getDb = getDb;
     this.timer = null;
     this.isFetching = false;
+    this.inFlightPromise = null;
+    this.lastFetchedAtMs = 0;
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 뉴스 백그라운드 수집 데몬 시작
+   * - 부수효과: 기동 직후 1회 즉시 수집을 실행하고, 이후 30분(`30 * 60 * 1000`ms) 주기로 `setInterval`을 등록합니다.
+   */
   start() {
     // Initial fetch on server start
     this.fetchAndSaveNews().catch((err) => {
@@ -101,10 +153,22 @@ export class NewsService {
     }, 30 * 60 * 1000);
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 등록된 주기적 뉴스 수집 타이머를 정지하고 핸들을 해제합니다.
+   */
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 뉴스 제목·요약 기반 규칙형 감성 분석
+   * - 반환값: `'BULLISH'` | `'BEARISH'` | `'NEUTRAL'` (호재 키워드 수와 악재 키워드 수를 단순 비교)
+   */
   analyzeSentiment(title, summary) {
     const text = `${title} ${summary || ''}`.toLowerCase();
     let bullishScore = 0;
@@ -122,6 +186,12 @@ export class NewsService {
     return 'NEUTRAL';
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 기사 본문에서 대표 섹터/테마 해시태그 추출
+   * - 동작: `TAG_RULES`에 매칭된 태그를 최대 3개까지 공백으로 결합해 반환하며,
+   *   매칭 결과가 없으면 영문/미국 지명 포함 여부에 따라 `#미국증시` 또는 `#국내증시` 기본 태그를 부여합니다.
+   */
   extractKeywords(title, summary) {
     const text = `${title} ${summary || ''}`.toLowerCase();
     const matchedTags = [];
@@ -139,79 +209,112 @@ export class NewsService {
     return matchedTags.slice(0, 3).join(' ');
   }
 
-  async fetchAndSaveNews() {
-    if (this.isFetching) return;
+  /**
+   * [Antigravity-Comment]
+   * 전체 피드 병렬 뉴스 수집 및 DB 적재
+   * - 동시성 제어: `inFlightPromise`가 존재하면 중복 요청을 새로 실행하지 않고 진행 중인 Promise를 그대로 반환합니다.
+   * - 스로틀링: `minIntervalMs` 이내 재호출 시 `{ skipped: true, reason: 'RECENTLY_FETCHED' }`를 반환합니다.
+   * - 폴백 동작: 네트워크 차단 등으로 수집 기사가 5건 미만이면 `getSampleNews()` 기본 헤드라인을 보충해 UI 공백을 방지합니다.
+   * - DB 트랜잭션/쿼리: `stock_news` 테이블에 `ON CONFLICT (link) DO NOTHING`으로 URL 기준 중복 저장을 차단합니다.
+   */
+  async fetchAndSaveNews({ minIntervalMs = 0 } = {}) {
+    if (this.inFlightPromise) {
+      return await this.inFlightPromise;
+    }
+
+    if (minIntervalMs > 0 && this.lastFetchedAtMs > 0 && (Date.now() - this.lastFetchedAtMs) < minIntervalMs) {
+      return { skipped: true, reason: 'RECENTLY_FETCHED', total: 0, inserted: 0 };
+    }
+
     this.isFetching = true;
+    this.inFlightPromise = (async () => {
+      try {
+        const db = this.getDb();
+        if (!db) return;
 
-    try {
-      const db = this.getDb();
-      if (!db) return;
-
-      const collectedItems = [];
-
-      // Try fetching RSS
-      for (const feed of RSS_FEEDS) {
-        try {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 6000);
-
-          const resp = await fetch(feed.url, {
-            signal: controller.signal,
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            },
-          });
-          clearTimeout(timeout);
-
-          if (resp.ok) {
-            const rawText = await resp.text();
-            const items = this.parseRssXml(rawText, feed.source);
-            collectedItems.push(...items);
-          }
-        } catch (e) {
-          // RSS fetch error (expected in some isolated or blocked networks)
-        }
-      }
-
-      // If RSS yielded few or zero items, populate rich default domestic financial headlines
-      if (collectedItems.length < 5) {
-        collectedItems.push(...this.getSampleNews());
-      }
-
-      let insertedCount = 0;
-      const stmt = db.prepare(`
-        INSERT INTO stock_news (title, link, source, published_at, summary, sentiment, keywords, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (link) DO NOTHING
-      `);
-
-      for (const item of collectedItems) {
-        const sentiment = this.analyzeSentiment(item.title, item.summary);
-        const keywords = this.extractKeywords(item.title, item.summary);
-        const nowIso = new Date().toISOString();
-
-        const res = stmt.run(
-          item.title,
-          item.link,
-          item.source,
-          item.publishedAt || nowIso,
-          item.summary || '',
-          sentiment,
-          keywords,
-          nowIso
+        // 병렬 RSS 수집 (피드당 6초 타임아웃)
+        const feedResults = await Promise.allSettled(
+          RSS_FEEDS.map(async (feed) => {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 6000);
+            try {
+              const resp = await fetch(feed.url, {
+                signal: controller.signal,
+                headers: {
+                  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                },
+              });
+              if (!resp.ok) return [];
+              const rawText = await resp.text();
+              return feed.isHtml
+                ? this.parseNaverFinanceHtml(rawText, feed.source)
+                : this.parseRssXml(rawText, feed.source);
+            } catch (e) {
+              // RSS fetch error (expected in some isolated or blocked networks)
+              return [];
+            } finally {
+              clearTimeout(timeout);
+            }
+          })
         );
 
-        if (res.changes > 0) insertedCount++;
-      }
+        const collectedItems = [];
+        for (const res of feedResults) {
+          if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+            collectedItems.push(...res.value);
+          }
+        }
 
-      console.log(`[NewsService] 뉴스 갱신 완료: 신규 ${insertedCount}건 저장 (총 수집 ${collectedItems.length}건)`);
-      return { total: collectedItems.length, inserted: insertedCount };
-    } finally {
-      this.isFetching = false;
-    }
+        // If RSS yielded few or zero items, populate rich default domestic financial headlines
+        if (collectedItems.length < 5) {
+          collectedItems.push(...this.getSampleNews());
+        }
+
+        let insertedCount = 0;
+        const stmt = db.prepare(`
+          INSERT INTO stock_news (title, link, source, published_at, summary, sentiment, keywords, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (link) DO NOTHING
+        `);
+
+        for (const item of collectedItems) {
+          const sentiment = this.analyzeSentiment(item.title, item.summary);
+          const keywords = this.extractKeywords(item.title, item.summary);
+          const nowIso = new Date().toISOString();
+
+          const res = stmt.run(
+            item.title,
+            item.link,
+            item.source,
+            item.publishedAt || nowIso,
+            item.summary || '',
+            sentiment,
+            keywords,
+            nowIso
+          );
+
+          if (res.changes > 0) insertedCount++;
+        }
+
+        this.lastFetchedAtMs = Date.now();
+        console.log(`[NewsService] 뉴스 갱신 완료: 신규 ${insertedCount}건 저장 (총 수집 ${collectedItems.length}건)`);
+        return { total: collectedItems.length, inserted: insertedCount };
+      } finally {
+        this.isFetching = false;
+        this.inFlightPromise = null;
+      }
+    })();
+
+    return await this.inFlightPromise;
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 표준 XML/RSS `<item>` 블록 파싱
+   * - 동작: CDATA 래핑을 허용하는 정규식으로 `title`, `link`, `description`, `pubDate`를 추출하고 HTML 태그를 제거합니다.
+   * - 요약문은 DB 저장 및 화면 가독성을 위해 최대 300자로 절단합니다.
+   */
   parseRssXml(xml, defaultSource) {
     const items = [];
     // Simple regex-based XML/RSS item parser
@@ -251,6 +354,40 @@ export class NewsService {
     return items;
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 네이버 금융 속보 목록 HTML 파싱
+   * - 동작: `news_read.naver` 또는 `read.naver` 링크를 포함한 `<a>` 태그를 최대 25건까지 추출하며,
+   *   8자 미만의 짧은 메뉴성 텍스트와 동일 URL 중복(`seenLinks`)은 제외합니다.
+   */
+  parseNaverFinanceHtml(html, defaultSource = '네이버 금융') {
+    const items = [];
+    if (!html || typeof html !== 'string') return items;
+    const seenLinks = new Set();
+    const anchorRegex = /<a[^>]+href=["']([^"']*news_read\.naver[^"']*|[^"']*read\.naver[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let match;
+    while ((match = anchorRegex.exec(html)) !== null && items.length < 25) {
+      let href = match[1].replace(/&amp;/g, '&').trim();
+      const title = this.cleanHtml(match[2]);
+      if (!title || title.length < 8) continue;
+      if (href.startsWith('/')) href = `https://finance.naver.com${href}`;
+      if (!href.startsWith('http') || seenLinks.has(href)) continue;
+      seenLinks.add(href);
+      items.push({
+        title,
+        link: href,
+        source: defaultSource,
+        summary: '',
+        publishedAt: new Date().toISOString(),
+      });
+    }
+    return items;
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * HTML 태그 및 대표 HTML 엔티티(`&quot;`, `&amp;`, `&lt;`, `&gt;`, `&#39;`, `&nbsp;`) 정제 유틸리티
+   */
   cleanHtml(str) {
     if (!str) return '';
     return str
@@ -264,6 +401,11 @@ export class NewsService {
       .trim();
   }
 
+  /**
+   * [Antigravity-Comment]
+   * 네트워크 단절 또는 외부 피드 응답 부족 시 사용하는 기본 국내외 대표 종목 샘플 뉴스 생성
+   * - 반환값: 현재 시각 기준 과거 시점(`publishedAt`)을 가진 15건의 샘플 뉴스 배열
+   */
   getSampleNews() {
     const now = Date.now();
     const samples = [
@@ -377,4 +519,3 @@ export class NewsService {
     return samples;
   }
 }
-

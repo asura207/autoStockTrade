@@ -1,0 +1,502 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+
+process.env.USE_POSTGRES = 'false';
+process.env.DB_MODE = 'SQLITE_ONLY';
+process.env.SQLITE_DB_PATH = ':memory:';
+process.env.AUTOSTOCK_TEST_MODE = '1';
+
+const { initDatabase, getDb } = await import('../backend/db/index.mjs');
+const { syncPgToSqliteBackup, syncOverseasDividendsDualDb } = await import('../backend/db/pg_sync.mjs');
+const {
+  buildMonthlyDateChunks,
+  isOverseasDividendRecord,
+  normalizeOverseasDividendItems,
+  KiwoomClient,
+} = await import('../backend/common/kiwoom_client.mjs');
+const {
+  syncOverseasDividends,
+  getOverseasDividendsBoard,
+  getMonthlyDividendSeries,
+} = await import('../backend/services/dividend_service.mjs');
+const { Router } = await import('../backend/routes/router.mjs');
+const { createSignedSessionToken, getEffectiveGatePasscode } = await import('../backend/common/auth_session.mjs');
+
+const db = initDatabase();
+
+test('1. overseas_dividends 스키마·인덱스 및 system_settings 초기 시드 검증', () => {
+  const tables = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'overseas_dividends'")
+    .all();
+  assert.equal(tables.length, 1);
+
+  const indexes = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'overseas_dividends'")
+    .all()
+    .map((r) => r.name);
+  assert.ok(indexes.includes('idx_overseas_dividends_pay_date'));
+  assert.ok(indexes.includes('idx_overseas_dividends_pay_month'));
+  assert.ok(indexes.includes('idx_overseas_dividends_ticker'));
+
+  const lastDate = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'overseas_dividend_last_sync_date'")
+    .get();
+  const lastAt = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'overseas_dividend_last_sync_at'")
+    .get();
+  assert.equal(lastDate?.value, '');
+  assert.equal(lastAt?.value, '');
+});
+
+test('2. 키움 REST API 월별 청크 분할 및 배당 레코드 필터링·정규화 검증', () => {
+  const chunks = buildMonthlyDateChunks('2026-01-01', '2026-11-30');
+  assert.equal(chunks.length, 11);
+  assert.equal(chunks[0].startYmd, '20260101');
+  assert.equal(chunks[0].endYmd, '20260131');
+  assert.equal(chunks[1].endYmd, '20260228');
+  assert.equal(chunks[10].startYmd, '20261101');
+  assert.equal(chunks[10].endYmd, '20261130');
+
+  const rawSamples = [
+    {
+      trde_dt: '20260325',
+      stk_cd: 'NAS:SCHD',
+      stk_nm: 'Schwab US Dividend Equity ETF',
+      rmrk_nm: '외화배당금입금',
+      crnc_cd: 'USD',
+      hldg_qty: '120',
+      frcr_trde_amt: '84.00',
+      frcr_tax: '12.60',
+      frcr_sttl_amt: '71.40',
+      trde_no: '10001',
+    },
+    {
+      trde_dt: '20260326',
+      stk_cd: 'AAPL',
+      stk_nm: '애플',
+      rmrk_nm: '해외주식 보통매수',
+      frcr_trde_amt: '500.00',
+    },
+    {
+      trde_dt: '20260428',
+      stk_cd: 'TSLY',
+      stk_nm: '테슬라옵션배당일드맥스ETF',
+      rmrk_nm: '세액추징(배당)출금',
+      io_tp: '2',
+      io_tp_nm: '출금',
+      crnc_cd: 'KRW',
+      trde_amt: '000000000093300',
+    },
+    {
+      trde_dt: '20260427',
+      stk_cd: 'QDTE',
+      stk_nm: 'N-1000DTE커버드콜전략라운드힐ETF',
+      rmrk_nm: '외국납부세환급(외화)입금',
+      io_tp: '1',
+      io_tp_nm: '입금',
+      crnc_cd: 'USD',
+      fc_trde_amt: '1.20',
+    },
+    {
+      trde_dt: '20260303',
+      trde_no: '000000003',
+      stk_cd: 'MSTY',
+      stk_nm: 'MSTR옵션배당일드맥스ETF',
+      rmrk_nm: '배당금(외화)입금',
+      io_tp: '1',
+      io_tp_nm: '입금',
+      crnc_cd: 'USD',
+      fc_trde_amt: '12.07',
+      frgn_pay_txam: '1.81',
+      fc_exct_amt: '10.26',
+    },
+  ];
+
+  const filtered = rawSamples.filter((r) => isOverseasDividendRecord(r, 'kt00015'));
+  assert.equal(filtered.length, 2);
+
+  const normalized = normalizeOverseasDividendItems(filtered, 1380);
+  assert.equal(normalized.length, 2);
+  const msty = normalized.find((x) => x.ticker === 'MSTY');
+  assert.equal(msty.pay_date, '2026-03-03');
+  assert.equal(msty.gross_amount, 12.07);
+  assert.equal(msty.tax_amount, 1.81);
+  assert.equal(msty.net_amount, 10.26);
+
+  const schd = normalized.find((x) => x.ticker === 'SCHD');
+  assert.equal(schd.ticker, 'SCHD');
+  assert.equal(schd.pay_date, '2026-03-25');
+  assert.equal(schd.pay_month, '2026-03');
+  assert.equal(schd.gross_amount, 84);
+  assert.equal(schd.tax_amount, 12.6);
+  assert.equal(schd.net_amount, 71.4);
+  assert.equal(schd.dividend_per_share, 0.7);
+  assert.equal(schd.net_amount_krw, Math.round(71.4 * 1380));
+});
+
+test('3. 최초(2026-01-01~오늘) 동기화 -> 증분(last_sync_date~오늘) 동기화 -> unique_key 중복 방지 -> 50건 페이징 & 12개월 시계열 검증', async () => {
+  const fetchCalls = [];
+
+  // 65건 샘플 생성 (1페이지 50건 + 2페이지 15건 검증용)
+  const initialBatch = Array.from({ length: 64 }, (_, i) => {
+    const monthNum = (i % 10) + 1; // 1월~10월 분포 (11월, 12월 중 일부 빈 달 확인 가능)
+    const dayNum = (i % 27) + 1;
+    const payDate = `2026-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+    const ticker = i % 2 === 0 ? 'SCHD' : 'JEPI';
+    const gross = Number((10 + i * 0.5).toFixed(4));
+    const tax = Number((gross * 0.15).toFixed(4));
+    const net = Number((gross - tax).toFixed(4));
+    return {
+      unique_key: `${payDate}|${ticker}|USD|${gross.toFixed(4)}|SEQ_${i + 1}`,
+      pay_date: payDate,
+      pay_month: payDate.slice(0, 7),
+      ticker,
+      stock_name: ticker === 'SCHD' ? 'Schwab US Dividend Equity ETF' : 'JPMorgan Equity Premium Income ETF',
+      currency: 'USD',
+      shares: 50,
+      dividend_per_share: Number((gross / 50).toFixed(4)),
+      gross_amount: gross,
+      tax_amount: tax,
+      net_amount: net,
+      fx_rate: 1380,
+      net_amount_krw: Math.round(net * 1380),
+      raw_json: JSON.stringify({ seq: i + 1 }),
+    };
+  });
+
+  // ① 최초 동기화: 시작일 2025-01-01 확인 (2025~현재 일괄 초기 수집)
+  const firstSync = await syncOverseasDividends({
+    todayOverride: '2026-11-15',
+    fetcherOverride: async ({ startDate, endDate }) => {
+      fetchCalls.push({ startDate, endDate });
+      return initialBatch;
+    },
+  });
+
+  assert.equal(firstSync.syncType, 'INITIAL');
+  assert.equal(firstSync.startDate, '2025-01-01');
+  assert.equal(firstSync.endDate, '2026-11-15');
+  assert.equal(firstSync.insertedCount, 64);
+  assert.equal(firstSync.updatedCount, 0);
+
+  const savedLastSync = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'overseas_dividend_last_sync_date'")
+    .get()?.value;
+  assert.equal(savedLastSync, '2026-11-15');
+
+  // ② 2차 증분 동기화 + ③ 동일 unique_key 재입력 시 중복 생성 없음 검증
+  const duplicateFromFirst = { ...initialBatch[63], net_amount_krw: 99999 };
+  const brandNewItem = {
+    unique_key: '2026-11-30|AAPL|USD|24.0000|SEQ_65',
+    pay_date: '2026-11-30',
+    pay_month: '2026-11',
+    ticker: 'AAPL',
+    stock_name: '애플',
+    currency: 'USD',
+    shares: 100,
+    dividend_per_share: 0.24,
+    gross_amount: 24,
+    tax_amount: 3.6,
+    net_amount: 20.4,
+    fx_rate: 1390,
+    net_amount_krw: Math.round(20.4 * 1390),
+    raw_json: JSON.stringify({ seq: 65 }),
+  };
+
+  const secondSync = await syncOverseasDividends({
+    todayOverride: '2026-11-30',
+    fetcherOverride: async ({ startDate, endDate }) => {
+      fetchCalls.push({ startDate, endDate });
+      return [duplicateFromFirst, brandNewItem];
+    },
+  });
+
+  assert.equal(secondSync.syncType, 'INCREMENTAL');
+  assert.equal(secondSync.startDate, '2026-11-15');
+  assert.equal(secondSync.endDate, '2026-11-30');
+  assert.equal(secondSync.insertedCount, 1);
+  assert.equal(secondSync.updatedCount, 1);
+  assert.equal(fetchCalls.length, 2);
+
+  // 총 건수는 64 + 1 = 65건 (중복 적재 0건)
+  const totalInDb = db.prepare('SELECT COUNT(*) AS cnt FROM overseas_dividends').get().cnt;
+  assert.equal(Number(totalInDb), 65);
+
+  // ④ 페이징 검증: page=1 (50건), page=2 (나머지 15건)
+  const page1 = getOverseasDividendsBoard({ year: '2026', page: 1, pageSize: 50 });
+  assert.equal(page1.pagination.totalCount, 65);
+  assert.equal(page1.pagination.totalPages, 2);
+  assert.equal(page1.items.length, 50);
+  assert.equal(page1.items[0].pay_date, '2026-11-30');
+  assert.equal(page1.items[0].ticker, 'AAPL');
+  assert.equal(page1.items[0].row_no, 65);
+  assert.equal(page1.items[49].row_no, 16);
+  assert.equal(page1.syncMeta.isInitialized, true);
+  assert.equal(page1.syncMeta.lastSyncDate, '2026-11-30');
+  assert.equal(page1.syncMeta.nextSyncFrom, '2026-11-30');
+
+  const page2 = getOverseasDividendsBoard({ year: '2026', page: 2, pageSize: 50 });
+  assert.equal(page2.items.length, 15);
+  assert.equal(page2.items[0].row_no, 15);
+  assert.equal(page2.items[14].row_no, 1);
+
+  // 검색 필터 검증 (AAPL 1건)
+  const searchRes = getOverseasDividendsBoard({ year: '2026', page: 1, pageSize: 50, search: 'aapl' });
+  assert.equal(searchRes.pagination.totalCount, 1);
+  assert.equal(searchRes.items[0].ticker, 'AAPL');
+
+  // 티커 SELECT BOX 목록 및 티커별 게시판·월별 차트 연동 필터 검증
+  assert.deepEqual(
+    searchRes.availableTickers.map((t) => t.ticker),
+    ['AAPL', 'JEPI', 'SCHD']
+  );
+  const tickerBoard = getOverseasDividendsBoard({ year: '2026', page: 1, pageSize: 50, ticker: 'AAPL' });
+  assert.equal(tickerBoard.pagination.totalCount, 1);
+  assert.equal(tickerBoard.items[0].ticker, 'AAPL');
+
+  const tickerMonthly = getMonthlyDividendSeries({ year: '2026', ticker: 'AAPL' });
+  assert.equal(tickerMonthly.ticker, 'AAPL');
+  assert.equal(tickerMonthly.months[0].count, 0); // 1월 AAPL 0건
+  assert.equal(tickerMonthly.months[10].count, 1); // 11월 AAPL 1건
+  assert.equal(tickerMonthly.months[10].netUsd, 20.4);
+
+  // 월별 시계열 1월~12월 전체 반환 및 0 채움 검증
+  const monthly = getMonthlyDividendSeries({ year: '2026' });
+  assert.equal(monthly.months.length, 12);
+  assert.equal(monthly.months[0].month, '2026-01');
+  assert.equal(monthly.months[10].month, '2026-11');
+  assert.equal(monthly.months[10].count, 1);
+  assert.equal(monthly.months[11].month, '2026-12');
+  assert.equal(monthly.months[11].count, 0);
+  assert.equal(monthly.months[11].netUsd, 0);
+
+  // 동시 중복 클릭 락(409) 검증
+  let releaseLock;
+  const blockerPromise = syncOverseasDividends({
+    todayOverride: '2026-11-30',
+    fetcherOverride: () => new Promise((resolve) => {
+      releaseLock = () => resolve([]);
+    }),
+  });
+  await assert.rejects(
+    () => syncOverseasDividends({ todayOverride: '2026-11-30', fetcherOverride: async () => [] }),
+    (err) => err.statusCode === 409
+  );
+  releaseLock();
+  await blockerPromise;
+});
+
+test('4. PostgreSQL 격리(USE_POSTGRES=false) 및 백업 미러링(overseas_dividends) 호환 검증, HTTP 라우트 인증·조회 검증', async () => {
+  const dualSkipped = await syncOverseasDividendsDualDb({ rows: [] });
+  assert.equal(dualSkipped.skipped, true);
+
+  const backupRes = await syncPgToSqliteBackup({
+    sqlitePath: ':memory:',
+    pgQueryFn: async (_sql, table) => {
+      if (table === 'overseas_dividends') {
+        return [
+          {
+            unique_key: '2026-05-01|MSFT|USD|30.0000|1',
+            pay_date: '2026-05-01',
+            pay_month: '2026-05',
+            ticker: 'MSFT',
+            stock_name: '마이크로소프트',
+            currency: 'USD',
+            shares: 40,
+            dividend_per_share: 0.75,
+            gross_amount: 30,
+            tax_amount: 4.5,
+            net_amount: 25.5,
+            fx_rate: 1370,
+            net_amount_krw: 34935,
+            raw_json: '{}',
+            synced_at: '2026-05-01 10:00:00',
+            created_at: '2026-05-01 10:00:00',
+          },
+        ];
+      }
+      return [];
+    },
+  });
+  assert.equal(backupRes.ok, true);
+  assert.equal(backupRes.syncedCounts.overseas_dividends, 1);
+
+  // HTTP 라우터 검증 (/api/dividends, /api/dividends/monthly)
+  const router = new Router({ newsService: null });
+  const server = http.createServer((req, res) => router.handleRequest(req, res));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const cookie = `autoStockTrader_session=${createSignedSessionToken(getEffectiveGatePasscode(db))}`;
+
+  try {
+    const unauth = await fetch(`${baseUrl}/api/dividends`);
+    assert.equal(unauth.status, 401);
+
+    const boardResp = await fetch(`${baseUrl}/api/dividends?year=2026&page=1&pageSize=50`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(boardResp.status, 200);
+    const boardJson = await boardResp.json();
+    assert.equal(boardJson.pagination.totalCount, 65);
+    assert.equal(boardJson.items.length, 50);
+
+    const monthlyResp = await fetch(`${baseUrl}/api/dividends/monthly?year=2026`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(monthlyResp.status, 200);
+    const monthlyJson = await monthlyResp.json();
+    assert.equal(monthlyJson.months.length, 12);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('5. KiwoomClient.fetchOverseasDividendHistory: cont-yn 연속조회·401 토큰 자동 재발급·키 미설정/모의투자 에러 검증', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ast-kiwoom-div-'));
+  const cfgDir = path.join(tmpRoot, 'config');
+  fs.mkdirSync(cfgDir, { recursive: true });
+
+  const origFetch = globalThis.fetch;
+  try {
+    // (a) 키 미설정 에러 확인
+    fs.writeFileSync(path.join(cfgDir, 'broker_config.json'), JSON.stringify({ kiwoom: {} }));
+    const emptyClient = new KiwoomClient(tmpRoot);
+    emptyClient.minIntervalMs = 1;
+    await assert.rejects(
+      () => emptyClient.fetchOverseasDividendHistory({ startDate: '2026-11-01', endDate: '2026-11-30' }),
+      (err) => err.statusCode === 400 && err.message.includes('키움증권 REST API 키')
+    );
+
+    // (b) 모의투자 서버 차단 에러 확인
+    fs.writeFileSync(
+      path.join(cfgDir, 'broker_config.json'),
+      JSON.stringify({
+        kiwoom: {
+          app_key: 'test_key',
+          app_secret: 'test_sec',
+          base_url: 'https://mockapi.kiwoom.com',
+        },
+      })
+    );
+    const mockClient = new KiwoomClient(tmpRoot);
+    mockClient.minIntervalMs = 1;
+    await assert.rejects(
+      () => mockClient.fetchOverseasDividendHistory({ startDate: '2026-11-01', endDate: '2026-11-30' }),
+      (err) => err.statusCode === 400 && err.message.includes('모의투자')
+    );
+
+    // (c) 401 자동 재발급 + cont-yn=Y / next-key 연속조회 확인
+    fs.writeFileSync(
+      path.join(cfgDir, 'broker_config.json'),
+      JSON.stringify({
+        kiwoom: {
+          app_key: 'real_key',
+          app_secret: 'real_sec',
+          base_url: 'https://api.kiwoom.com',
+        },
+      })
+    );
+
+    let tokenIssueCount = 0;
+    let acntCallCount = 0;
+    globalThis.fetch = async (url, opts = {}) => {
+      if (String(url).endsWith('/oauth2/token')) {
+        tokenIssueCount += 1;
+        return new Response(JSON.stringify({ token: `TOKEN_${tokenIssueCount}`, expires_in: 3600 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      acntCallCount += 1;
+      // 첫 호출에서 401 만료 시뮬레이션 -> 재발급 유도
+      if (acntCallCount === 1) {
+        return new Response(JSON.stringify({ return_msg: 'expired token' }), { status: 401 });
+      }
+      // 두 번째 호출(재시도 1페이지): cont-yn=Y 반환
+      if (acntCallCount === 2) {
+        assert.equal(opts.headers.authorization, 'Bearer TOKEN_2');
+        assert.equal(opts.headers['cont-yn'], 'N');
+        return new Response(
+          JSON.stringify({
+            return_code: 0,
+            output: [
+              {
+                trde_dt: '20261110',
+                stk_cd: 'O',
+                stk_nm: 'Realty Income',
+                rmrk_nm: '해외주식 배당금 입금',
+                crnc_cd: 'USD',
+                frcr_trde_amt: '10.00',
+                frcr_tax: '1.50',
+                frcr_sttl_amt: '8.50',
+                trde_no: 'PG1',
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'cont-yn': 'Y',
+              'next-key': 'NEXT_CURSOR_2',
+            },
+          }
+        );
+      }
+      // 세 번째 호출(2페이지): cont-yn=N 종료
+      assert.equal(opts.headers['cont-yn'], 'Y');
+      assert.equal(opts.headers['next-key'], 'NEXT_CURSOR_2');
+      return new Response(
+        JSON.stringify({
+          return_code: 0,
+          output: [
+            {
+              trde_dt: '20261125',
+              stk_cd: 'NVDA',
+              stk_nm: '엔비디아',
+              rmrk_nm: '외화배당금입금',
+              crnc_cd: 'USD',
+              frcr_trde_amt: '2.00',
+              frcr_tax: '0.30',
+              frcr_sttl_amt: '1.70',
+              trde_no: 'PG2',
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'cont-yn': 'N',
+            'next-key': '',
+          },
+        }
+      );
+    };
+
+    const realClient = new KiwoomClient(tmpRoot);
+    realClient.minIntervalMs = 1;
+    realClient.setTossClient({ getExchangeRate: async () => 1400 });
+
+    const history = await realClient.fetchOverseasDividendHistory({
+      startDate: '2026-11-01',
+      endDate: '2026-11-30',
+    });
+
+    assert.equal(tokenIssueCount, 2);
+    assert.equal(history.length, 2);
+    assert.equal(history[0].ticker, 'O');
+    assert.equal(history[0].net_amount_krw, Math.round(8.5 * 1400));
+    assert.equal(history[1].ticker, 'NVDA');
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

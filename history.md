@@ -21,6 +21,26 @@
 
 ## 🚀 버전별 상세 변경 내역 (Changelog)
 
+### [0.0.14] - 2026-12-01
+- **커밋 성격**: `sec / feat / fix`
+- **커밋 메시지**: `sec: 게이트 하드코딩 우회 제거·HMAC 세션 인증 도입, 실전 원장 방어 가드 및 빅테크·ETF 감시 유니버스 확장 (v0.0.14)`
+- **주요 내용**: 레거시 하드코딩 입장코드 우회 로직 전면 제거 및 HMAC-SHA256 서명 세션 쿠키·IP Rate Limit 인증 체계 도입, 실전 주문 멱등성(`order_intents`)·일일 손실 킬스위치·Pre-Trade 리스크 가드 고도화, 로컬 Ollama(`qwen3-news`) 30분 분석 연동, 해외배당 내역 트래커 구축, 한·미 주요 빅테크 및 ETF 감시 종목(32개) 확대.
+- **세부 변경사항**:
+  - **보안 강화 및 레거시 덤프 정리 (`backend/common/auth_session.mjs`, `backend/controllers/health_controller.mjs`, `backend/routes/router.mjs`)**:
+    - 구버전 하드코딩 패스코드 및 고정 문자열 토큰 우회 경로를 완전히 제거하고, 상수 시간 비교(`timingSafeEqualText`), `HttpOnly` HMAC-SHA256 서명 세션 토큰, 5회 실패 시 15분 IP 차단(429) 및 전역 `/api/*` 인증 게이트 적용.
+    - 레거시 소스 덤프 파일(`full_source*.md`) 정리 및 `.gitignore` 보호 강화.
+  - **실전 원장 원자성 & Pre-Trade Risk Guard (`backend/common/pre_trade_guard.mjs`, `backend/common/risk_guard.mjs`, `backend/common/trade_ledger.mjs`, `backend/services/scheduler_service.mjs`)**:
+    - `order_intents` 기반 주문 멱등성·타임아웃 대사 복구(`LEDGER_SYNC_FAILED` / `TIMEOUT_UNKNOWN`), 비정상 시세(Bad Tick) 차단, 손절 종목 재진입 쿨다운, 일일 손실 한도 Kill-Switch 및 10분 주기 토스 실계좌 원장 자동 대사 구현.
+    - PostgreSQL 16 스칼라 `MAX/MIN` -> `GREATEST/LEAST` 방언 자동 변환기(`translateSql`) 및 일별 로그 로테이션(`log_rotator.mjs`) 적용.
+  - **로컬 Ollama 뉴스/시황 엔진, SSE 실시간 스트림 & 해외배당 관리 (`backend/common/llm_decision_service.mjs`, `backend/common/event_bus.mjs`, `backend/services/dividend_service.mjs`, `frontend/src/`)**:
+    - 로컬 Ollama(`qwen3-news`) 1순위 시황/레짐 분석 및 다단계 LLM 폴백 체인, 대시보드 SSE 실시간 푸시, 키움 연동 해외배당 조회/관리 탭(`Dividends`) 및 초기 온보딩 마법사 탑재.
+  - **한·미 빅테크 및 대표 ETF 감시 유니버스 확장 (`backend/common/kiwoom_client.mjs`, `backend/common/toss_client.mjs`, `frontend/src/App.jsx`)**:
+    - 미국 소수점 매매 지원 빅테크·반도체·대표지수 종목(`AMZN`, `GOOGL`, `META`, `AVGO`, `AMD`, `SPY`, `XLK`, `SMH`, `MAGS`) 및 국내 상장 저단가 빅테크 ETF(`381170` TIGER 미국테크TOP10, `379810` KODEX 미국나스닥100)를 추가하여 총 32개(국내 17 + 미국 15) 감시 체계 구축.
+  - **자동화 회귀 테스트 및 배포 패키지 최신화 (`tests/*.test.mjs`, `scripts/build_installer.mjs`)**:
+    - 보안·원장 정합성·알고리즘·리스크 가드 통합 테스트 스위트(`npm test`) 구축 및 `/install` 독립 배포 번들 `v0.0.14` 동기화.
+
+---
+
 ### [0.0.13] - 2026-11-14
 - **커밋 성격**: `feat`
 - **커밋 메시지**: `feat: 30분/1시간 소프트 레짐 라우팅·포지션 책임 청산 및 주간 전략군별 1위 봇 자동 로테이션 엔진 구축 (v0.0.13)`
@@ -97,14 +117,14 @@
 ### [0.0.10] - 2026-11-13
 - **커밋 성격**: `fix`
 - **커밋 메시지**: `fix: 실전 매매 체결 병목 방어 및 스케줄러 동시성 락 강화, 게이트 인증 및 문서 정합성 일원화 (v0.0.10)`
-- **주요 내용**: 전체 소스 코드 및 문서 정밀 전수 검사, 스케줄러 7초 주기 동시성 뮤텍스 락 보강, 게이트 기본 입장 코드(`sws@2129`) 일원화, `README.md` 원격 저장소 URL 및 라이선스 마크다운 링크 정정, 배포 번들 동기화
+- **주요 내용**: 전체 소스 코드 및 문서 정밀 전수 검사, 스케줄러 7초 주기 동시성 뮤텍스 락 보강, 게이트 기본 입장 코드(`coin`) 일원화, `README.md` 원격 저장소 URL 및 라이선스 마크다운 링크 정정, 배포 번들 동기화
 - **세부 변경사항**:
   - **스케줄러 동시성 락(Mutex) 보강 (`backend/services/scheduler_service.mjs`)**:
     - `runCycle()` 진입 시 `isRunningCycle`과 `isTickRunning`을 동시 검증 및 세팅하여 타이머 겹침 및 경쟁 상태(Race Condition)를 원천 차단
     - `finally` 블록에서 두 플래그를 모두 안전하게 해제하여 무중단 연속성 보장
   - **게이트 인증 기본 패스코드 일원화**:
-    - `.env.example`, `env.mjs`, `setup_wizard`, `README.md`, `start_services.sh`, `SettingsPanel.jsx`, `GateModal.jsx` 전반의 게이트 패스코드 기본 표기를 `sws@2129`로 일치
-    - 기존 `coin` 코드 또한 하위 호환성을 위해 백엔드 검증(`HealthController.verifyGateCode`)에서 계속 유효하도록 유지
+    - `.env.example`, `env.mjs`, `setup_wizard`, `README.md`, `start_services.sh`, `SettingsPanel.jsx`, `GateModal.jsx` 전반의 게이트 패스코드 기본 표기를 초기 코드 `coin`으로 일치
+    - 사용자 지정 입장 코드(`GATE_PASSCODE` / DB `gate_passcode`) 및 기본 `coin` 코드 검증 지원
   - **공식 문서 마크다운 및 원격 저장소 URL 정정 (`README.md`)**:
     - `README.md` 내 원격 저장소 안내 주소를 최신 공식 주소(`https://github.com/asura207/autoStockTrade.git`)로 갱신
     - 라이선스 섹션 마크다운 링크를 GitHub 공식 LICENSE URL로 완벽 연결
@@ -217,7 +237,7 @@
   - **문서 현행화**: `README.md` 최상단에 Apache 2.0 라이선스 및 최신 기술 스택 배지 보강
   - **10대 퀀트 봇 명세 수록**: 구버전 3대 봇 설명 표를 실제 소스코드에 구현된 10대 퀀트 알고리즘 봇(단기 모멘텀, 골든크로스, 볼린저밴드, RSI 역추세, 수급 추종, 변동성 돌파 등) 명세로 전면 현행화
   - **듀얼 DB 아키텍처 정합성 통일**: 내장 SQLite(WAL 초고속 모드) ⨉ 외부 PostgreSQL 16 듀얼 DB 실시간 동기화 파이프라인 구조 명세 정비
-  - **보안 패스코드 일원화**: 대시보드 기본 입장 패스코드를 `sws@2129`로 `README.md`, 설정 마법사 UI/서버, 배포 안내서 전반에 단일화
+  - **보안 패스코드 일원화**: 대시보드 기본 입장 패스코드를 초기값 `coin`으로 `README.md`, 설정 마법사 UI/서버, 배포 안내서 전반에 단일화
   - **디렉토리 구조 현행화**: `/install` 패키지 및 최신 디렉토리 트리 반영
 
 ---
