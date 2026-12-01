@@ -364,15 +364,16 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
     case 'ENVELOPE_REVERSAL': {
       const maPeriod = Math.max(3, Math.floor(finiteOr(cfg.ma_period, 20)));
       const rawEnvPct = finiteOr(cfg.envelope_pct, -7.0);
+      const maxRsi = finiteOr(cfg.rsi_max, 40);
       // 설정값이 양수(예: 7.0)로 입력되어도 하단 이격 기준(-7.0%)으로 자동 음수 정규화
       const envPct = rawEnvPct > 0 ? -Math.abs(rawEnvPct) : rawEnvPct;
       const envMa = (maPeriod !== 20 && closes && closes.length >= 3) ? calcExtendedSMA(closes, maPeriod) : ma20;
       const disparity = envMa > 0 ? ((price - envMa) / envMa) * 100 : 0;
       const lowDisparity = envMa > 0 ? ((low - envMa) / envMa) * 100 : 0;
-      const isDeepDip = disparity <= envPct * 0.75 || lowDisparity <= envPct;
-      // 당일 저점 대비 +0.6% 이상 틱 반등 및 시가 부근 지지를 확인해 하락 칼날 잡기를 방지
-      const isTickRebound = price > low * 1.006 && price >= openPrice * 0.998;
-      const triggered = isDeepDip && isTickRebound && rsi <= 38;
+      const isDeepDip = disparity <= envPct * 0.70 || lowDisparity <= envPct * 0.85;
+      // 급락 당일 음봉에서도 저점 대비 +0.5% 이상 유의미한 아랫꼬리 반등이거나 양봉 전환 시 하락 칼날 탈출로 인정
+      const isTickRebound = price >= low * 1.005 || (price > low && price >= openPrice * 0.998);
+      const triggered = isDeepDip && isTickRebound && rsi <= maxRsi;
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(96, Math.round(85 + Math.abs(disparity) * 1.5)) : 15,
@@ -385,6 +386,8 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       const tenkanP = Math.max(2, Math.floor(finiteOr(cfg.tenkan, 9)));
       const kijunP = Math.max(2, Math.floor(finiteOr(cfg.kijun, 26)));
       const senkouP = Math.max(2, Math.floor(finiteOr(cfg.senkou, 52)));
+      const minVolRatio = finiteOr(cfg.min_vol_ratio, 1.05);
+      const maxChasePct = finiteOr(cfg.max_cloud_chase_pct, 3.5);
       let tenkan = finiteOr(stock.tenkan, (high + low) / 2);
       let kijun = finiteOr(stock.kijun, ma20);
       let cloudTop = finiteOr(stock.cloudTop, Math.max(ma20, ma60));
@@ -400,9 +403,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
         cloudTop = Math.max((tenkan + kijun) / 2, (hS + lS) / 2);
       }
       const isTKCross = tenkan >= kijun;
-      // 시가가 구름대 상단 근처(+2% 이내)에서 출발해 현재가가 구름대 위로 돌파 안착한 경우만 포착 (추격 매수 방지)
-      const isAboveCloud = price > cloudTop && openPrice <= cloudTop * 1.02;
-      const triggered = isTKCross && isAboveCloud && volumeRatio >= 1.3 && rsi < 80;
+      // 시가가 구름대 상단 과열권(+3.5% 이내) 아래에서 출발해 현재가가 구름대 위로 안착하고 음봉 밀림이 없는 경우 포착
+      const isAboveCloud = price > cloudTop && openPrice <= cloudTop * (1 + maxChasePct / 100) && price >= openPrice * 0.995;
+      const triggered = isTKCross && isAboveCloud && volumeRatio >= minVolRatio && rsi < 80;
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(95, Math.round(84 + volumeRatio * 2.5 + changePct * 1.5)) : 20,
@@ -442,6 +445,7 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
     case 'KELTNER_SQUEEZE': {
       const emaPeriod = Math.max(3, Math.floor(finiteOr(cfg.ema_period, 20)));
       const atrMult = finiteOr(cfg.atr_mult, 1.5);
+      const minVolRatio = finiteOr(cfg.min_vol_ratio, 1.15);
       const useCustomKc = emaPeriod !== 20 || (cfg.atr_mult !== undefined && atrMult !== 1.5) || !stock.kcUpper;
       const kcEma = (emaPeriod !== 20 && closes && closes.length >= 3) ? calcEMA(closes, emaPeriod) : ema20;
       const kcUpper = useCustomKc
@@ -453,7 +457,7 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
 
       // 직전 봉 스퀴즈 응축 상태에서 켈트너·볼린저 상단을 양(+)의 MACD 모멘텀과 함께 동시 돌파
       const isBreakout = price > kcUpper && price >= bbUpper * 0.998;
-      const triggered = wasSqueezed && isBreakout && hist > 0 && volumeRatio >= 1.5 && rsi < 82;
+      const triggered = wasSqueezed && isBreakout && hist > 0 && volumeRatio >= minVolRatio && rsi < 82;
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(98, Math.round(87 + volumeRatio * 2.5 + changePct * 1.5)) : 20,

@@ -420,3 +420,100 @@ test('QA-8. NewsService parses Naver Finance HTML & Python init_db.py respects U
   ).trim();
   assert.equal(pyOut, 'SqliteConnectionWrapper', 'init_db.py must honor USE_POSTGRES=false even when LOCAL_PG_PASSWORD is set');
 });
+
+test('QA-9. US candle fallback without usMetaCache, intraday RVOL sessionProgress, ENVELOPE wick rebound & NEUTRAL_BOX gate', async () => {
+  const { MarketService, computeRegularSessionProgress, kiwoomClient } = await import('../backend/services/market_service.mjs');
+  const { evaluateRegimeGateForNewEntry } = await import('../backend/services/ai_service.mjs');
+
+  // 1) 정규장 경과 시간 비율(RVOL 보정 계수) 검증: 평일 장중(0.25~1.0), 장외(1.0)
+  // 2026-12-01T16:45:00Z = 2026-12-01 11:45 EST (미국 정규장 135분/390분 ≈ 0.3462)
+  const usMidProgress = computeRegularSessionProgress('US', Date.parse('2026-12-01T16:45:00Z'));
+  assert.ok(usMidProgress > 0.34 && usMidProgress < 0.36, `Expected ~0.3462, got ${usMidProgress}`);
+  // 2026-12-02T03:15:00Z = 2026-12-02 12:15 KST (국내 정규장 195분/390분 = 0.5)
+  assert.equal(computeRegularSessionProgress('KR', Date.parse('2026-12-02T03:15:00Z')), 0.5);
+  // 장 종료 후는 1.0
+  assert.equal(computeRegularSessionProgress('KR', Date.parse('2026-12-02T09:00:00Z')), 1.0);
+
+  // 2) usMetaCache가 비어 있어도(재기동 직후) 실캔들에서 거래량·고저·등락률을 복원하고 장중 RVOL을 보정해야 함
+  if (kiwoomClient.usMetaCache) kiwoomClient.usMetaCache.delete('AMZN');
+  const realUsCandles = Array.from({ length: 30 }, (_, idx) => ({
+    date: `2026-11-${String((idx % 28) + 1).padStart(2, '0')}`,
+    currency: 'KRW',
+    open: 338000,
+    high: 344000,
+    low: 334000,
+    close: idx === 28 ? 335000 : 341000,
+    volume: idx === 29 ? 21000000 : 48000000,
+  }));
+
+  const amznQuote = await MarketService.buildEnrichedQuote(
+    { code: 'AMZN', name: '아마존', market: 'US', isFractional: true },
+    {
+      stockCode: 'AMZN',
+      market: 'US',
+      currentPrice: 341000,
+      currentPriceUsd: 253.5,
+      exchangeRate: 1345,
+      volume: 100000, // 토스 실시간 기본 더미값
+      changeRate: 0,
+      isMock: false,
+      candles: realUsCandles,
+    },
+    { nowMs: Date.parse('2026-12-01T16:45:00Z') }
+  );
+  assert.equal(amznQuote.volume, 21000000, '더미 100,000 대신 실캔들 거래량 복원 필수');
+  assert.equal(amznQuote.open, 338000);
+  assert.equal(amznQuote.low, 334000);
+  assert.ok(amznQuote.change_pct > 1.5, '전일 종가 대비 등락률 역산 복원 필수');
+  assert.ok(amznQuote.volume_ratio >= 1.2, `장중 RVOL 보정 후 1.2 이상이어야 함 (실제: ${amznQuote.volume_ratio})`);
+
+  // 3) ENVELOPE_REVERSAL: 급락 음봉이어도 저점 대비 +0.5% 이상 아랫꼬리 반등 시 진입 허용, 저가 무반등 칼날은 차단
+  const bot06 = db.prepare("SELECT * FROM bots WHERE bot_id = 'bot_06_envelope_sniper'").get();
+  const msftRebound = evaluatePureQuantAlgorithm(bot06, {
+    ...amznQuote,
+    code: 'MSFT',
+    ma20: 680723,
+    open: 644083,
+    high: 644585,
+    low: 627513,
+    current_price: 632832,
+    price: 632832,
+    rsi14: 34.1,
+  });
+  assert.equal(msftRebound.shouldBuy, true, '아랫꼬리 +0.85% 반등 & 이격 -7.04% & RSI 34.1은 진입되어야 함');
+
+  const msftFallingKnife = evaluatePureQuantAlgorithm(bot06, {
+    ...amznQuote,
+    code: 'MSFT',
+    ma20: 680723,
+    open: 644083,
+    high: 644585,
+    low: 627513,
+    current_price: 627513,
+    price: 627513,
+    rsi14: 34.1,
+  });
+  assert.equal(msftFallingKnife.shouldBuy, false, '당일 최저가 무반등 음봉(하락 칼날)은 차단 유지');
+
+  // 4) NEUTRAL_BOX에서 BREAKOUT 89점 유효 시그널은 0.6배 제한 진입 허용, 83점 약한 시그널은 차단
+  db.prepare(`
+    INSERT INTO ai_trade_decisions (
+      symbol, stock_name, market, action, confidence, sentiment_score,
+      reasoning, model_type, model_tier, market_regime, created_at
+    ) VALUES ('MARKET', '한·미 시장종합', 'GLOBAL', 'HOLD', 80, 10, '박스권 테스트', 'PRO', 'GEMINI_PRO_60M', 'NEUTRAL_BOX', ?)
+  `).run(new Date().toISOString());
+  db.prepare(`
+    INSERT INTO ai_trade_decisions (
+      symbol, stock_name, market, action, confidence, sentiment_score,
+      reasoning, model_type, model_tier, market_regime, created_at
+    ) VALUES ('MARKET', '한·미 시장종합', 'GLOBAL', 'HOLD', 80, 10, '박스권 테스트', 'FLASH', 'OLLAMA_QWEN3_30M', 'NEUTRAL_BOX', ?)
+  `).run(new Date().toISOString());
+
+  const bot09 = db.prepare("SELECT * FROM bots WHERE bot_id = 'bot_09_keltner_squeeze'").get();
+  const gateAllow89 = evaluateRegimeGateForNewEntry(bot09, { code: 'GOOGL', market: 'US' }, { score: 89, shouldBuy: true }, { db });
+  assert.equal(gateAllow89.allowNewBuy, true);
+  assert.equal(gateAllow89.regimeMultiplier, 0.6);
+
+  const gateBlock83 = evaluateRegimeGateForNewEntry(bot09, { code: 'GOOGL', market: 'US' }, { score: 83, shouldBuy: true }, { db });
+  assert.equal(gateBlock83.allowNewBuy, false);
+});
