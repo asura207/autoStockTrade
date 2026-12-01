@@ -28,8 +28,8 @@ import {
   getEffectiveGatePasscode,
   isRequestAuthenticated,
   recordAuthFailure,
-  timingSafeEqualText,
   todayKstDateString,
+  verifyGatePasscode,
 } from '../common/auth_session.mjs';
 
 /**
@@ -203,7 +203,7 @@ export class HealthController {
     const expectedPasscode = getEffectiveGatePasscode(db);
     const inputCode = String(passcode || '').trim();
 
-    if (inputCode && timingSafeEqualText(inputCode, expectedPasscode)) {
+    if (inputCode && verifyGatePasscode(inputCode, expectedPasscode)) {
       clearAuthFailures(clientIp);
       const now = Date.now();
       const authDate = todayKstDateString(new Date(now));

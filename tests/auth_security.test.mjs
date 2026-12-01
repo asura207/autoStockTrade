@@ -151,3 +151,67 @@ test('3. Triggers 429 rate limiting after 5 failed passcode attempts', async () 
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('4. Hashes gate_passcode with scrypt in DB and rejects disallowed system_settings keys', async () => {
+  resetAuthSessionStateForTest();
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES ('gate_passcode', ?, ?)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+  `).run('initial-pass-123', nowIso);
+
+  const { server, baseUrl } = await createTestServer();
+  try {
+    const loginResp = await fetch(`${baseUrl}/api/auth/gate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.88.0.50' },
+      body: JSON.stringify({ passcode: 'initial-pass-123' }),
+    });
+    assert.equal(loginResp.status, 200);
+    const cookieHeader = (loginResp.headers.get('set-cookie') || '').split(';')[0];
+
+    // Disallowed setting key must be rejected with 400
+    const badKeyResp = await fetch(`${baseUrl}/api/system/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ settings: { arbitrary_injected_key: 'malicious' } }),
+    });
+    assert.equal(badKeyResp.status, 400);
+
+    // Updating gate_passcode must store scrypt$ hash (never plaintext) and rotate session cookie
+    const updateResp = await fetch(`${baseUrl}/api/system/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ settings: { gate_passcode: 'new-hashed-pass-777' } }),
+    });
+    assert.equal(updateResp.status, 200);
+    const newCookieHeader = (updateResp.headers.get('set-cookie') || '').split(';')[0];
+    assert.ok(newCookieHeader.includes('autoStockTrader_session='));
+
+    const storedRow = db.prepare("SELECT value FROM system_settings WHERE key = 'gate_passcode'").get();
+    assert.ok(String(storedRow.value || '').startsWith('scrypt$'), 'gate_passcode must be stored as scrypt$ hash');
+    assert.notEqual(storedRow.value, 'new-hashed-pass-777');
+
+    // Old cookie must be invalidated; new cookie must work; login with new plaintext passcode must succeed
+    const oldSessionCheck = await fetch(`${baseUrl}/api/system/settings`, {
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(oldSessionCheck.status, 401);
+
+    const newSessionCheck = await fetch(`${baseUrl}/api/system/settings`, {
+      headers: { Cookie: newCookieHeader },
+    });
+    assert.equal(newSessionCheck.status, 200);
+
+    const reLoginResp = await fetch(`${baseUrl}/api/auth/gate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.88.0.51' },
+      body: JSON.stringify({ passcode: 'new-hashed-pass-777' }),
+    });
+    assert.equal(reLoginResp.status, 200);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

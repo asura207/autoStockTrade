@@ -669,13 +669,16 @@ Chief Risk Officer로서 🇰🇷 한국 시장(국내 온주 매매)과 🇺�
 
     # 지수 백오프 및 다중 모델 재시도 루프 (최대 3회)
     for model in models_to_try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         for attempt in range(1, 4):
             try:
                 req = urllib.request.Request(
                     url,
                     data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": api_key,
+                    },
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=15) as response:

@@ -39,9 +39,36 @@ import {
   createSignedSessionToken,
   getCorsHeaders,
   getEffectiveGatePasscode,
+  hashGatePasscode,
+  isDefaultGatePasscode,
 } from '../common/auth_session.mjs';
 import { sendJson, sendError, parseJsonBody } from '../routes/router_helpers.mjs';
 import { isPlaceholderCredential } from './onboarding_controller.mjs';
+
+const ALLOWED_SYSTEM_SETTING_KEYS = new Set([
+  'gate_passcode',
+  'purchase_priority',
+  'total_capital',
+  'virtual_seed_money',
+  'virtual_total_budget',
+  'real_total_budget',
+  'stats_start_date',
+  'daily_loss_limit_pct',
+  'virtual_fast_cycle_mode',
+  'weekly_auto_rotation_enabled',
+  'telegram_bot_token',
+  'telegram_chat_id',
+  'discord_webhook_url',
+  'market_regime',
+  'guard_daily_loss_limit_pct',
+  'guard_max_daily_real_orders',
+  'guard_max_single_order_krw',
+  'guard_stoploss_cooldown_min',
+  'guard_stoploss_ban_same_day',
+  'guard_normal_exit_cooldown_min',
+  'guard_max_consecutive_errors',
+  'guard_auto_reset_next_day',
+]);
 
 /**
  * [Antigravity-Comment]
@@ -164,7 +191,7 @@ export class SettingsController {
     return sendJson(res, 200, {
       settings: settingsMap,
       gate_passcode_configured: true,
-      gate_passcode_is_default: effectivePasscode === 'coin',
+      gate_passcode_is_default: isDefaultGatePasscode(effectivePasscode),
       tunnelUrl: tunnelUrl || null,
       brokerConfig: {
         account_mode: bConf.account_mode || 'VIRTUAL',
@@ -214,6 +241,11 @@ export class SettingsController {
     let updatedPasscode = null;
 
     if (body.settings) {
+      for (const k of Object.keys(body.settings)) {
+        if (!ALLOWED_SYSTEM_SETTING_KEYS.has(k)) {
+          return sendError(res, 400, `허용되지 않은 시스템 설정 키입니다: ${k}`);
+        }
+      }
       if (Object.prototype.hasOwnProperty.call(body.settings, 'gate_passcode')) {
         const trimmedCode = String(body.settings.gate_passcode ?? '').trim();
         if (!trimmedCode) {
@@ -226,9 +258,13 @@ export class SettingsController {
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
       `);
       for (const [k, v] of Object.entries(body.settings)) {
-        const nextVal = k === 'gate_passcode' ? String(v).trim() : String(v);
-        stmt.run(k, nextVal, nowIso);
-        if (k === 'gate_passcode') updatedPasscode = nextVal;
+        if (k === 'gate_passcode') {
+          const hashed = hashGatePasscode(String(v).trim());
+          stmt.run(k, hashed, nowIso);
+          updatedPasscode = hashed;
+        } else {
+          stmt.run(k, String(v), nowIso);
+        }
       }
     }
 
@@ -515,7 +551,7 @@ export class SettingsController {
 
     const stmtSet = db.prepare('INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at');
     for (const s of data.system_settings || []) {
-      if (!s || !s.key || s.key === 'gate_passcode') continue;
+      if (!s || !s.key || s.key === 'gate_passcode' || !ALLOWED_SYSTEM_SETTING_KEYS.has(s.key)) continue;
       stmtSet.run(s.key, s.value, s.updated_at || new Date().toISOString());
     }
 

@@ -22,6 +22,7 @@ import { BotService } from '../services/bot_service.mjs';
 import {
   buildSessionCookieHeader,
   createSignedSessionToken,
+  hashGatePasscode,
   todayKstDateString,
 } from '../common/auth_session.mjs';
 import { sendJson, sendError, parseJsonBody } from '../routes/router_helpers.mjs';
@@ -372,7 +373,8 @@ export class OnboardingController {
       VALUES (?, ?, ?)
       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
     `);
-    stmtSet.run('gate_passcode', gatePasscode, nowIso);
+    const hashedPasscode = hashGatePasscode(gatePasscode);
+    stmtSet.run('gate_passcode', hashedPasscode, nowIso);
     stmtSet.run('real_total_budget', String(realTotalBudget), nowIso);
     stmtSet.run('virtual_seed_money', String(virtualSeedPerBot), nowIso);
     stmtSet.run('virtual_total_budget', String(virtualTotalBudget), nowIso);
@@ -406,7 +408,7 @@ export class OnboardingController {
     const now = Date.now();
     const authDate = todayKstDateString(new Date(now));
     const expiresIn = 24 * 60 * 60 * 1000;
-    const token = createSignedSessionToken(gatePasscode);
+    const token = createSignedSessionToken(hashedPasscode);
 
     return sendJson(
       res,

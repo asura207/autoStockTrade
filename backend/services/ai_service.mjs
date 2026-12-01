@@ -1546,14 +1546,17 @@ ${botsSection}
         }
         try {
           const cleanModel = candidateModel.replace(/^models\//, '');
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${apiKey}`;
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`;
           const controller = new AbortController();
           // [Antigravity-Comment] Flash 단기 분석 단일 모델 타임아웃: 25초
           const timer = setTimeout(() => controller.abort(), 25000);
           const resp = await fetch(url, {
             method: 'POST',
             signal: controller.signal,
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
             body: JSON.stringify({
               contents: [{ parts: [{ text: prompt }] }],
               generationConfig: {
@@ -1681,14 +1684,17 @@ ${botsSection}
         }
         try {
           const cleanModel = candidateModel.replace(/^models\//, '');
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${apiKey}`;
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`;
           const controller = new AbortController();
           // [Antigravity-Comment] Pro 심층 분석은 추론 길이를 고려해 타임아웃을 35초로 설정
           const timer = setTimeout(() => controller.abort(), 35000);
           const resp = await fetch(url, {
             method: 'POST',
             signal: controller.signal,
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
             body: JSON.stringify({
               contents: [{ parts: [{ text: prompt }] }],
               generationConfig: {
@@ -2425,9 +2431,18 @@ export async function executeAiRealBuyWithIntent({
     throw new Error(failMsg);
   }
 
-  const fee = calculateOrderBuyFee(orderBudgetKrw, stock.code, market);
+  const actualPrice = Number(orderRes.executionPrice) > 0
+    ? Math.round(Number(orderRes.executionPrice))
+    : price;
+  const actualQty = Number(orderRes.filledQty) > 0
+    ? Number(orderRes.filledQty)
+    : (Number(qty) > 0 ? Number(qty) : parseFloat((orderBudgetKrw / actualPrice).toFixed(6)));
+  const actualAmountKrw = Number(orderRes.executionPrice) > 0 && Number(orderRes.filledQty) > 0
+    ? Math.round(actualPrice * actualQty)
+    : orderBudgetKrw;
+  const fee = calculateOrderBuyFee(actualAmountKrw, stock.code, market);
   const orderId = orderRes.orderId || `TORD_${Date.now()}`;
-  const deductCost = orderBudgetKrw + fee;
+  const deductCost = actualAmountKrw + fee;
 
   // [Antigravity-Comment] 체결 완료 후 원장 기록, 봇 가용원화 차감, 주문 의도 CONFIRMED 전이를 하나의 트랜잭션으로 묶어 부분 반영 방지
   try {
@@ -2438,15 +2453,15 @@ export async function executeAiRealBuyWithIntent({
         stockCode: stock.code,
         stockName: stock.name,
         orderNo: orderId,
-        price,
-        qty,
-        amount: orderBudgetKrw,
+        price: actualPrice,
+        qty: actualQty,
+        amount: actualAmountKrw,
         buyFee: fee,
         buyDate: nowIso,
-        highestPrice: price,
+        highestPrice: actualPrice,
         buyReason,
       });
-      const aiBuyMsg = `[🐍 Python 실전매수(AI)] ${stock.name} (${Math.round(orderBudgetKrw).toLocaleString()}원)`;
+      const aiBuyMsg = `[🐍 Python 실전매수(AI)] ${stock.name} (${Math.round(actualAmountKrw).toLocaleString()}원)`;
       db.prepare(`
         UPDATE bots
         SET real_available_krw = CASE WHEN COALESCE(real_available_krw, 0) > ? THEN COALESCE(real_available_krw, 0) - ? ELSE 0 END,
@@ -2493,8 +2508,9 @@ export async function executeAiRealBuyWithIntent({
   try { BotService.syncActiveRealBotsAvailableKrw(db, tossBal); } catch (_) {}
 
   try {
-    db.prepare("UPDATE ai_trade_decisions SET execution_status = 'EXECUTED_REAL', order_no = ? WHERE id = (SELECT id FROM ai_trade_decisions WHERE symbol = ? ORDER BY id DESC LIMIT 1)")
-      .run(orderId, stock.code);
+    const aiDecisionCutoffIso = new Date((Date.parse(nowIso) || Date.now()) - 2 * 60 * 60 * 1000).toISOString();
+    db.prepare("UPDATE ai_trade_decisions SET execution_status = 'EXECUTED_REAL', order_no = ? WHERE id = (SELECT id FROM ai_trade_decisions WHERE symbol = ? AND created_at >= ? ORDER BY id DESC LIMIT 1)")
+      .run(orderId, stock.code, aiDecisionCutoffIso);
   } catch (_) {}
 
   try {

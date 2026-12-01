@@ -151,7 +151,7 @@ class TossPythonExecutor:
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=6) as resp:
                 data = json.loads(self._decode_body(resp.read()))
                 self.token = data.get('access_token')
                 # [Antigravity-Comment] expires_in 누락 시 기본 24시간(86400초)으로 간주해 캐시 저장
@@ -183,9 +183,10 @@ class TossPythonExecutor:
 
         body_bytes = json.dumps(data).encode('utf-8') if data is not None else None
         req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
+        req_timeout = 10 if '/api/v1/orders' in str(path) and method == 'POST' else 8
 
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                 return json.loads(self._decode_body(resp.read()))
         except urllib.error.HTTPError as e:
             err_body = self._decode_body(e.read())
@@ -339,12 +340,18 @@ class TossPythonExecutor:
                     payload['orderType'] = 'MARKET' # 소수점 금액주문은 MARKET 전용
                     is_fractional = True
                 else:
-                    qty = float(params.get('quantity', 1.0))
+                    raw_qty = params.get('quantity')
+                    if raw_qty is None or float(raw_qty) <= 0:
+                        raise ValueError("미국 주식 매수 시 유효한 주문 수량(quantity) 또는 주문 금액(orderAmount)이 필요합니다.")
+                    qty = float(raw_qty)
                     payload['quantity'] = f"{qty}"
                     if order_type == 'LIMIT':
                         payload['price'] = str(params.get('price'))
             else: # SELL
-                qty = float(params.get('quantity', 1.0))
+                raw_qty = params.get('quantity')
+                if raw_qty is None or float(raw_qty) <= 0:
+                    raise ValueError("미국 주식 매도 시 유효한 주문 수량(quantity)이 필요합니다.")
+                qty = float(raw_qty)
                 # 소수점 매도는 MARKET 전용
                 # [Antigravity-Comment] 1주 미만이거나 소수 자릿수가 있는 매도 수량은 소수점 매도로 간주해 MARKET 강제 적용
                 if qty < 1.0 or (qty % 1.0 != 0.0):
@@ -356,21 +363,71 @@ class TossPythonExecutor:
                     if order_type == 'LIMIT' and params.get('price'):
                         payload['price'] = str(params.get('price'))
         else:
-            # 국내 주식 (KR) - 정수 온주 주문만 지원
-            qty = int(float(params.get('quantity', 1)))
-            if qty <= 0:
+            # 국내 주식 (KR) - 정수 온주 주문만 지원 (수량 누락 시 기본값 1주 주문 원천 차단)
+            raw_qty = params.get('quantity')
+            if raw_qty is None or float(raw_qty) <= 0:
+                raise ValueError("국내 주식 주문 수량(quantity)은 1주 이상의 양의 정수여야 합니다.")
+            qty = int(float(raw_qty))
+            if qty <= 0 or float(raw_qty) != float(qty):
                 raise ValueError("국내 주식 주문 수량은 1주 이상의 정수여야 합니다.")
             payload['quantity'] = str(qty)
             if order_type == 'LIMIT' and params.get('price'):
                 payload['price'] = str(int(params.get('price')))
 
         res = self.fetch_with_auth('/api/v1/orders', method='POST', data=payload, need_account_seq=True)
+        res_obj = res.get('result', {}) if isinstance(res.get('result'), dict) else {}
+        order_id = str(res_obj.get('orderId') or client_order_id)
+
+        # 주문 직후 실제 체결 상태·체결 수량·체결 단가 확인 (거부/취소 주문의 허위 OPEN 기록 방지)
+        rejected_statuses = {'REJECTED', 'CANCELED', 'CANCELLED', 'FAILED', 'EXPIRED'}
+        filled_statuses = {'FILLED', 'COMPLETED', 'EXECUTED'}
+
+        order_status = str(res_obj.get('status') or res_obj.get('orderStatus') or '').upper()
+        filled_qty = float(res_obj.get('filledQuantity') or res_obj.get('filledQty') or 0.0)
+        avg_raw_price = float(res_obj.get('avgFilledPrice') or res_obj.get('averagePrice') or 0.0)
+
+        if payload['orderType'] == 'MARKET' and order_status not in (rejected_statuses | filled_statuses):
+            for _ in range(3):
+                time.sleep(0.4)
+                st = self.get_order_status({'orderId': order_id, 'clientOrderId': client_order_id})
+                if st.get('found'):
+                    order_status = str(st.get('status') or order_status).upper()
+                    if float(st.get('filledQty') or 0.0) > 0:
+                        filled_qty = float(st.get('filledQty'))
+                    if float(st.get('avgPrice') or 0.0) > 0:
+                        avg_raw_price = float(st.get('avgPrice'))
+                    if order_status in rejected_statuses or (order_status in filled_statuses and filled_qty > 0):
+                        break
+
+        if order_status in rejected_statuses:
+            return {
+                'success': False,
+                'executor': 'Python Toss Executor v1.3',
+                'orderId': order_id,
+                'clientOrderId': client_order_id,
+                'orderStatus': order_status,
+                'message': f"토스 주문 거부/취소 확인 ({order_status})",
+                'response': res,
+            }
+
+        execution_price_krw = None
+        if avg_raw_price > 0:
+            if market == 'US':
+                usd_rate = float(params.get('exchangeRate') or 0.0) or self.get_exchange_rate()
+                execution_price_krw = round(avg_raw_price * usd_rate)
+            else:
+                execution_price_krw = round(avg_raw_price)
 
         return {
             'success': True,
-            'executor': 'Python Toss Executor v1.2',
-            'orderId': res.get('result', {}).get('orderId') or client_order_id,
+            'executor': 'Python Toss Executor v1.3',
+            'orderId': order_id,
             'clientOrderId': client_order_id,
+            'orderStatus': order_status or 'SUBMITTED',
+            'isPendingFill': order_status not in filled_statuses and filled_qty <= 0,
+            'filledQty': filled_qty if filled_qty > 0 else None,
+            'executionPrice': execution_price_krw,
+            'executionPriceRaw': avg_raw_price if avg_raw_price > 0 else None,
             'symbol': symbol,
             'side': side,
             'orderType': payload['orderType'],

@@ -82,6 +82,28 @@ function readBrokerConfigSafe() {
 
 /**
  * [Antigravity-Comment]
+ * 현재 설정된 계좌 매매 기본 모드(`'REAL'` | `'VIRTUAL'`)를 반환합니다.
+ * - 우선순위: `process.env.ACCOUNT_MODE` -> `config/broker_config.json`의 `account_mode` -> (테스트 모드는 `'REAL'`, 운영 기본값은 `'VIRTUAL'`)
+ */
+export function getBrokerAccountMode(projectRoot = PROJECT_ROOT) {
+  const envMode = String(process.env.ACCOUNT_MODE || '').trim().toUpperCase();
+  if (envMode === 'VIRTUAL' || envMode === 'REAL') return envMode;
+
+  const cfgPath = projectRoot ? path.join(projectRoot, 'config', 'broker_config.json') : BROKER_CONFIG_PATH;
+  if (fs.existsSync(cfgPath)) {
+    try {
+      const conf = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) || {};
+      const fileMode = String(conf.account_mode || '').trim().toUpperCase();
+      if (fileMode === 'VIRTUAL') return 'VIRTUAL';
+      if (fileMode === 'REAL') return 'REAL';
+    } catch (_) {}
+  }
+
+  return process.env.AUTOSTOCK_TEST_MODE === '1' ? 'REAL' : 'VIRTUAL';
+}
+
+/**
+ * [Antigravity-Comment]
  * 역할: 문자열/불리언 등 다양한 표현('true', '1', 'yes', 'on' / 'false', '0', 'no', 'off')을 불리언으로 정규화한다.
  * 매개변수: val(변환 대상 값), fallback(판별 불가 또는 빈 값일 때 반환할 기본 불리언, 기본 true).
  * 반환값: {boolean} 정규화된 불리언 값.

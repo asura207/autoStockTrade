@@ -21,6 +21,25 @@
 
 ## 🚀 버전별 상세 변경 내역 (Changelog)
 
+### [0.0.15] - 2026-12-01
+- **커밋 성격**: `sec / fix / chore`
+- **커밋 메시지**: `sec: 입장코드 scrypt 해시·설정 키 화이트리스트·가상매매 실전차단·실체결가 검증 및 합성지표 매수 차단 (v0.0.15)`
+- **주요 내용**: 외부 코드 점검(보안·실전 주문 안전성·보조지표 신뢰성·문서 정합성)의 미반영 및 부분 반영 항목을 전수 보완하여 입장 비밀번호 `scrypt` 해시 저장, 시스템 설정 키 허용 목록(Allowlist) 검증, Gemini API 키 헤더(`x-goog-api-key`) 전송, `account_mode=VIRTUAL` 전역 실전 주문 차단, 토스 실체결가·체결수량 폴링 검증, 합성 보조지표 진입 원천 차단 적용.
+- **세부 변경사항**:
+  - **보안 심화 (`backend/common/auth_session.mjs`, `backend/controllers/settings_controller.mjs`, `backend/controllers/onboarding_controller.mjs`, `backend/common/llm_decision_service.mjs`, `backend/services/ai_service.mjs`, `backend/python/llm_filter_worker.py`)**:
+    - 입장 비밀번호(`gate_passcode`) DB 저장 시 `scrypt$<salt>$<hash>` 단방향 해시 적용(기존 평문 레거시 무중단 호환 검증 포함).
+    - `POST /api/system/settings` 및 백업 복원(`importBackup`)에 허용된 시스템 설정 키 화이트리스트(`ALLOWED_SYSTEM_SETTING_KEYS`) 강제 적용으로 임의 키 주입 원천 차단.
+    - Node.js 및 Python 워커의 모든 Gemini API 호출에서 URL 쿼리 파라미터(`?key=...`) 노출을 제거하고 `x-goog-api-key` HTTP 헤더 방식으로 일원화.
+  - **실전 주문 안전성 강화 (`backend/config/env.mjs`, `backend/common/pre_trade_guard.mjs`, `backend/common/python_executor_bridge.mjs`, `backend/python/toss_executor.py`, `backend/services/scheduler_service.mjs`, `backend/services/trade_service.mjs`, `backend/services/ai_service.mjs`)**:
+    - 환경설정의 매매 기본 모드(`account_mode`)를 실시간 조회하여 `VIRTUAL` 설정 시 스케줄러·Pre-Trade 가드(`ACCOUNT_MODE_VIRTUAL`)·Python 주문 브리지 3중 계층에서 실전 주문을 차단.
+    - 토스 시장가 주문 직후 주문 상태 조회(`get_order_status`) 폴링을 수행하여 거부/취소 주문을 즉시 실패 처리하고, 실제 체결 단가(`executionPrice`)와 체결 수량(`filledQty`)을 원장(`trades`, `bot_positions`)에 반영.
+    - `toss_executor.py`에서 수량 누락 시 암묵적 `1주` 기본값 폴백을 제거하여 명시적 `ValueError`로 차단하고, Python 내부 HTTP 타임아웃 합계(`< 25s`)와 Node 브리지 타임아웃(`25,000ms`) 정합성 확보.
+  - **보조지표 신뢰성 및 운영 정합성 보완 (`backend/common/indicator_calculator.mjs`, `backend/common/quant_algorithms.mjs`, `package.json`, `scripts/bump_version.mjs`)**:
+    - 유효 일봉 캔들 20개 미만 시 `isSyntheticCandles: true`를 자동 태깅하고, 순수 퀀트 알고리즘(`evaluatePureQuantAlgorithm`) 및 가상 아레나(Track A)에서 합성 지표·지표 누락 종목의 매수 진입을 원천 차단.
+    - `ai_trade_decisions` 실전 체결 상태 갱신 범위를 최근 2시간 이내 의사결정으로 한정하고, 시세 선조회 예외 경고 로깅 추가 및 `README.md` 버전 배지 자동 동기화·패키지 메타데이터 현행화.
+
+---
+
 ### [0.0.14] - 2026-12-01
 - **커밋 성격**: `sec / feat / fix`
 - **커밋 메시지**: `sec: 게이트 하드코딩 우회 제거·HMAC 세션 인증 도입, 실전 원장 방어 가드 및 빅테크·ETF 감시 유니버스 확장 (v0.0.14)`

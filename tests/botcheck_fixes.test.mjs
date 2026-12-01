@@ -3489,6 +3489,93 @@ test('11th QA Regression: BotService.reconcileDeselectedStickiness static, Stick
   assert.ok(Number(closedSellTrade.profit_krw) > 0);
 });
 
+test('Audit v0.0.15 regressions: ACCOUNT_MODE=VIRTUAL guard, synthetic indicator block, and toss_executor quantity validation', async () => {
+  resetState();
+  const { evaluatePureQuantAlgorithm } = await import('../backend/common/quant_algorithms.mjs');
+  const { enrichStockWithIndicators } = await import('../backend/common/indicator_calculator.mjs');
+  const { execFileSync } = await import('node:child_process');
+
+  // 1) ACCOUNT_MODE=VIRTUAL blocks real orders in both executeProtectedRealOrder and pythonBridge.executeOrder
+  const prevAccountMode = process.env.ACCOUNT_MODE;
+  process.env.ACCOUNT_MODE = 'VIRTUAL';
+  try {
+    db.prepare("UPDATE bots SET is_real_selected = 1, is_real_running = 1, real_allocated_capital = 100000, real_available_krw = 100000 WHERE bot_id = 'bot_06_envelope_sniper'").run();
+    const bot = db.prepare("SELECT * FROM bots WHERE bot_id = 'bot_06_envelope_sniper'").get();
+    const blockedRes = await executeProtectedRealOrder({
+      db,
+      bot,
+      stock: { code: '005930', name: '삼성전자', market: 'KR', current_price: 70000, isMock: false },
+      symbol: '005930',
+      side: 'BUY',
+      market: 'KR',
+      qty: 1,
+      price: 70000,
+      orderBudgetKrw: 70000,
+      brokerBalance: { isMock: false, availableCash: 200000, holdings: [] },
+      executeFn: async () => ({ success: true, orderId: 'SHOULD_NEVER_RUN' }),
+    });
+    assert.equal(blockedRes.success, false);
+    assert.equal(blockedRes.blocked, true);
+    assert.equal(blockedRes.ruleCode, 'ACCOUNT_MODE_VIRTUAL');
+
+    await assert.rejects(
+      () => pythonBridge.executeOrder({ symbol: '005930', side: 'BUY', quantity: 1, market: 'KR' }),
+      /ACCOUNT_MODE_VIRTUAL/
+    );
+  } finally {
+    if (prevAccountMode === undefined) {
+      delete process.env.ACCOUNT_MODE;
+    } else {
+      process.env.ACCOUNT_MODE = prevAccountMode;
+    }
+  }
+
+  // 2) enrichStockWithIndicators marks short/missing candles as isSyntheticCandles and evaluatePureQuantAlgorithm blocks them
+  const syntheticEnriched = enrichStockWithIndicators(
+    { code: '005930', name: '삼성전자', market: 'KR', current_price: 70000, change_rate: 3.5 },
+    []
+  );
+  assert.equal(syntheticEnriched.isSyntheticCandles, true);
+
+  for (const botId of ['bot_01_volatility_breakout', 'bot_06_envelope_sniper', 'bot_09_keltner_squeeze']) {
+    const botRow = db.prepare('SELECT * FROM bots WHERE bot_id = ?').get(botId);
+    const resSynthetic = evaluatePureQuantAlgorithm(botRow, syntheticEnriched);
+    assert.equal(resSynthetic.shouldBuy, false, `${botId} must block synthetic candles`);
+    assert.ok(String(resSynthetic.reason || '').includes('합성 지표'));
+
+    const resBare = evaluatePureQuantAlgorithm(botRow, {
+      code: '005930',
+      name: '삼성전자',
+      market: 'KR',
+      current_price: 70000,
+      change_rate: 5.0,
+    });
+    assert.equal(resBare.shouldBuy, false, `${botId} must block bare stock missing indicators`);
+  }
+
+  // 3) toss_executor.py rejects missing quantity when orderAmount is absent (no silent default 1 share)
+  const pyOut = execFileSync(
+    'python3',
+    [
+      '-c',
+      `
+import sys
+sys.path.insert(0, 'backend/python')
+import toss_executor
+ex = toss_executor.TossPythonExecutor('.')
+try:
+    ex.execute_order({'symbol': '005930', 'side': 'BUY', 'orderType': 'MARKET', 'market': 'KR'})
+    raise AssertionError('Expected ValueError for missing quantity')
+except ValueError as err:
+    assert 'quantity' in str(err), err
+    print('OK_QUANTITY_REJECTED')
+`,
+    ],
+    { encoding: 'utf-8' }
+  );
+  assert.ok(pyOut.includes('OK_QUANTITY_REJECTED'));
+});
+
 
 
 

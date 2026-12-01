@@ -254,6 +254,10 @@ export async function executeProtectedRealOrder({
   } else if (resolvedQty !== null) {
     orderParams.quantity = resolvedQty;
   }
+  const resolvedFxRate = Number(exchangeRate || stock?.exchangeRate || 0);
+  if (Number.isFinite(resolvedFxRate) && resolvedFxRate > 0) {
+    orderParams.exchangeRate = resolvedFxRate;
+  }
   // [Antigravity-Comment] 토스/브리지 규약상 시장가(MARKET) 매도 주문 시 단가(price)를 0으로 명시해야 시장가 전량 청산으로 처리됨
   if (normSide === 'SELL' && orderType === 'MARKET') {
     orderParams.price = 0;
@@ -663,16 +667,23 @@ export class TradeService {
               });
               throw new Error(orderRes?.message || '미국 1주 온주 실전 매수 주문 실행 실패 (가용 예산 보존)');
             }
-            const fee = calculateOrderBuyFee(unitPriceKrw, targetStock.code, 'US');
+            const actualUnitPriceKrw = Number(orderRes.executionPrice) > 0
+              ? Math.round(Number(orderRes.executionPrice))
+              : unitPriceKrw;
+            const actualFilledQty = Number(orderRes.filledQty) > 0
+              ? Number(orderRes.filledQty)
+              : 1;
+            const actualTotalCostKrw = Math.round(actualUnitPriceKrw * actualFilledQty);
+            const fee = calculateOrderBuyFee(actualTotalCostKrw, targetStock.code, 'US');
             const orderNo = orderRes.orderId || `TORD_${Date.now()}`;
 
             // [Antigravity-Comment] 봇 가용 원화 재계산(`syncActiveRealBotsAvailableKrw`)에 즉시 반영되도록 메모리상 토스 잔고 캐시 선차감
             if (tossBal) {
-              const unitUsd = Number(priceInfo.currentPriceUsd || (unitPriceKrw / usdRate));
+              const unitUsd = Number(priceInfo.currentPriceUsd || (actualUnitPriceKrw / usdRate)) * actualFilledQty;
               if (tossBal.availableUsd !== undefined && Number(tossBal.availableUsd) >= unitUsd) {
                 tossBal.availableUsd = Math.max(0, parseFloat((Number(tossBal.availableUsd) - unitUsd).toFixed(2)));
               } else if (tossBal.availableCash !== undefined) {
-                tossBal.availableCash = Math.max(0, Number(tossBal.availableCash) - unitPriceKrw - fee);
+                tossBal.availableCash = Math.max(0, Number(tossBal.availableCash) - actualTotalCostKrw - fee);
               }
             }
 
@@ -686,12 +697,12 @@ export class TradeService {
                   stockName: targetStock.name,
                   orderNo,
                   posOrderNo: orderRes.orderId || `TPOS_${Date.now()}`,
-                  price: unitPriceKrw,
-                  qty: 1,
-                  amount: unitPriceKrw,
+                  price: actualUnitPriceKrw,
+                  qty: actualFilledQty,
+                  amount: actualTotalCostKrw,
                   buyFee: fee,
                   buyDate: nowIso,
-                  highestPrice: unitPriceKrw,
+                  highestPrice: actualUnitPriceKrw,
                   buyReason,
                 });
                 updateOrderIntentStatus(db, intent.clientOrderId, {
@@ -813,17 +824,24 @@ export class TradeService {
               throw new Error(orderRes?.message || '미국 소수점 실전 매수 주문 실행 실패 (가용 예산 보존)');
             }
 
-            const executionPrice = priceInfo.currentPrice;
-            // [Antigravity-Comment] 금액 주문 체결 수량은 원화 주문금액/현재가 비율을 소수점 6자리까지 반올림하여 추정 기록
-            const fractionalQty = parseFloat((targetKrw / executionPrice).toFixed(6));
-            const fee = calculateOrderBuyFee(targetKrw, targetStock.code, 'US');
+            const executionPrice = Number(orderRes.executionPrice) > 0
+              ? Math.round(Number(orderRes.executionPrice))
+              : priceInfo.currentPrice;
+            // [Antigravity-Comment] 브로커 실체결 수량이 있으면 우선 사용하고, 금액 주문 미확정 시 원화 주문금액/체결가 비율로 추정 기록
+            const fractionalQty = Number(orderRes.filledQty) > 0
+              ? parseFloat(Number(orderRes.filledQty).toFixed(6))
+              : parseFloat((targetKrw / executionPrice).toFixed(6));
+            const actualSpentKrw = Number(orderRes.executionPrice) > 0 && Number(orderRes.filledQty) > 0
+              ? Math.round(executionPrice * fractionalQty)
+              : targetKrw;
+            const fee = calculateOrderBuyFee(actualSpentKrw, targetStock.code, 'US');
             const orderNo = orderRes.orderId || `TORD_${Date.now()}`;
 
             if (tossBal) {
               if (tossBal.availableUsd !== undefined && Number(tossBal.availableUsd) >= targetUsd) {
                 tossBal.availableUsd = Math.max(0, parseFloat((Number(tossBal.availableUsd) - targetUsd).toFixed(2)));
               } else if (tossBal.availableCash !== undefined) {
-                tossBal.availableCash = Math.max(0, Number(tossBal.availableCash) - targetKrw - fee);
+                tossBal.availableCash = Math.max(0, Number(tossBal.availableCash) - actualSpentKrw - fee);
               }
             }
 
@@ -838,7 +856,7 @@ export class TradeService {
                   posOrderNo: orderRes.orderId || `TPOS_${Date.now()}`,
                   price: executionPrice,
                   qty: fractionalQty,
-                  amount: targetKrw,
+                  amount: actualSpentKrw,
                   buyFee: fee,
                   buyDate: nowIso,
                   highestPrice: executionPrice,
@@ -948,12 +966,18 @@ export class TradeService {
             throw new Error(orderRes?.message || '국내 1주 온주 실전 매수 주문 실행 실패 (가용 예산 보존)');
           }
 
-          const executionPrice = priceInfo.currentPrice;
-          const fee = calculateOrderBuyFee(totalCost, targetStock.code, 'KR');
+          const executionPrice = Number(orderRes.executionPrice) > 0
+            ? Math.round(Number(orderRes.executionPrice))
+            : priceInfo.currentPrice;
+          const actualBuyQty = Number(orderRes.filledQty) > 0
+            ? Number(orderRes.filledQty)
+            : buyQty;
+          const actualTotalCost = Math.round(executionPrice * actualBuyQty);
+          const fee = calculateOrderBuyFee(actualTotalCost, targetStock.code, 'KR');
           const orderNo = orderRes.orderId || `TORD_${Date.now()}`;
 
           if (tossBal && tossBal.availableCash !== undefined) {
-            tossBal.availableCash = Math.max(0, Number(tossBal.availableCash) - totalCost - fee);
+            tossBal.availableCash = Math.max(0, Number(tossBal.availableCash) - actualTotalCost - fee);
           }
 
           try {
@@ -966,8 +990,8 @@ export class TradeService {
                 orderNo,
                 posOrderNo: orderRes.orderId || `TPOS_${Date.now()}`,
                 price: executionPrice,
-                qty: buyQty,
-                amount: totalCost,
+                qty: actualBuyQty,
+                amount: actualTotalCost,
                 buyFee: fee,
                 buyDate: nowIso,
                 highestPrice: executionPrice,

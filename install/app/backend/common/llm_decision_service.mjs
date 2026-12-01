@@ -1061,11 +1061,14 @@ export class LLMDecisionService {
 
         try {
           resp = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${geminiApiKey}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`,
             {
               method: 'POST',
               signal: controller.signal,
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': geminiApiKey,
+              },
               body: JSON.stringify({
                 contents: [{ parts: [{ text: optimizedPrompt }] }],
                 generationConfig: {

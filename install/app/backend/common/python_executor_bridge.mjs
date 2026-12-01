@@ -15,6 +15,7 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getBrokerAccountMode } from '../config/env.mjs';
 
 // [Antigravity-Comment] 현재 ESM 파일 경로 및 프로젝트 루트 디렉터리 계산 (common/ -> backend/ -> root)
 const __filename = fileURLToPath(import.meta.url);
@@ -65,9 +66,9 @@ export class PythonExecutorBridge {
 
       const pythonBin = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
 
-      // [Antigravity-Comment] 3.3 명시적 15초 타임아웃(maxBuffer 10MB) 및 서브프로세스 좀비화 방지
+      // [Antigravity-Comment] 3.3 명시적 25초 타임아웃(Python 내부 인증 6s + 계좌 8s + 주문 10s 합산 초과 보장) 및 좀비화 방지
       const child = execFile(pythonBin, args, {
-        timeout: 15000,
+        timeout: 25000,
         killSignal: 'SIGTERM',
         maxBuffer: 10 * 1024 * 1024,
       }, (error, stdout, stderr) => {
@@ -90,7 +91,7 @@ export class PythonExecutorBridge {
             lowerMsg.includes('connection aborted');
           const isAmbiguousTimeout = isTimeout || isNetworkAmbiguous;
           if (isTimeout) {
-            errMsg = `Python 프로세스 실행 타임아웃(15000ms 초과)으로 안전하게 강제 종료되었습니다.`;
+            errMsg = `Python 프로세스 실행 타임아웃(25000ms 초과)으로 안전하게 강제 종료되었습니다.`;
           }
           if (stdout) {
             try {
@@ -131,6 +132,9 @@ export class PythonExecutorBridge {
    * @returns {Promise<object>} 브로커 주문/체결 응답 결과
    */
   async executeOrder(orderParams) {
+    if (getBrokerAccountMode(this.projectRoot) === 'VIRTUAL') {
+      throw new Error('[ACCOUNT_MODE_VIRTUAL] 현재 환경설정의 매매 기본 모드가 가상매매(VIRTUAL)로 설정되어 실전 주문이 차단되었습니다.');
+    }
     return this.runCommand('order', orderParams);
   }
 

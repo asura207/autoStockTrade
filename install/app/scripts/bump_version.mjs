@@ -80,5 +80,23 @@ updatePackageJson(rootPkgPath);
 updatePackageJson(frontPkgPath);
 updatePackageJson(installPkgPath);
 
+// 5. README.md 버전 배지 동기화
+const readmePath = path.join(ROOT_DIR, 'README.md');
+if (fs.existsSync(readmePath)) {
+  try {
+    const readmeRaw = fs.readFileSync(readmePath, 'utf-8');
+    const updatedReadme = readmeRaw.replace(
+      /Version-v[0-9]+\.[0-9]+\.[0-9]+-orange\.svg/g,
+      `Version-v${targetVersion}-orange.svg`
+    );
+    if (updatedReadme !== readmeRaw) {
+      fs.writeFileSync(readmePath, updatedReadme, 'utf-8');
+    }
+    console.log(`✅ [OK] README.md badge -> v${targetVersion}`);
+  } catch (e) {
+    console.error(`❌ [Error] README.md:`, e.message);
+  }
+}
+
 console.log(`\n🎉 버전이 v${targetVersion} 으로 성공적으로 업데이트되었습니다.`);
 console.log(`📌 history.md에 v${targetVersion} 변경 내역을 작성한 후 Git 커밋을 진행하세요.\n`);

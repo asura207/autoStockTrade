@@ -21,7 +21,7 @@
  * - 모니터링·알림: `notification_service.mjs`, `metrics_collector.mjs`, `event_bus.mjs`, `log_rotator.mjs`
  */
 import path from 'node:path';
-import { PROJECT_ROOT, env } from '../config/env.mjs';
+import { PROJECT_ROOT, env, getBrokerAccountMode } from '../config/env.mjs';
 import { getDb, runTransaction, safeNum } from '../db/index.mjs';
 import { syncPgToSqliteBackup } from '../db/pg_sync.mjs';
 import {
@@ -1248,7 +1248,9 @@ export class SchedulerService {
         try {
           // [Antigravity-Comment] 미국 종목 시세를 배치 선조회하여 개별 getCurrentPrice 호출 시 캐시 적중률 향상
           await tossClient.getMultiplePrices(usCandidateStocks.map((s) => s.code));
-        } catch (e) {}
+        } catch (e) {
+          console.warn('[SchedulerService] 미국 종목 배치 시세 선조회 경고:', e?.message || e);
+        }
       }
 
       for (const stock of ALL_CANDIDATE_STOCKS) {
@@ -1257,7 +1259,9 @@ export class SchedulerService {
           const pInfo = isUs ? await tossClient.getCurrentPrice(stock.code) : await kiwoomClient.getCurrentPrice(stock.code);
           const enrichedQuote = await MarketService.buildEnrichedQuote(stock, pInfo);
           rawCandidateQuotes.push(enrichedQuote);
-        } catch (e) {}
+        } catch (e) {
+          console.warn(`[SchedulerService] 시세/지표 조회 실패 스킵 (${stock.code}):`, e?.message || e);
+        }
       }
 
       // ALL_CANDIDATE_STOCKS 외에 TOSS_SYNC 등으로 편입된 미청산 실전/가상 보유 종목도 시세 및 기술적 청산 지표를 생성
@@ -1470,7 +1474,7 @@ export class SchedulerService {
 
       const heldCodes = db.prepare("SELECT stock_code FROM bot_positions WHERE bot_id = ? AND trade_mode = 'VIRTUAL' AND status = 'OPEN'").all(bot.bot_id).map((p) => p.stock_code);
       const pool = candidateQuotes.filter((c) => {
-        if (!c || c.isMock) return false;
+        if (!c || c.isMock || c.isSyntheticCandles) return false;
         if (heldCodes.includes(c.code)) return false;
         if (c.market === 'KR' && (krHalt || krBlacklist.includes(c.code))) return false;
         if (c.market === 'US' && (usHalt || usBlacklist.includes(c.code))) return false;
@@ -1923,6 +1927,13 @@ export class SchedulerService {
     allBots = null
   ) {
     const nowIso = new Date().toISOString();
+    if (getBrokerAccountMode() === 'VIRTUAL') {
+      const vModeMsg = '[🧪 가상매매 전용 모드] 환경설정 매매 기본 모드가 가상매매(VIRTUAL)로 설정되어 실전 주문이 보류 중입니다';
+      for (const rb of activeRealBots || []) {
+        updateRealBotIdleStatus(db, rb, vModeMsg, nowIso, { force: true });
+      }
+      return { exitCount: 0, exitEvents: [], entryCount: 0, entryEvents: [], skippedByAccountMode: true };
+    }
     const tossBal = await tossClient.getAccountBalance();
     const usMarket = await tossClient.getUsMarketStatus();
     const resolvedAllBots = Array.isArray(allBots) && allBots.length > 0
@@ -2167,7 +2178,10 @@ async function executeDefaultPriorityRealBuy({
           continue;
         }
         reservedSymbolsInCycle.add(stock.code);
-        const fee = calculateOrderBuyFee(unitPrice, stock.code, 'KR');
+        const filledPrice = Number(orderRes.executionPrice) > 0 ? Math.round(Number(orderRes.executionPrice)) : unitPrice;
+        const filledQty = Number(orderRes.filledQty) > 0 ? Math.max(1, Math.round(Number(orderRes.filledQty))) : 1;
+        const filledAmt = filledPrice * filledQty;
+        const fee = calculateOrderBuyFee(filledAmt, stock.code, 'KR');
         const orderId = orderRes.orderId || `TORD_${Date.now()}`;
         const botLogPrefix = gate.regime === 'FALLBACK_PURE_QUANT'
           ? '[🐍 Python 실전매수(Fallback 50%)]'
@@ -2181,17 +2195,17 @@ async function executeDefaultPriorityRealBuy({
               stockCode: stock.code,
               stockName: stock.name,
               orderNo: orderId,
-              price: unitPrice,
-              qty: 1,
-              amount: unitPrice,
+              price: filledPrice,
+              qty: filledQty,
+              amount: filledAmt,
               buyFee: fee,
               buyDate: nowIso,
-              highestPrice: unitPrice,
+              highestPrice: filledPrice,
               buyReason: execReason,
             });
 
-            const deductCost = unitPrice + fee;
-            const buyStatusMsg = `${botLogPrefix} ${stock.name} (${unitPrice.toLocaleString()}원, ${quantSig.score}점)`;
+            const deductCost = filledAmt + fee;
+            const buyStatusMsg = `${botLogPrefix} ${stock.name} (${filledPrice.toLocaleString()}원, ${quantSig.score}점)`;
             db.prepare(`
               UPDATE bots
               SET real_available_krw = CASE WHEN COALESCE(real_available_krw, 0) > ? THEN COALESCE(real_available_krw, 0) - ? ELSE 0 END,
@@ -2218,8 +2232,9 @@ async function executeDefaultPriorityRealBuy({
             });
           });
           try {
-            db.prepare("UPDATE ai_trade_decisions SET execution_status = 'EXECUTED_REAL', order_no = ? WHERE id = (SELECT id FROM ai_trade_decisions WHERE symbol = ? ORDER BY id DESC LIMIT 1)")
-              .run(orderId, stock.code);
+            const recentCutoffIso = new Date(nowMs - 2 * 60 * 60 * 1000).toISOString();
+            db.prepare("UPDATE ai_trade_decisions SET execution_status = 'EXECUTED_REAL', order_no = ? WHERE id = (SELECT id FROM ai_trade_decisions WHERE symbol = ? AND created_at >= ? ORDER BY id DESC LIMIT 1)")
+              .run(orderId, stock.code, recentCutoffIso);
           } catch (_) {}
         } catch (txErr) {
           updateOrderIntentStatus(db, intent.clientOrderId, {
@@ -2405,7 +2420,10 @@ async function executeDefaultPriorityRealBuy({
           continue;
         }
         reservedSymbolsInCycle.add(stock.code);
-        const fee = calculateOrderBuyFee(unitPriceKrw, stock.code, 'US');
+        const filledPriceKrw = Number(orderRes.executionPrice) > 0 ? Math.round(Number(orderRes.executionPrice)) : unitPriceKrw;
+        const filledQtyUs = Number(orderRes.filledQty) > 0 ? Number(orderRes.filledQty) : 1;
+        const filledAmtKrw = Math.round(filledPriceKrw * filledQtyUs);
+        const fee = calculateOrderBuyFee(filledAmtKrw, stock.code, 'US');
         const orderId = orderRes.orderId || `TORD_${Date.now()}`;
         const botLogPrefix = gate.regime === 'FALLBACK_PURE_QUANT'
           ? '[🐍 Python 실전매수(Fallback 50%)]'
@@ -2419,16 +2437,16 @@ async function executeDefaultPriorityRealBuy({
               stockCode: stock.code,
               stockName: stock.name,
               orderNo: orderId,
-              price: unitPriceKrw,
-              qty: 1,
-              amount: unitPriceKrw,
+              price: filledPriceKrw,
+              qty: filledQtyUs,
+              amount: filledAmtKrw,
               buyFee: fee,
               buyDate: nowIso,
-              highestPrice: unitPriceKrw,
+              highestPrice: filledPriceKrw,
               buyReason: execReason,
             });
 
-            const deductCost = unitPriceKrw + fee;
+            const deductCost = filledAmtKrw + fee;
             const buyStatusMsg = `${botLogPrefix} 미국 1주: ${stock.name} ($${unitPriceUsd}, ${quantSig.score}점)`;
             db.prepare(`
               UPDATE bots
@@ -2456,8 +2474,9 @@ async function executeDefaultPriorityRealBuy({
             });
           });
           try {
-            db.prepare("UPDATE ai_trade_decisions SET execution_status = 'EXECUTED_REAL', order_no = ? WHERE id = (SELECT id FROM ai_trade_decisions WHERE symbol = ? ORDER BY id DESC LIMIT 1)")
-              .run(orderId, stock.code);
+            const recentCutoffIso = new Date(nowMs - 2 * 60 * 60 * 1000).toISOString();
+            db.prepare("UPDATE ai_trade_decisions SET execution_status = 'EXECUTED_REAL', order_no = ? WHERE id = (SELECT id FROM ai_trade_decisions WHERE symbol = ? AND created_at >= ? ORDER BY id DESC LIMIT 1)")
+              .run(orderId, stock.code, recentCutoffIso);
           } catch (_) {}
         } catch (txErr) {
           updateOrderIntentStatus(db, intent.clientOrderId, {
@@ -2685,9 +2704,16 @@ async function executeDefaultPriorityRealBuy({
         continue;
       }
       reservedSymbolsInCycle.add(stock.code);
-      const unitPriceKrw = Number(priceInfo.currentPrice || stock.current_price || 1);
-      const fractionalQty = parseFloat((targetKrw / unitPriceKrw).toFixed(6));
-      const fee = calculateOrderBuyFee(targetKrw, stock.code, 'US');
+      const unitPriceKrw = Number(orderRes.executionPrice) > 0
+        ? Math.round(Number(orderRes.executionPrice))
+        : Number(priceInfo.currentPrice || stock.current_price || 1);
+      const fractionalQty = Number(orderRes.filledQty) > 0
+        ? parseFloat(Number(orderRes.filledQty).toFixed(6))
+        : parseFloat((targetKrw / unitPriceKrw).toFixed(6));
+      const actualCostKrw = (Number(orderRes.filledQty) > 0 && Number(orderRes.executionPrice) > 0)
+        ? Math.max(1, Math.round(unitPriceKrw * fractionalQty))
+        : targetKrw;
+      const fee = calculateOrderBuyFee(actualCostKrw, stock.code, 'US');
       const orderId = orderRes.orderId || `TORD_${Date.now()}`;
       const botLogPrefix = gate.regime === 'FALLBACK_PURE_QUANT'
         ? '[🐍 Python 실전매수(Fallback 50%)]'
@@ -2703,14 +2729,14 @@ async function executeDefaultPriorityRealBuy({
             orderNo: orderId,
             price: unitPriceKrw,
             qty: fractionalQty,
-            amount: targetKrw,
+            amount: actualCostKrw,
             buyFee: fee,
             buyDate: nowIso,
             highestPrice: unitPriceKrw,
             buyReason: execReason,
           });
 
-          const deductCost = targetKrw + fee;
+          const deductCost = actualCostKrw + fee;
           const buyStatusMsg = `${botLogPrefix} 미국 소수점: ${stock.name} $${targetUsd.toFixed(2)} (${fractionalQty}주, ${quantSig.score}점)`;
           db.prepare(`
             UPDATE bots
@@ -2738,8 +2764,9 @@ async function executeDefaultPriorityRealBuy({
           });
         });
         try {
-          db.prepare("UPDATE ai_trade_decisions SET execution_status = 'EXECUTED_REAL', order_no = ? WHERE id = (SELECT id FROM ai_trade_decisions WHERE symbol = ? ORDER BY id DESC LIMIT 1)")
-            .run(orderId, stock.code);
+          const recentCutoffIso = new Date(nowMs - 2 * 60 * 60 * 1000).toISOString();
+          db.prepare("UPDATE ai_trade_decisions SET execution_status = 'EXECUTED_REAL', order_no = ? WHERE id = (SELECT id FROM ai_trade_decisions WHERE symbol = ? AND created_at >= ? ORDER BY id DESC LIMIT 1)")
+            .run(orderId, stock.code, recentCutoffIso);
         } catch (_) {}
       } catch (txErr) {
         updateOrderIntentStatus(db, intent.clientOrderId, {
@@ -3168,7 +3195,8 @@ export async function runRealTradingTrackWithSoftRouting({
       } catch (_) {}
 
       try {
-        db.prepare("UPDATE ai_trade_decisions SET execution_status = 'EXECUTED_REAL_SELL' WHERE id = (SELECT id FROM ai_trade_decisions WHERE symbol = ? ORDER BY id DESC LIMIT 1)").run(pos.stock_code);
+        const sellDecisionCutoffIso = new Date((Date.parse(nowIso) || Date.now()) - 2 * 60 * 60 * 1000).toISOString();
+        db.prepare("UPDATE ai_trade_decisions SET execution_status = 'EXECUTED_REAL_SELL' WHERE id = (SELECT id FROM ai_trade_decisions WHERE symbol = ? AND created_at >= ? ORDER BY id DESC LIMIT 1)").run(pos.stock_code, sellDecisionCutoffIso);
       } catch (_) {}
 
       if (!executeRealSellOrder) {

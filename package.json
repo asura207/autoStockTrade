@@ -1,7 +1,7 @@
 {
   "name": "auto-stock-trader",
-  "version": "0.0.14",
-  "description": "KIS Open API Korean Stock Multi-Strategy Auto & Paper Trading System",
+  "version": "0.0.15",
+  "description": "Kiwoom (Quotes) x Toss (Orders) Hybrid KR/US AI Quant Auto & Virtual Trading System",
   "type": "module",
   "main": "backend/node_server.mjs",
   "scripts": {
@@ -11,8 +11,8 @@
     "test:pg": "node scripts/test_pg_smoke.mjs"
   },
   "keywords": [
-    "kis",
-    "korean-investment",
+    "kiwoom",
+    "toss-invest",
     "quant",
     "stock-trading",
     "paper-trading",

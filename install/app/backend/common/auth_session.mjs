@@ -65,6 +65,55 @@ export function timingSafeEqualText(a, b) {
   return crypto.timingSafeEqual(da, db);
 }
 
+const SCRYPT_PREFIX = 'scrypt$';
+
+/**
+ * [Antigravity-Comment]
+ * 저장된 패스코드 문자열이 `scrypt$<saltHex>$<derivedHex>` 해시 포맷인지 판별합니다.
+ */
+export function isHashedPasscode(val) {
+  return /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{64}$/i.test(String(val ?? '').trim());
+}
+
+/**
+ * [Antigravity-Comment]
+ * 평문 입장 코드를 16바이트 랜덤 솔트 기반 `crypto.scryptSync` 해시 문자열(`scrypt$<salt>$<hash>`)로 변환합니다.
+ * 이미 해시된 문자열이 전달되면 이중 해싱하지 않고 그대로 반환합니다.
+ */
+export function hashGatePasscode(plain) {
+  const trimmed = String(plain ?? '').trim();
+  if (!trimmed) throw new Error('입장 코드가 비어 있습니다.');
+  if (isHashedPasscode(trimmed)) return trimmed;
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(trimmed, Buffer.from(salt, 'hex'), 32).toString('hex');
+  return `${SCRYPT_PREFIX}${salt}$${derived}`;
+}
+
+/**
+ * [Antigravity-Comment]
+ * 사용자 입력 입장 코드(`inputCode`)를 저장된 패스코드(`storedValue`: scrypt 해시 또는 레거시 평문)와 상수 시간 비교합니다.
+ */
+export function verifyGatePasscode(inputCode, storedValue) {
+  const input = String(inputCode ?? '').trim();
+  const stored = String(storedValue ?? '').trim();
+  if (!input || !stored) return false;
+  if (isHashedPasscode(stored)) {
+    const [, saltHex, hashHex] = stored.split('$');
+    const actualBuf = crypto.scryptSync(input, Buffer.from(saltHex, 'hex'), 32);
+    const expectedBuf = Buffer.from(hashHex, 'hex');
+    return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+  }
+  return timingSafeEqualText(input, stored);
+}
+
+/**
+ * [Antigravity-Comment]
+ * 현재 유효 패스코드(해시 또는 평문)가 초기 기본값(`'coin'`)인지 판별합니다.
+ */
+export function isDefaultGatePasscode(storedValue) {
+  return verifyGatePasscode('coin', storedValue);
+}
+
 /**
  * [Antigravity-Comment]
  * 입장 코드 변경 시 기존에 발급된 모든 세션 토큰을 즉시 무효화하기 위한 버전 태그를 생성합니다.

@@ -404,7 +404,8 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
   const validInputCandles = Array.isArray(candles)
     ? candles.filter((c) => c && Number.isFinite(Number(c.close)) && Number(c.close) > 0)
     : [];
-  const candleList = validInputCandles.length >= 20
+  const usedSyntheticCandles = validInputCandles.length < 20;
+  const candleList = !usedSyntheticCandles
     ? validInputCandles.map((c) => {
         const cl = Number(c.close);
         const op = Number.isFinite(Number(c.open)) && Number(c.open) > 0 ? Number(c.open) : cl;
@@ -502,6 +503,9 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
 
   return {
     ...safeStock,
+    isSyntheticCandles: safeStock.isSyntheticCandles !== undefined
+      ? Boolean(safeStock.isSyntheticCandles)
+      : usedSyntheticCandles,
     candles: Array.isArray(safeStock.candles) && safeStock.candles.length >= 20 ? safeStock.candles : candleList,
     current_price: effectivePrice,
     price: effectivePrice,

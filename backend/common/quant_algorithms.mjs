@@ -100,12 +100,31 @@ export function computeMarketBreadth(quotes, minSample = 5) {
  * - 반환값: `{ shouldBuy: boolean, score: number, reason: string }` (부수효과 없음)
  */
 export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
-  // 오프라인/모의 폴백 시세(`isMock: true`)나 0 이하의 비정상 가격에서는 매수 진입을 원천 차단
+  // 오프라인/모의 폴백 시세(`isMock: true`), 합성 캔들(`isSyntheticCandles: true`) 또는 0 이하 비정상 가격에서는 매수 진입 원천 차단
   if (!stock || stock.isMock) {
     return { shouldBuy: false, score: 0, reason: '모의/오프라인 폴백 시세 진입 차단' };
   }
+  if (stock.isSyntheticCandles && !options?.allowSynthetic) {
+    return { shouldBuy: false, score: 0, reason: '유효 일봉 캔들 부족(합성 지표) 진입 차단' };
+  }
   const price = finiteOr(stock.current_price || stock.price || stock.currentPrice, 0);
   if (price <= 0) return { shouldBuy: false, score: 0, reason: '유효 시세 없음' };
+
+  // 필수 보조지표 및 20봉 이상 유효 캔들이 모두 누락된 원시 객체에서는 추정값 기반 오신호 방지를 위해 진입 차단
+  const hasRealCandles = Array.isArray(stock.candles) && stock.candles.length >= 20;
+  const hasExplicitIndicators =
+    stock.ma20 !== undefined ||
+    stock.rsi14 !== undefined ||
+    stock.vwap !== undefined ||
+    stock.prev_range !== undefined ||
+    stock.bbLower !== undefined ||
+    stock.macdLine !== undefined ||
+    stock.supertrendUpper !== undefined ||
+    stock.tenkan !== undefined ||
+    stock.kcUpper !== undefined;
+  if (!hasRealCandles && !hasExplicitIndicators) {
+    return { shouldBuy: false, score: 0, reason: '필수 기술적 보조지표 누락 진입 차단' };
+  }
 
   const cfg = parseBotConfig(bot);
   const changePct = finiteOr(stock.change_pct ?? stock.changeRate ?? stock.changePercent, 0);

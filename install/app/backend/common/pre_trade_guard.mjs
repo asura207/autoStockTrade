@@ -26,6 +26,7 @@
 
 import crypto from 'node:crypto';
 import { getDb } from '../db/index.mjs';
+import { getBrokerAccountMode } from '../config/env.mjs';
 import { isUsSymbol, calculateOrderSellCosts, closeTradeAndPosition } from './trade_ledger.mjs';
 import { updateOrderIntentStatus } from './risk_guard.mjs';
 import { NotificationService } from './notification_service.mjs';
@@ -1336,6 +1337,14 @@ export function validatePreTradeOrder({
     });
     return { allowed: false, ruleCode, reason };
   };
+
+  // [규칙 0] 매매 기본 모드(account_mode) 검증 — 가상매매(VIRTUAL) 설정 시 모든 실전 브로커 주문 차단
+  if (getBrokerAccountMode() === 'VIRTUAL') {
+    return block(
+      'ACCOUNT_MODE_VIRTUAL',
+      `[${sym || 'ORDER'} ${normSide}] 현재 매매 기본 모드가 가상매매(VIRTUAL)로 설정되어 실전 주문이 차단되었습니다.`
+    );
+  }
 
   // [규칙 1] In-Flight 이중 주문 락 검사 (BUY & SELL 공통 — 이미 주문 진행 중이면 차단)
   if (!skipInFlightCheck && sym) {
