@@ -13,6 +13,8 @@ const {
   buildMonthlyDateChunks,
   isOverseasDividendRecord,
   normalizeOverseasDividendItems,
+  buildShareLedgerByTicker,
+  enrichDividendSharesAndDps,
   KiwoomClient,
 } = await import('../backend/common/kiwoom_client.mjs');
 const {
@@ -499,4 +501,79 @@ test('5. KiwoomClient.fetchOverseasDividendHistory: cont-yn 연속조회·401 �
     globalThis.fetch = origFetch;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('6. 키움 유가잔고 원장(tp=2,3) 및 배당 주기 검증으로 TSLY 반올림 오차(701->700) 및 JEPQ 전월 배당 오매칭(728->614) 차단 검증', async () => {
+  const ledgerByTicker = buildShareLedgerByTicker([
+    // TSLY: 2025-12-02 1:5 액면병합 (3,500주 -> 700주)
+    { _tp: '2', trde_dt: '20251202', trde_no: '1', stk_cd: 'TSLY', rmrk_nm: '액면병합출고', trde_qty_jwa_cnt: '3,500', vlbl_nowrm: '' },
+    { _tp: '2', trde_dt: '20251202', trde_no: '2', stk_cd: 'TSLY', rmrk_nm: '액면분할병합입고', trde_qty_jwa_cnt: '700', vlbl_nowrm: '700' },
+    // JEPQ: 기존 613주 -> 2026-11-30(결제 2026-12-02) 1주 매수로 614주
+    { _tp: '3', trde_dt: '20250825', cntr_dt: '20250821', trde_no: '1', stk_cd: 'JEPQ', rmrk_nm: '매수', trde_qty_jwa_cnt: '3', vlbl_nowrm: '613' },
+    { _tp: '3', trde_dt: '20261202', cntr_dt: '20261130', trde_no: '1', stk_cd: 'JEPQ', rmrk_nm: '매수', trde_qty_jwa_cnt: '1', vlbl_nowrm: '614' },
+    // XDTE: 배당락일(2026-07-16) 당일 매수분(cntr_dt=2026-07-16 -> 100주)은 직전 배당(pay_date=2026-07-20) 수량(99주)에서 제외되어야 함
+    { _tp: '3', trde_dt: '20260710', cntr_dt: '20260708', trde_no: '1', stk_cd: 'XDTE', rmrk_nm: '매수', trde_qty_jwa_cnt: '1', vlbl_nowrm: '99' },
+    { _tp: '3', trde_dt: '20260718', cntr_dt: '20260716', trde_no: '1', stk_cd: 'XDTE', rmrk_nm: '매수', trde_qty_jwa_cnt: '1', vlbl_nowrm: '100' },
+  ]);
+
+  // Yahoo가 배당단가를 소수점 3자리로 반올림하고, JEPQ 12월 배당(2026-12-01)은 아직 미등재된 상황 재현
+  const dividendEventsByTicker = new Map([
+    [
+      'TSLY',
+      [
+        { ts: Date.parse('2026-11-19T00:00:00Z'), iso: '2026-11-19', amount: 0.231 }, // 실제 $0.2313
+        { ts: Date.parse('2026-11-27T00:00:00Z'), iso: '2026-11-27', amount: 0.182 }, // 실제 $0.1816
+      ],
+    ],
+    [
+      'JEPQ',
+      [
+        { ts: Date.parse('2026-09-01T00:00:00Z'), iso: '2026-09-01', amount: 0.683 },
+        { ts: Date.parse('2026-10-01T00:00:00Z'), iso: '2026-10-01', amount: 0.567 },
+        { ts: Date.parse('2026-11-02T00:00:00Z'), iso: '2026-11-02', amount: 0.54 }, // 12월 배당 미등재 상태
+      ],
+    ],
+    [
+      'XDTE',
+      [
+        { ts: Date.parse('2026-07-16T00:00:00Z'), iso: '2026-07-16', amount: 0.166 },
+      ],
+    ],
+  ]);
+
+  const sampleItems = [
+    { ticker: 'TSLY', pay_date: '2025-12-01', shares: 0, dividend_per_share: 0, gross_amount: 334.6 },
+    { ticker: 'TSLY', pay_date: '2026-11-23', shares: 0, dividend_per_share: 0, gross_amount: 161.91 },
+    { ticker: 'TSLY', pay_date: '2026-11-30', shares: 0, dividend_per_share: 0, gross_amount: 127.12 },
+    { ticker: 'JEPQ', pay_date: '2026-11-05', shares: 0, dividend_per_share: 0, gross_amount: 330.54 },
+    { ticker: 'JEPQ', pay_date: '2026-12-04', shares: 0, dividend_per_share: 0, gross_amount: 393.21 },
+    { ticker: 'XDTE', pay_date: '2026-07-20', shares: 0, dividend_per_share: 0, gross_amount: 16.44 },
+  ];
+
+  await enrichDividendSharesAndDps(sampleItems, { ledgerByTicker, dividendEventsByTicker });
+
+  // 병합 전(3,500주) 및 병합 후(700주) 정확히 복원 (701주/698주 오차 차단)
+  assert.equal(sampleItems[0].shares, 3500);
+  assert.equal(sampleItems[0].dividend_per_share, 0.0956);
+  assert.equal(sampleItems[1].shares, 700);
+  assert.equal(sampleItems[1].dividend_per_share, 0.2313);
+  assert.equal(sampleItems[2].shares, 700);
+  assert.equal(sampleItems[2].dividend_per_share, 0.1816);
+
+  // JEPQ: 11월 613주(612주 오차 차단), 12월 614주(전월 $0.54 오매칭으로 인한 728주 오차 차단)
+  assert.equal(sampleItems[3].shares, 613);
+  assert.equal(sampleItems[3].dividend_per_share, 0.5392);
+  assert.equal(sampleItems[4].shares, 614);
+  assert.equal(sampleItems[4].dividend_per_share, 0.6404);
+
+  // XDTE: 배당락일 당일 체결분 제외, 99주 정확히 반영
+  assert.equal(sampleItems[5].shares, 99);
+  assert.equal(sampleItems[5].dividend_per_share, 0.1661);
+
+  // 원장 미제공(Yahoo 단독 폴백) 시에도 월배당 종목이 32일 전 전월 배당을 재사용해 728주로 부풀리지 않는지 검증
+  const fallbackOnlyItems = [
+    { ticker: 'JEPQ', pay_date: '2026-12-04', shares: 0, dividend_per_share: 0, gross_amount: 393.21 },
+  ];
+  await enrichDividendSharesAndDps(fallbackOnlyItems, { ledgerByTicker: null, dividendEventsByTicker });
+  assert.equal(fallbackOnlyItems[0].shares, 0);
 });
