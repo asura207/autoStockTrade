@@ -817,3 +817,76 @@ export function calculateDynamicPositionSize(bot, arg2, arg3, arg4, regimeMultip
   );
   return Math.floor(Number(availableKrw) * finalFraction);
 }
+
+/**
+ * [Antigravity-Comment]
+ * 미국 데이마켓·프리마켓·애프터마켓(정규장 외 시간외 구간) 유동성·호가 스프레드 방어 및 허수 돌파 필터
+ * - 호가 스프레드(`(ask - bid) / mid * 100`)가 허용치(`us_extended_max_spread_pct`, 기본 0.45%)를 초과하면 신규 매수 차단
+ * - 데이마켓($50,000) / 프리·애프터마켓($100,000) 최소 거래대금 미달 시 차단
+ * - `BREAKOUT` 전략군 및 `VWAP_STOCH_SCALP` 초단타 봇은 시간외 진입 점수 컷오프를 88점 이상으로 상향(+6점 가드레일)
+ *
+ * @param {object} bot - 대상 봇 레코드
+ * @param {object} stock - 시세/지표 객체
+ * @param {object} usSession - `getUsMarketSessionStatus()` 결과 객체
+ * @param {object} quantSig - `evaluatePureQuantAlgorithm()` 시그널 결과
+ * @param {object} [settings={}] - `us_extended_max_spread_pct` 등 설정값
+ * @returns {{ passed: boolean, sizeMultiplier: number, reason: string }}
+ */
+export function validateUsExtendedLiquidity(bot, stock, usSession, quantSig, settings = {}) {
+  if (!usSession?.isExtended) {
+    return { passed: true, sizeMultiplier: 1.0, reason: '정규장 유동성 정상' };
+  }
+
+  const usdRate = Number(stock?.exchangeRate || 1345);
+  const priceUsd = Number(stock?.currentPriceUsd || stock?.current_price_usd || 0) ||
+    (Number(stock?.current_price || stock?.price || 0) > 0 && usdRate > 0
+      ? Number(stock?.current_price || stock?.price || 0) / (Number(stock?.current_price || stock?.price || 0) > 10000 ? usdRate : 1)
+      : 0);
+  const ask = Number(stock?.ask_price_usd || stock?.ask_price || stock?.ask || 0);
+  const bid = Number(stock?.bid_price_usd || stock?.bid_price || stock?.bid || 0);
+  const maxSpreadPct = Number(settings.us_extended_max_spread_pct ?? 0.45);
+
+  // 1) 호가 스프레드 과다 차단 (슬리피지 방어)
+  if (ask > 0 && bid > 0 && ask >= bid) {
+    const mid = (ask + bid) / 2;
+    const spreadPct = ((ask - bid) / mid) * 100;
+    if (spreadPct > maxSpreadPct) {
+      return {
+        passed: false,
+        sizeMultiplier: 0,
+        reason: `[시간외스프레드차단] 호가 스프레드 ${spreadPct.toFixed(2)}% > 허용치 ${maxSpreadPct}%`,
+      };
+    }
+  }
+
+  // 2) 데이마켓/시간외 최소 거래대금 필터 (허수 호가 방어)
+  const tradingValueUsd = Number(stock?.trading_value_usd || (Number(stock?.volume || 0) * priceUsd));
+  const minValueUsd = usSession.session === 'US_DAY_MARKET' ? 50000 : 100000;
+  if (tradingValueUsd > 0 && tradingValueUsd < minValueUsd) {
+    return {
+      passed: false,
+      sizeMultiplier: 0,
+      reason: `[시간외유동성부족] 거래대금 $${Math.round(tradingValueUsd).toLocaleString()} < 기준 $${minValueUsd.toLocaleString()}`,
+    };
+  }
+
+  // 3) 돌파형(BREAKOUT) 및 초단타(VWAP_STOCH_SCALP) 봇의 데이마켓 허수 돌파 방어
+  const family = getBotStrategyFamily(bot);
+  const isBreakoutOrScalp =
+    family === 'BREAKOUT' || String(bot?.strategy_type || '').toUpperCase() === 'VWAP_STOCH_SCALP';
+
+  if (isBreakoutOrScalp && Number(quantSig?.score || 0) < 88) {
+    return {
+      passed: false,
+      sizeMultiplier: 0,
+      reason: `[데이마켓허수방어] ${bot?.nickname || bot?.bot_id || 'BOT'} 시간외 진입 점수(${quantSig?.score ?? 0}) < 88점 보류`,
+    };
+  }
+
+  const sizeMultiplier = Number(usSession.sizeMultiplier || settings.us_extended_size_multiplier || 0.65);
+  return {
+    passed: true,
+    sizeMultiplier,
+    reason: `[${usSession.label || usSession.session}] 유동성 검증 통과 (비중 ${(sizeMultiplier * 100).toFixed(0)}%)`,
+  };
+}

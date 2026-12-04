@@ -1472,7 +1472,23 @@ const WEEKLY_ROTATION_DEFAULT_SETTINGS = [
 
 /**
  * [Antigravity-Comment]
- * `system_settings` 테이블에 주간 로테이션 기본 설정 키가 없을 때만 삽입(`ON CONFLICT DO NOTHING`)합니다.
+ * 미국 23시간 거래(데이·프리·정규·애프터마켓) 및 한·미 시장별 포지션 슬롯 분리 기본 설정 목록입니다.
+ */
+const US_23H_DEFAULT_SETTINGS = [
+  { key: 'us_23h_trading_enabled', value: 'true' },
+  { key: 'us_allow_ats_only_buy', value: 'false' },         // 10:00~11:00 KST (20:00~21:00 ET) 대체거래소 단독 구간 신규 매수 여부
+  { key: 'us_extended_max_spread_pct', value: '0.45' },     // 데이/프리/애프터마켓 최대 허용 호가 스프레드(%)
+  { key: 'us_extended_limit_buffer_pct', value: '0.35' },   // 지정가 호가 버퍼(%)
+  { key: 'us_extended_size_multiplier', value: '0.65' },    // 데이/시간외 포지션 비중 축소 계수
+  { key: 'us_limit_order_timeout_sec', value: '20' },       // 미체결 지정가 자동 취소 대기 시간(초)
+  { key: 'max_total_positions_per_bot', value: '3' },       // 봇당 전체 최대 보유 종목 수
+  { key: 'max_kr_positions_per_bot', value: '2' },          // 봇당 국내 최대 보유 종목 수
+  { key: 'max_us_positions_per_bot', value: '2' },          // 봇당 미국 최대 보유 종목 수
+];
+
+/**
+ * [Antigravity-Comment]
+ * `system_settings` 테이블에 주간 로테이션 및 미국 23시간 거래 기본 설정 키가 없을 때만 삽입(`ON CONFLICT DO NOTHING`)합니다.
  * @param {Object} [database=dbInstance] - 대상 DB 어댑터
  * @param {string} [nowIso] - `updated_at`에 기록할 ISO 타임스탬프
  */
@@ -1483,7 +1499,7 @@ export function seedWeeklyRotationSettings(database = dbInstance, nowIso = new D
     VALUES (?, ?, ?)
     ON CONFLICT (key) DO NOTHING
   `);
-  for (const s of WEEKLY_ROTATION_DEFAULT_SETTINGS) {
+  for (const s of [...WEEKLY_ROTATION_DEFAULT_SETTINGS, ...US_23H_DEFAULT_SETTINGS]) {
     stmt.run(s.key, s.value, nowIso);
   }
 }

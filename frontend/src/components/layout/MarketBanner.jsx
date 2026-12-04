@@ -252,6 +252,7 @@ function formatKstTimestamp(isoOrStr) {
  */
 export default function MarketBanner({
   aiQuota,
+  accountBalance,
   onQuotaUpdate,
   onShowModal,
   onRefreshAiDecisions,
@@ -753,6 +754,43 @@ export default function MarketBanner({
             {aiBriefing?.model || 'Gemini Flash/Pro'}
           </span>
 
+          {/* 미국 23시간 거래 세션 실시간 배지 */}
+          {(() => {
+            const usSession = accountBalance?.us_session || accountBalance?.real?.us_session;
+            if (!usSession?.session) return null;
+            const sess = usSession.session;
+            const isRegular = sess === 'US_REGULAR';
+            const isBlocked = sess === 'US_WEEKEND_CLOSED' || sess === 'US_BLOCKED_MAINTENANCE' || sess === 'US_BLOCKED_TRANSITION';
+            const icon = isRegular ? '🔥' : sess === 'US_DAY_MARKET' ? '🌅' : isBlocked ? '⏸️' : '🌙';
+            const modeText = isRegular
+              ? (usSession.canTradeFractional ? '온주/소수점' : '온주전용')
+              : (usSession.canBuyUnit ? '온주 지정가' : '매수 보류');
+            return (
+              <span
+                title={`미국 23시간 세션: ${usSession.label} (${sess})`}
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  padding: '2px 8px',
+                  borderRadius: '6px',
+                  background: isRegular
+                    ? 'rgba(16, 185, 129, 0.18)'
+                    : isBlocked
+                    ? 'rgba(148, 163, 184, 0.16)'
+                    : 'rgba(245, 158, 11, 0.18)',
+                  color: isRegular ? '#6ee7b7' : isBlocked ? '#cbd5e1' : '#fbbf24',
+                  border: isRegular
+                    ? '1px solid rgba(16, 185, 129, 0.45)'
+                    : isBlocked
+                    ? '1px solid rgba(148, 163, 184, 0.35)'
+                    : '1px solid rgba(245, 158, 11, 0.45)',
+                }}
+              >
+                {icon} {usSession.label} · {modeText}
+              </span>
+            );
+          })()}
+
           {/* 자동갱신 뱃지 (title 툴팁에 다음 예정 시각 next_scheduled_at 표시) */}
           <span
             title={`다음 자동 분석: 30분 단위 Flash 종합 판단 & 1시간 단위 Pro 심층 분석 (다음 예정: ${nextScheduledAt})`}
@@ -775,6 +813,31 @@ export default function MarketBanner({
               ({createdAtStr} · {triggerType === 'MANUAL' ? '⚡수동분석' : '⏰자동갱신'})
             </span>
           )}
+
+          {/* 평일 주간 우대 환전(09:00~15:30 KST, 95% 우대) USD 사전 환전 권장 배너 */}
+          {(() => {
+            const isFxPrime = Boolean(accountBalance?.is_fx_prime_hours ?? accountBalance?.real?.is_fx_prime_hours);
+            const isMockBal = Boolean(accountBalance?.real?.isMock);
+            const usdCash = Number(accountBalance?.usd_cash ?? accountBalance?.availableUsd ?? accountBalance?.real?.availableUsd ?? 0);
+            if (!isFxPrime || isMockBal || usdCash >= 100) return null;
+            return (
+              <div
+                style={{
+                  width: '100%',
+                  marginTop: '6px',
+                  padding: '6px 10px',
+                  borderRadius: '8px',
+                  background: 'rgba(245, 158, 11, 0.14)',
+                  border: '1px solid rgba(245, 158, 11, 0.45)',
+                  color: '#fde68a',
+                  fontSize: '11.5px',
+                  fontWeight: 600,
+                }}
+              >
+                💡 주간 환율 우대(95%) 시간입니다 — 미국 23시간 온주 매매용 USD 사전 환전을 권장합니다 (현재 외화 예수금: ${usdCash.toFixed(2)})
+              </div>
+            );
+          })()}
 
           {/* [Antigravity-Comment] 접혀 있을 때(!isAiBriefingExpanded)만 노출되는 한국·미국 시장/봇 요약 뱃지 묶음 */}
           {!isAiBriefingExpanded && (

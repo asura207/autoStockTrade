@@ -552,11 +552,12 @@ test('6. Real Routing & Micro Account: 900원($1 미만) 차단/안내, 2,000원
     assert.equal(executedCalls[0].orderAmount, 1.0);
     assert.equal(resMicro.entryCount, 1);
 
-    // 6-3) US_UNIT 매수는 DAY_MARKET 차단, REGULAR 허용; whole-share US 매도도 PRE_MARKET 차단
+    // 6-3) US 23시간 비활성화 시 DAY_MARKET 차단·PRE_MARKET 매도 차단, REGULAR 허용; 23시간 활성화 시 DAY_MARKET 온주 LIMIT 허용
     resetDbState();
     executedCalls.length = 0;
     db.prepare("UPDATE bots SET is_real_selected = 1, is_real_running = 1, real_allocated_capital = 500000, real_available_krw = 500000 WHERE bot_id = ?").run(bot1);
     db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('purchase_priority', '[\"US_UNIT\"]')").run();
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('us_23h_trading_enabled', 'false')").run();
     const botsUnit = db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all();
 
     await runRealTradingTrackWithSoftRouting({
@@ -570,7 +571,7 @@ test('6. Real Routing & Micro Account: 900원($1 미만) 차단/안내, 2,000원
     });
     assert.equal(executedCalls.length, 0);
 
-    // whole-share US 오픈 포지션(-3% 손절 조건) PRE_MARKET 매도 차단 검증
+    // whole-share US 오픈 포지션(-3% 손절 조건) 23h 비활성 시 PRE_MARKET 매도 차단 검증
     const openWhole = db.prepare("INSERT INTO trades (bot_id, trade_mode, stock_code, stock_name, buy_order_no, buy_price, buy_qty, buy_amount, buy_date, status) VALUES (?, 'REAL', 'AAPL', '애플', 'ORD_WHOLE', 350000, 1, 350000, '2026-11-15T00:00:00.000Z', 'HOLDING')").run(bot1);
     db.prepare("INSERT INTO bot_positions (bot_id, trade_mode, stock_code, stock_name, order_no, qty, avg_buy_price, buy_amount, buy_fee, trade_id, status, created_at) VALUES (?, 'REAL', 'AAPL', '애플', 'ORD_WHOLE', 1, 350000, 350000, 875, ?, 'OPEN', '2026-11-15T00:00:00.000Z')").run(bot1, openWhole.lastInsertRowid);
 
@@ -583,7 +584,8 @@ test('6. Real Routing & Micro Account: 900원($1 미만) 차단/안내, 2,000원
       evaluateGateFn: async () => ({ allowNewBuy: false, regime: 'NEUTRAL_BOX', regimeMultiplier: 0, reason: '매도만 검사' }),
       nowIso: '2026-11-15T12:00:00.000Z',
     });
-    assert.equal(executedCalls.length, 0); // PRE_MARKET 동안 whole-share 매도 차단
+    assert.equal(executedCalls.length, 0); // 23h 비활성 시 PRE_MARKET 동안 whole-share 매도 차단
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('us_23h_trading_enabled', 'true')").run();
 
     // REGULAR 전환 시 whole-share 매도 집행 및 미국 0.25% 수수료(0% 거래세) 반영 확인
     const regularSellRes = await runRealTradingTrackWithSoftRouting({

@@ -21,6 +21,11 @@ import { kiwoomClient, tossClient, ALL_CANDIDATE_STOCKS } from './market_service
 import { virtualEngine, BotService } from './bot_service.mjs';
 import { PythonExecutorBridge } from '../common/python_executor_bridge.mjs';
 import { evaluatePureQuantAlgorithm } from '../common/quant_algorithms.mjs';
+import {
+  getUsMarketSessionStatus,
+  calculateUsLimitPrice,
+  loadUs23hSettings,
+} from '../common/market_session.mjs';
 import { NotificationService } from '../common/notification_service.mjs';
 import { dashboardEventBus } from '../common/event_bus.mjs';
 import { AssetSnapshotService } from './asset_snapshot_service.mjs';
@@ -117,6 +122,9 @@ export async function executeProtectedRealOrder({
   quantity = null,
   orderAmount = null,
   price = null,
+  limitPrice = null,
+  sessionCode = '',
+  timeoutSec = null,
   orderBudgetKrw = null,
   exchangeRate = null,
   brokerBalance = null,
@@ -261,6 +269,17 @@ export async function executeProtectedRealOrder({
   // [Antigravity-Comment] 토스/브리지 규약상 시장가(MARKET) 매도 주문 시 단가(price)를 0으로 명시해야 시장가 전량 청산으로 처리됨
   if (normSide === 'SELL' && orderType === 'MARKET') {
     orderParams.price = 0;
+  }
+  // [Antigravity-Comment] 미국 23시간 정규장 외 지정가(LIMIT) · 세션 코드 · 미체결 타임아웃 파라미터 전달
+  if (orderType === 'LIMIT' && limitPrice !== null && limitPrice !== undefined && Number(limitPrice) > 0) {
+    orderParams.limitPrice = Number(limitPrice);
+    orderParams.price = Number(limitPrice);
+  }
+  if (sessionCode) {
+    orderParams.sessionCode = String(sessionCode);
+  }
+  if (timeoutSec !== null && timeoutSec !== undefined && Number(timeoutSec) > 0) {
+    orderParams.timeoutSec = Math.floor(Number(timeoutSec));
   }
 
   try {
@@ -615,12 +634,23 @@ export class TradeService {
             (tossBal.autoFxEnabled !== false && actualKrw >= Math.ceil(unitPriceKrw * 1.05))
           );
 
+          const us23hSettings = loadUs23hSettings(db);
+          const usSession = getUsMarketSessionStatus(new Date(), {
+            allowAtsOnlyBuy: us23hSettings.us_allow_ats_only_buy,
+            extendedSizeMultiplier: us23hSettings.us_extended_size_multiplier,
+          });
           // 우선순위가 미국 1주 온주 우선이고 단일 통화(USD 또는 원화 자동환전+5% 버퍼) 잔고가 1주 매수에 충분한 경우: 미국 1주 온주 매수
           if (preferUsUnit && effectiveUsCash >= unitPriceKrw && unitPriceKrw > 0 && hasSingleCurrencyPower) {
             if (hasActiveOrderIntent(db, { botId, symbol: targetStock.code, side: 'BUY', windowSec: 60 })) {
               throw new Error(`[${targetStock.code} BUY] 60초 내 진행 중인 실전 매수 의도(order_intents)가 존재하여 중복 수동 주문을 차단합니다.`);
             }
-            const buyReason = `웹 수동 미국 1주 온주 매수 ($${priceInfo.currentPriceUsd})`;
+            const useExtendedLimit = Boolean(us23hSettings.us_23h_trading_enabled && usSession.isExtended);
+            const manualLimitPrice = useExtendedLimit
+              ? calculateUsLimitPrice('BUY', { ...priceInfo, currentPriceUsd: unitPriceUsdNum }, us23hSettings.us_extended_limit_buffer_pct)
+              : null;
+            const buyReason = useExtendedLimit
+              ? `웹 수동 미국 1주 온주 지정가 매수 ($${manualLimitPrice} / ${usSession.label})`
+              : `웹 수동 미국 1주 온주 매수 ($${priceInfo.currentPriceUsd})`;
             const intent = createOrderIntent(db, {
               botId,
               symbol: targetStock.code,
@@ -638,7 +668,10 @@ export class TradeService {
                 stock: { ...priceInfo, code: targetStock.code, market: 'US', current_price: unitPriceKrw, exchangeRate: usdRate },
                 symbol: targetStock.code,
                 side: 'BUY',
-                orderType: 'MARKET',
+                orderType: useExtendedLimit ? 'LIMIT' : 'MARKET',
+                limitPrice: manualLimitPrice,
+                sessionCode: usSession.session,
+                timeoutSec: useExtendedLimit ? us23hSettings.us_limit_order_timeout_sec : null,
                 market: 'US',
                 qty: 1,
                 price: unitPriceKrw,

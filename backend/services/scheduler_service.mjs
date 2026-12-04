@@ -45,7 +45,19 @@ import {
   reconcileLocalWithBroker,
   resetPreTradeGuardMemoryForTest,
 } from '../common/pre_trade_guard.mjs';
-import { evaluatePureQuantAlgorithm, evaluatePureQuantExit, calculateDynamicPositionSize, getBotStrategyFamily, computeMarketBreadth } from '../common/quant_algorithms.mjs';
+import {
+  evaluatePureQuantAlgorithm,
+  evaluatePureQuantExit,
+  calculateDynamicPositionSize,
+  getBotStrategyFamily,
+  computeMarketBreadth,
+  validateUsExtendedLiquidity,
+} from '../common/quant_algorithms.mjs';
+import {
+  getUsMarketSessionStatus,
+  calculateUsLimitPrice,
+  loadUs23hSettings,
+} from '../common/market_session.mjs';
 import { enrichStockWithIndicators } from '../common/indicator_calculator.mjs';
 import { AiService, llmDecisionService, evaluateRegimeGateForNewEntry } from './ai_service.mjs';
 import { callLocalOllamaNewsAnalyzer, callOpenAICompatibleAnalyzer } from '../common/llm_decision_service.mjs';
@@ -2006,6 +2018,108 @@ export class SchedulerService {
  * @param {object} params - 실행 컨텍스트 및 잔고·시장·후보군 정보
  * @returns {Promise<object|boolean>} 체결 시 `{ stockCode, regime, regimeMultiplier, orderBudgetKrw }`, 미체결 시 `false`
  */
+/**
+ * [Antigravity-Comment]
+ * 현재 미국장 23시간 세션 상태(`usSession`)를 `usMarket` 응답 또는 `America/New_York` 시계 기준으로 일원화 산출합니다.
+ * - `us_23h_trading_enabled === false`이면 정규장 외(`isExtended`) 모든 미국 주문을 차단합니다.
+ */
+function resolveUsSessionForTrading(usMarket, us23hSettings = {}, nowMs = Date.now()) {
+  const enabled23h = us23hSettings.us_23h_trading_enabled !== false;
+  const allowAtsBuy = Boolean(us23hSettings.us_allow_ats_only_buy ?? false);
+  const extMult = Number(us23hSettings.us_extended_size_multiplier ?? 0.65);
+
+  let sessionObj;
+  if (usMarket && usMarket.usSession && typeof usMarket.usSession === 'object') {
+    sessionObj = { ...usMarket.usSession };
+  } else if (usMarket && usMarket.phase) {
+    const phase = String(usMarket.phase).toUpperCase();
+    if (phase === 'REGULAR' || phase === 'US_REGULAR') {
+      const canFrac = usMarket.isFractionalOrderable !== undefined ? Boolean(usMarket.isFractionalOrderable) : true;
+      sessionObj = {
+        session: 'US_REGULAR',
+        label: canFrac ? '미국 정규장(온주·소수점)' : '미국 정규장(마감 1시간 전·온주전용)',
+        canBuyUnit: true,
+        canSellUnit: true,
+        canTradeFractional: canFrac,
+        orderType: 'LIMIT',
+        isExtended: false,
+        sizeMultiplier: 1.0,
+      };
+    } else if (phase === 'DAY_MARKET' || phase === 'US_DAY_MARKET') {
+      sessionObj = {
+        session: 'US_DAY_MARKET',
+        label: '미국 데이마켓(통합)',
+        canBuyUnit: true,
+        canSellUnit: true,
+        canTradeFractional: false,
+        orderType: 'LIMIT',
+        isExtended: true,
+        sizeMultiplier: extMult,
+      };
+    } else if (phase === 'PRE_MARKET' || phase === 'US_PRE_MARKET') {
+      sessionObj = {
+        session: 'US_PRE_MARKET',
+        label: '미국 프리마켓',
+        canBuyUnit: true,
+        canSellUnit: true,
+        canTradeFractional: false,
+        orderType: 'LIMIT',
+        isExtended: true,
+        sizeMultiplier: Number(us23hSettings.us_extended_size_multiplier ?? 0.75),
+      };
+    } else if (phase === 'AFTER_MARKET' || phase === 'US_AFTER_MARKET') {
+      sessionObj = {
+        session: 'US_AFTER_MARKET',
+        label: '미국 애프터마켓',
+        canBuyUnit: true,
+        canSellUnit: true,
+        canTradeFractional: false,
+        orderType: 'LIMIT',
+        isExtended: true,
+        sizeMultiplier: Number(us23hSettings.us_extended_size_multiplier ?? 0.7),
+      };
+    } else if (phase === 'US_ATS_ONLY' || phase === 'ATS_ONLY') {
+      sessionObj = {
+        session: 'US_ATS_ONLY',
+        label: 'ATS 단독 구간(저유동성)',
+        canBuyUnit: allowAtsBuy,
+        canSellUnit: true,
+        canTradeFractional: false,
+        orderType: 'LIMIT',
+        isExtended: true,
+        sizeMultiplier: allowAtsBuy ? 0.5 : 0,
+      };
+    } else {
+      sessionObj = {
+        session: phase.startsWith('US_') ? phase : 'US_WEEKEND_CLOSED',
+        label: usMarket.badge || '미국장 휴장/점검',
+        canBuyUnit: false,
+        canSellUnit: false,
+        canTradeFractional: false,
+        orderType: 'LIMIT',
+        isExtended: true,
+        sizeMultiplier: 0,
+      };
+    }
+  } else {
+    sessionObj = getUsMarketSessionStatus(new Date(nowMs), {
+      allowAtsOnlyBuy: allowAtsBuy,
+      extendedSizeMultiplier: extMult,
+    });
+  }
+
+  if (!enabled23h && sessionObj.isExtended) {
+    return {
+      ...sessionObj,
+      canBuyUnit: false,
+      canSellUnit: false,
+      canTradeFractional: false,
+      sizeMultiplier: 0,
+    };
+  }
+  return sessionObj;
+}
+
 async function executeDefaultPriorityRealBuy({
   db,
   realBot,
@@ -2023,6 +2137,8 @@ async function executeDefaultPriorityRealBuy({
   tossBal,
   marketStatus,
   usMarket,
+  usSession = null,
+  us23hSettings = null,
   defaultUsdRate,
   minFractionalKrw,
   pendingBotSellMsgs,
@@ -2353,10 +2469,12 @@ async function executeDefaultPriorityRealBuy({
           }
         }
 
-        if (usMarket && (!usMarket.isOpen || usMarket.phase !== 'REGULAR')) {
+        const resolvedUs23h = us23hSettings || loadUs23hSettings(db);
+        const resolvedUsSession = usSession || resolveUsSessionForTrading(usMarket, resolvedUs23h, nowMs);
+        if (!resolvedUsSession.canBuyUnit) {
           if (!deferredWaitStatus) {
             deferredWaitStatus = {
-              msg: `[⏳ 미국장 개장대기] ${sellPrefix}[${gate.regime} x${gate.regimeMultiplier}] 매수예정: ${stock.name} 1주 ($${unitPriceUsd}) — 미국 정규장(${usMarket.phase || 'CLOSED'}) 개장 시 자동 집행`,
+              msg: `[⏳ 미국장 개장대기] ${sellPrefix}[${gate.regime} x${gate.regimeMultiplier}] 매수예정: ${stock.name} 1주 ($${unitPriceUsd}) — ${resolvedUsSession.label || resolvedUsSession.session} (주문 허용 구간 대기)`,
             };
           }
           continue;
@@ -2366,7 +2484,21 @@ async function executeDefaultPriorityRealBuy({
           metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
           continue;
         }
-        const execReason = `[${realBot.nickname}][${gate.regime} x${gate.regimeMultiplier}] ${quantSig.reason || stock.name + ' 퀀트 진입'} | ${gate.reason}`;
+        const useExtendedLimit = Boolean(resolvedUsSession.isExtended);
+        const limitBufferPct = Number(resolvedUs23h.us_extended_limit_buffer_pct ?? 0.35);
+        const usLimitPrice = useExtendedLimit
+          ? calculateUsLimitPrice(
+              'BUY',
+              {
+                ...stock,
+                ...priceInfo,
+                currentPriceUsd: unitPriceUsdNum,
+              },
+              limitBufferPct
+            )
+          : null;
+        const usOrderType = useExtendedLimit ? 'LIMIT' : 'MARKET';
+        const execReason = `[${realBot.nickname}][${gate.regime} x${gate.regimeMultiplier}][${resolvedUsSession.session}] ${quantSig.reason || stock.name + ' 퀀트 진입'} | ${gate.reason}`;
         const intent = createOrderIntent(db, {
           botId: realBot.bot_id,
           symbol: stock.code,
@@ -2385,7 +2517,10 @@ async function executeDefaultPriorityRealBuy({
             stock,
             symbol: stock.code,
             side: 'BUY',
-            orderType: 'MARKET',
+            orderType: usOrderType,
+            limitPrice: usLimitPrice,
+            sessionCode: resolvedUsSession.session,
+            timeoutSec: useExtendedLimit ? resolvedUs23h.us_limit_order_timeout_sec : null,
             market: 'US',
             qty: 1,
             price: unitPriceKrw,
@@ -2623,14 +2758,16 @@ async function executeDefaultPriorityRealBuy({
         }
       }
 
-      if (usMarket && !usMarket.isFractionalOrderable) {
+      const resolvedUs23hFrac = us23hSettings || loadUs23hSettings(db);
+      const resolvedUsSessionFrac = usSession || resolveUsSessionForTrading(usMarket, resolvedUs23hFrac, nowMs);
+      if (!resolvedUsSessionFrac.canTradeFractional) {
         if (!deferredWaitStatus) {
           deferredWaitStatus = {
-            msg: `[⏳ 소수점 예약대기] ${sellPrefix}[${gate.regime} x${gate.regimeMultiplier}] 매수예정: ${stock.name} $${targetUsd.toFixed(2)} (약 ${targetKrw.toLocaleString()}원) — 미국 정규장(${usMarket?.nextFractionalTime || '23:30'}) 개장 즉시 자동 체결`,
+            msg: `[⏳ 소수점 예약대기] ${sellPrefix}[${gate.regime} x${gate.regimeMultiplier}] 매수예정: ${stock.name} $${targetUsd.toFixed(2)} (약 ${targetKrw.toLocaleString()}원) — 미국 정규장 소수점 가능 시간(${usMarket?.nextFractionalTime || '23:30'}) 개장 즉시 자동 체결`,
             lastStatusMsg: `[⏳ 소수점 예약대기] ${stock.name} $${targetUsd.toFixed(2)} (${usMarket?.nextFractionalTime || '23:30'} 개장 시 자동 주문)`,
           };
         }
-        // 미국 정규장 외 시간에는 하위 우선순위(예: 주간 KR_UNIT)를 차단하지 않고 폴백 순회를 계속함
+        // 미국 정규장 소수점 창(09:30~15:00 ET) 외에는 소수점 발주를 안전 스킵하고 하위 우선순위 폴백 계속
         continue;
       }
 
@@ -2954,9 +3091,12 @@ export async function runRealTradingTrackWithSoftRouting({
     const sellReason = `실전 ${exitEval.exitReason || '원칙 청산'}`;
     const isKr = /^[0-9]/.test(pos.stock_code);
     const isFractionalPos = !isKr && (Number(pos.qty) < 1 || (Number(pos.qty) % 1 !== 0));
+    const nowMs = Date.parse(nowIso) || Date.now();
+    const sellUs23hSettings = loadUs23hSettings(db);
+    const sellUsSession = !isKr ? resolveUsSessionForTrading(usMarket, sellUs23hSettings, nowMs) : null;
 
-    // 장운영 시간 확인 (미국 온주는 반드시 REGULAR 정규장, 소수점은 fractional 가능 창 준수)
-    if (!isKr && usMarket && ((isFractionalPos && !usMarket.isFractionalOrderable) || (!isFractionalPos && (!usMarket.isOpen || usMarket.phase !== 'REGULAR')))) {
+    // 장운영 시간 확인 (미국 23시간 세션: 점검/전환/주말은 매도 대기, 소수점은 09:30~15:00 ET만 즉시 매도)
+    if (!isKr && sellUsSession && ((isFractionalPos && !sellUsSession.canTradeFractional) || (!isFractionalPos && !sellUsSession.canSellUnit))) {
       const waitSellText = `청산대기: ${pos.stock_name} ${pos.qty}주 (${returnPct >= 0 ? '+' : ''}${returnPct.toFixed(2)}%)`;
       pendingBotSellMsgs.set(ownerBot.bot_id, waitSellText);
       continue;
@@ -2969,7 +3109,6 @@ export async function runRealTradingTrackWithSoftRouting({
       continue;
     }
 
-    const nowMs = Date.parse(nowIso) || Date.now();
     if (!executeRealSellOrder && getRealOrderCooldown('API_429', nowMs)) {
       continue;
     }
@@ -2984,6 +3123,16 @@ export async function runRealTradingTrackWithSoftRouting({
     try {
       const posQty = Number(pos.qty || 0);
       const posBuyAmt = Number(pos.buy_amount || 0);
+      const useExtendedSellLimit = Boolean(!isKr && !isFractionalPos && sellUsSession?.isExtended);
+      const sellFxRate = Number(exitQuote.exchangeRate || usMarket?.exchangeRate || 1345);
+      const sellCurUsd = Number(exitQuote.currentPriceUsd || (sellFxRate > 0 ? curPrice / sellFxRate : 0));
+      const sellLimitPrice = useExtendedSellLimit
+        ? calculateUsLimitPrice(
+            'SELL',
+            { ...exitQuote, currentPriceUsd: sellCurUsd },
+            Math.max(0.5, Number(sellUs23hSettings.us_extended_limit_buffer_pct ?? 0.35))
+          )
+        : null;
       if (!executeRealSellOrder) {
         sellIntent = createOrderIntent(db, {
           botId: ownerBot.bot_id,
@@ -3011,7 +3160,10 @@ export async function runRealTradingTrackWithSoftRouting({
             stock: exitQuote,
             symbol: pos.stock_code,
             side: 'SELL',
-            orderType: 'MARKET',
+            orderType: useExtendedSellLimit ? 'LIMIT' : 'MARKET',
+            limitPrice: sellLimitPrice,
+            sessionCode: sellUsSession?.session || '',
+            timeoutSec: useExtendedSellLimit ? sellUs23hSettings.us_limit_order_timeout_sec : null,
             market: isKr ? 'KR' : 'US',
             qty: posQty,
             price: curPrice,
@@ -3479,6 +3631,13 @@ export async function runRealTradingTrackWithSoftRouting({
     minFractionalKrw = await tossClient.getMinFractionalOrderBudgetKrw();
   }
 
+  const us23hSettings = loadUs23hSettings(db);
+  const cycleNowMs = Date.parse(nowIso) || Date.now();
+  const usSession = resolveUsSessionForTrading(usMarket, us23hSettings, cycleNowMs);
+  const MAX_TOTAL_SLOTS = us23hSettings.max_total_positions_per_bot;
+  const MAX_KR_SLOTS = us23hSettings.max_kr_positions_per_bot;
+  const MAX_US_SLOTS = us23hSettings.max_us_positions_per_bot;
+
   // [Antigravity-Comment] 동일 7초 사이클 내에서 여러 활성 봇이 같은 종목을 중복 매수하지 않도록 선점 종목 집합 관리
   const reservedSymbolsInCycle = new Set();
 
@@ -3487,11 +3646,11 @@ export async function runRealTradingTrackWithSoftRouting({
     const botPositions = db.prepare(
       "SELECT stock_code, trade_mode FROM bot_positions WHERE bot_id = ? AND trade_mode = 'REAL' AND status = 'OPEN'"
     ).all(realBot.bot_id);
-    if (botPositions.length >= 3) {
+    if (botPositions.length >= MAX_TOTAL_SLOTS) {
       updateRealBotIdleStatus(
         db,
         realBot,
-        `[📦 보유 한도 도달(3/3)] ${sellPrefix}보유 포지션 익절·손절 실시간 감시 중`,
+        `[📦 보유 한도 도달(${botPositions.length}/${MAX_TOTAL_SLOTS})] ${sellPrefix}보유 포지션 익절·손절 실시간 감시 중`,
         nowIso
       );
       continue;
@@ -3499,9 +3658,6 @@ export async function runRealTradingTrackWithSoftRouting({
 
     const krHeldCount = botPositions.filter((p) => p.stock_code && p.stock_code.length === 6 && /^\d+$/.test(p.stock_code)).length;
     const usHeldCount = botPositions.filter((p) => !(p.stock_code && p.stock_code.length === 6 && /^\d+$/.test(p.stock_code))).length;
-    // [Antigravity-Comment] 봇당 최대 보유 3슬롯 중 시장별 편중을 막기 위해 국내/미국 각각 최대 2슬롯 상한 적용
-    const MAX_KR_SLOTS = 2;
-    const MAX_US_SLOTS = 2;
 
     const heldCodes = db.prepare("SELECT stock_code FROM bot_positions WHERE trade_mode = 'REAL' AND status = 'OPEN'").all().map((p) => p.stock_code);
     const botCap = Number(realBot.real_allocated_capital || 0) > 0
@@ -3596,13 +3752,31 @@ export async function runRealTradingTrackWithSoftRouting({
         }
       }
 
-      // 3) 시그널 점수 + ATR 변동성 + 레짐 가중치 결합 동적 포지션 사이징
+      // 3) 미국 데이마켓/시간외 유동성·호가 스프레드 방어 필터
+      let usSessionSizeMult = 1.0;
+      if (market === 'US' && usSession?.isExtended) {
+        const usLiquidityCheck = validateUsExtendedLiquidity(realBot, stock, usSession, quantSig, us23hSettings);
+        if (!usLiquidityCheck.passed) {
+          blockedByRegime.push({
+            stock,
+            gate: {
+              ...gate,
+              regime: usSession.session,
+              reason: usLiquidityCheck.reason,
+            },
+          });
+          continue;
+        }
+        usSessionSizeMult = Number(usLiquidityCheck.sizeMultiplier || us23hSettings.us_extended_size_multiplier || 0.65);
+      }
+
+      // 4) 시그널 점수 + ATR 변동성 + 레짐 가중치 + 시간외 세션 축소 계수 결합 동적 포지션 사이징
       const orderBudgetKrw = calculateDynamicPositionSize(
         realBot,
         quantSig.score,
         stock,
         availableBotKrw,
-        gate.regimeMultiplier
+        gate.regimeMultiplier * usSessionSizeMult
       );
       if (orderBudgetKrw <= 0) continue;
 
@@ -3724,6 +3898,8 @@ export async function runRealTradingTrackWithSoftRouting({
           tossBal,
           marketStatus,
           usMarket,
+          usSession,
+          us23hSettings,
           defaultUsdRate,
           minFractionalKrw,
           pendingBotSellMsgs,

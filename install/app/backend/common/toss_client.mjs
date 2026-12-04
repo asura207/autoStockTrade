@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { getUsMarketSessionStatus, isKoreanFxPrimeHours } from './market_session.mjs';
 
 /**
  * [Antigravity-Comment]
@@ -698,6 +699,7 @@ export class TossClient {
         const pre = parseRange(dayObj.preMarket);
         const aft = parseRange(dayObj.afterMarket);
         const day = parseRange(dayObj.dayMarket);
+        const usSessionNow = getUsMarketSessionStatus(now);
 
         if (reg && nowMs >= reg.start && nowMs <= reg.end) {
           // 토스증권 소수점 금액/수량 주문은 정규장 종료 1시간 전까지만 접수 가능
@@ -712,6 +714,7 @@ export class TossClient {
             color: 'green',
             exchangeRate: usdRate,
             date: dayObj.date,
+            usSession: { ...usSessionNow, session: 'US_REGULAR', canBuyUnit: true, canSellUnit: true, canTradeFractional: isFractionalOrderable, isExtended: false },
           };
         }
         if (pre && nowMs >= pre.start && nowMs <= pre.end) {
@@ -724,6 +727,7 @@ export class TossClient {
             color: 'yellow',
             exchangeRate: usdRate,
             date: dayObj.date,
+            usSession: { ...usSessionNow, session: 'US_PRE_MARKET', canBuyUnit: true, canSellUnit: true, canTradeFractional: false, isExtended: true },
           };
         }
         if (aft && nowMs >= aft.start && nowMs <= aft.end) {
@@ -736,6 +740,7 @@ export class TossClient {
             color: 'yellow',
             exchangeRate: usdRate,
             date: dayObj.date,
+            usSession: { ...usSessionNow, session: 'US_AFTER_MARKET', canBuyUnit: true, canSellUnit: true, canTradeFractional: false, isExtended: true },
           };
         }
         if (day && nowMs >= day.start && nowMs <= day.end) {
@@ -748,11 +753,15 @@ export class TossClient {
             color: 'yellow',
             exchangeRate: usdRate,
             date: dayObj.date,
+            usSession: usSessionNow.session === 'US_ATS_ONLY' || usSessionNow.session === 'US_BLOCKED_MAINTENANCE' || usSessionNow.session === 'US_BLOCKED_TRANSITION'
+              ? usSessionNow
+              : { ...usSessionNow, session: 'US_DAY_MARKET', canBuyUnit: true, canSellUnit: true, canTradeFractional: false, isExtended: true },
           };
         }
       }
 
       const nextOpen = cal.today?.regularMarket?.startTime || cal.nextBusinessDay?.regularMarket?.startTime || cal.nextBusinessDay?.date;
+      const closedSession = getUsMarketSessionStatus(now);
       return {
         isOpen: false,
         phase: 'CLOSED',
@@ -761,29 +770,35 @@ export class TossClient {
         badge: nextOpen ? `⚪ 미국장 대기 (정규장 개장: ${nextRegTimeLabel})` : '⚪ 미국장 마감/휴장',
         color: 'gray',
         exchangeRate: usdRate,
+        usSession: closedSession,
       };
     }
 
-    // 통신 불가 시 시간 기반 폴백 (동절기 정규장: 23:30 ~ 06:00 KST / 소수점 주문 가능: 23:30 ~ 05:00 KST)
-    const kstMs = nowMs + 9 * 3600000;
-    const kstDate = new Date(kstMs);
-    const kstDay = kstDate.getUTCDay(); // 0=일, 6=토
-    const kstMin = kstDate.getUTCHours() * 60 + kstDate.getUTCMinutes();
-
-    // 월~금 23:30~24:00 또는 화~토 00:00~06:00
-    const isLateNightSession = (kstDay >= 1 && kstDay <= 5) && (kstMin >= 23 * 60 + 30);
-    const isEarlyMorningSession = (kstDay >= 2 && kstDay <= 6) && (kstMin <= 6 * 60);
-    const isUsRegular = isLateNightSession || isEarlyMorningSession;
-    const isFractionalOrderable = isLateNightSession || ((kstDay >= 2 && kstDay <= 6) && (kstMin <= 5 * 60));
+    // 통신 불가 시 America/New_York 기반 23시간 세션 판별 폴백 (서머타임 자동 반영)
+    const fallbackSession = getUsMarketSessionStatus(now);
+    const phaseMap = {
+      US_REGULAR: 'REGULAR',
+      US_PRE_MARKET: 'PRE_MARKET',
+      US_AFTER_MARKET: 'AFTER_MARKET',
+      US_DAY_MARKET: 'DAY_MARKET',
+      US_ATS_ONLY: 'DAY_MARKET',
+    };
+    const fallbackPhase = phaseMap[fallbackSession.session] || 'CLOSED';
+    const isUsOpen = fallbackSession.canBuyUnit || fallbackSession.canSellUnit;
 
     return {
-      isOpen: isUsRegular,
-      phase: isUsRegular ? 'REGULAR' : 'CLOSED',
-      isFractionalOrderable,
+      isOpen: isUsOpen,
+      phase: fallbackPhase,
+      isFractionalOrderable: fallbackSession.canTradeFractional,
       nextFractionalTime: '23:30',
-      badge: isUsRegular ? '🟢 미국 정규장 진행중' : '⚪ 미국장 마감 - 토스 실시간 시세 연동',
-      color: isUsRegular ? 'green' : 'gray',
+      badge: fallbackSession.session === 'US_REGULAR'
+        ? '🟢 미국 정규장 진행중'
+        : isUsOpen
+          ? `🟡 ${fallbackSession.label}`
+          : `⚪ ${fallbackSession.label}`,
+      color: fallbackSession.session === 'US_REGULAR' ? 'green' : (isUsOpen ? 'yellow' : 'gray'),
       exchangeRate: usdRate,
+      usSession: fallbackSession,
     };
   }
 
@@ -1040,10 +1055,17 @@ export class TossClient {
           const totalProfitKrw = finalEval - totalPurchaseAmount;
 
           const daytimeExchange = this.checkDaytimeExchangeRecommendation(finalUsd, finalCash);
+          const usSession = getUsMarketSessionStatus();
+          const isFxPrimeHours = isKoreanFxPrimeHours();
 
           const resObj = {
             availableCash: finalCash,
             availableUsd: finalUsd,
+            krw_cash: finalCash,
+            usd_cash: finalUsd,
+            usd_krw_rate: usdRate,
+            us_session: usSession,
+            is_fx_prime_hours: isFxPrimeHours,
             availableUsdKrw,
             totalCashKrw,
             usdRate,
@@ -1087,6 +1109,11 @@ export class TossClient {
       const fallbackObj = {
         availableCash: 0,
         availableUsd: 0,
+        krw_cash: 0,
+        usd_cash: 0,
+        usd_krw_rate: 1345,
+        us_session: getUsMarketSessionStatus(),
+        is_fx_prime_hours: isKoreanFxPrimeHours(),
         availableUsdKrw: 0,
         totalCashKrw: 0,
         usdRate: 1345,

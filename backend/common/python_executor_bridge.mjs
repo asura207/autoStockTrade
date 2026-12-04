@@ -64,11 +64,34 @@ export class PythonExecutorBridge {
         '--root', this.projectRoot,
       ];
 
+      // [Antigravity-Comment] 미국 23시간 지정가/세션/미체결 타임아웃 명시적 CLI 플래그 전달
+      if (action === 'order' && params && typeof params === 'object') {
+        if (params.orderType) {
+          args.push('--order-type', String(params.orderType).toUpperCase());
+        }
+        const limitPriceVal = params.limitPrice ?? (String(params.orderType || '').toUpperCase() === 'LIMIT' ? params.price : null);
+        if (limitPriceVal !== null && limitPriceVal !== undefined && Number(limitPriceVal) > 0) {
+          args.push('--limit-price', String(Number(limitPriceVal)));
+        }
+        if (params.sessionCode) {
+          args.push('--session', String(params.sessionCode));
+        }
+        if (params.timeoutSec !== null && params.timeoutSec !== undefined && Number(params.timeoutSec) > 0) {
+          args.push('--timeout-sec', String(Math.floor(Number(params.timeoutSec))));
+        }
+      }
+
       const pythonBin = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
 
-      // [Antigravity-Comment] 3.3 명시적 25초 타임아웃(Python 내부 인증 6s + 계좌 8s + 주문 10s 합산 초과 보장) 및 좀비화 방지
+      // [Antigravity-Comment] 지정가 미체결 폴링(timeoutSec) 시 Node.js가 조기 SIGTERM하지 않도록 프로세스 타임아웃 동적 여유 확보
+      const requestedTimeoutSec = Number(params?.timeoutSec || 0);
+      const execTimeoutMs = requestedTimeoutSec > 0
+        ? Math.max(25000, (requestedTimeoutSec + 15) * 1000)
+        : 25000;
+
+      // [Antigravity-Comment] 3.3 명시적 타임아웃(기본 25초, 지정가 폴링 시 timeoutSec+15초) 및 좀비화 방지
       const child = execFile(pythonBin, args, {
-        timeout: 25000,
+        timeout: execTimeoutMs,
         killSignal: 'SIGTERM',
         maxBuffer: 10 * 1024 * 1024,
       }, (error, stdout, stderr) => {

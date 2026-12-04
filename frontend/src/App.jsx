@@ -1845,6 +1845,7 @@ export default function App() {
               {/* [Antigravity-Comment] 상단 AI 한·미 시장 실시간 시황 분석 및 봇 진단 배너 */}
               <MarketBanner
                 aiQuota={aiQuota}
+                accountBalance={accountBalance}
                 onQuotaUpdate={setAiQuota}
                 onShowModal={setModalInfo}
                 onRefreshAiDecisions={fetchAiDecisions}

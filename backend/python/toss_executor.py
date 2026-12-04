@@ -312,6 +312,9 @@ class TossPythonExecutor:
         side = str(params.get('side', 'BUY')).upper()
         order_type = str(params.get('orderType', 'MARKET')).upper()
         market = str(params.get('market', '')).upper()
+        session_code = str(params.get('sessionCode') or params.get('session') or '').strip().upper()
+        timeout_sec = int(float(params.get('timeoutSec') or params.get('timeout_sec') or 0))
+        limit_price_param = params.get('limitPrice') if params.get('limitPrice') is not None else params.get('price')
 
         if not market:
             # 심볼이 숫자로 시작하면 국내(KR), 알파벳이면 미국(US)
@@ -344,9 +347,12 @@ class TossPythonExecutor:
                     if raw_qty is None or float(raw_qty) <= 0:
                         raise ValueError("미국 주식 매수 시 유효한 주문 수량(quantity) 또는 주문 금액(orderAmount)이 필요합니다.")
                     qty = float(raw_qty)
-                    payload['quantity'] = f"{qty}"
+                    payload['quantity'] = str(int(qty)) if (order_type == 'LIMIT' and qty == int(qty)) else f"{qty}"
                     if order_type == 'LIMIT':
-                        payload['price'] = str(params.get('price'))
+                        if limit_price_param is None or float(limit_price_param) <= 0:
+                            raise ValueError("미국 주식 지정가(LIMIT) 매수 시 유효한 limitPrice가 필요합니다.")
+                        lp = float(limit_price_param)
+                        payload['price'] = f"{lp:.2f}" if lp >= 1.0 else f"{lp:.4f}"
             else: # SELL
                 raw_qty = params.get('quantity')
                 if raw_qty is None or float(raw_qty) <= 0:
@@ -360,8 +366,38 @@ class TossPythonExecutor:
                     is_fractional = True
                 else:
                     payload['quantity'] = str(int(qty)) if order_type == 'LIMIT' else f"{qty}"
-                    if order_type == 'LIMIT' and params.get('price'):
-                        payload['price'] = str(params.get('price'))
+                    if order_type == 'LIMIT' and limit_price_param is not None and float(limit_price_param) > 0:
+                        lp = float(limit_price_param)
+                        payload['price'] = f"{lp:.2f}" if lp >= 1.0 else f"{lp:.4f}"
+
+            # [Antigravity-Comment] 2차 방어선: 미국 소수점 주문은 정규장 소수점 가능 창(US_REGULAR, 09:30~15:00 ET) 외 차단
+            if is_fractional and session_code and session_code != 'US_REGULAR':
+                return {
+                    'success': False,
+                    'status': 'REJECTED_OUT_OF_FRACTIONAL_WINDOW',
+                    'orderStatus': 'REJECTED_OUT_OF_FRACTIONAL_WINDOW',
+                    'executor': 'Python Toss Executor v1.4',
+                    'clientOrderId': client_order_id,
+                    'symbol': symbol,
+                    'side': side,
+                    'market': market,
+                    'isFractional': True,
+                    'message': f"소수점 주문 가능 시간 외 차단 ({session_code})",
+                }
+            if is_fractional and not session_code:
+                if not self._is_us_fractional_window_now():
+                    return {
+                        'success': False,
+                        'status': 'REJECTED_OUT_OF_FRACTIONAL_WINDOW',
+                        'orderStatus': 'REJECTED_OUT_OF_FRACTIONAL_WINDOW',
+                        'executor': 'Python Toss Executor v1.4',
+                        'clientOrderId': client_order_id,
+                        'symbol': symbol,
+                        'side': side,
+                        'market': market,
+                        'isFractional': True,
+                        'message': "미국 정규장 소수점 실시간 체결 창(09:30~15:00 ET) 외 차단",
+                    }
         else:
             # 국내 주식 (KR) - 정수 온주 주문만 지원 (수량 누락 시 기본값 1주 주문 원천 차단)
             raw_qty = params.get('quantity')
@@ -398,6 +434,48 @@ class TossPythonExecutor:
                         avg_raw_price = float(st.get('avgPrice'))
                     if order_status in rejected_statuses or (order_status in filled_statuses and filled_qty > 0):
                         break
+
+        # [Antigravity-Comment] 미국 시간외 지정가(LIMIT) 주문 미체결 타임아웃 폴링 및 자동 취소(CANCELLED_UNFILLED)
+        is_extended_limit = (
+            market == 'US'
+            and payload['orderType'] == 'LIMIT'
+            and (timeout_sec > 0 or session_code in {'US_DAY_MARKET', 'US_PRE_MARKET', 'US_AFTER_MARKET', 'US_ATS_ONLY'})
+        )
+        if is_extended_limit and order_status not in (rejected_statuses | filled_statuses):
+            wait_limit_sec = timeout_sec if timeout_sec > 0 else 20
+            deadline = time.time() + wait_limit_sec
+            while time.time() < deadline:
+                time.sleep(min(1.5, max(0.2, deadline - time.time())))
+                st = self.get_order_status({'orderId': order_id, 'clientOrderId': client_order_id})
+                if st.get('found'):
+                    order_status = str(st.get('status') or order_status).upper()
+                    if float(st.get('filledQty') or 0.0) > 0:
+                        filled_qty = float(st.get('filledQty'))
+                    if float(st.get('avgPrice') or 0.0) > 0:
+                        avg_raw_price = float(st.get('avgPrice'))
+                    if order_status in rejected_statuses or (order_status in filled_statuses and filled_qty > 0):
+                        break
+
+            if order_status not in (rejected_statuses | filled_statuses) and filled_qty <= 0:
+                cancel_res = self.cancel_order(order_id, client_order_id)
+                return {
+                    'success': False,
+                    'status': 'CANCELLED_UNFILLED',
+                    'orderStatus': 'CANCELLED_UNFILLED',
+                    'executor': 'Python Toss Executor v1.4',
+                    'orderId': order_id,
+                    'clientOrderId': client_order_id,
+                    'filled_qty': filled_qty,
+                    'filledQty': filled_qty,
+                    'symbol': symbol,
+                    'side': side,
+                    'orderType': payload['orderType'],
+                    'market': market,
+                    'sessionCode': session_code,
+                    'message': f"지정가 미체결 타임아웃({wait_limit_sec}초) 자동 취소 처리",
+                    'cancelResponse': cancel_res,
+                    'response': res,
+                }
 
         if order_status in rejected_statuses:
             return {
@@ -436,6 +514,38 @@ class TossPythonExecutor:
             'payload': payload,
             'response': res
         }
+
+    def _is_us_fractional_window_now(self) -> bool:
+        """미국 동부시간(America/New_York) 기준 정규장 소수점 가능 시간(평일 09:30~15:00 ET) 여부 판별"""
+        try:
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            now_et = datetime.now(ZoneInfo('America/New_York'))
+            if now_et.weekday() >= 5:
+                return False
+            total_min = now_et.hour * 60 + now_et.minute
+            return (9 * 60 + 30) <= total_min < (15 * 60)
+        except Exception:
+            return True
+
+    def cancel_order(self, order_id: str, client_order_id: str = '') -> Dict[str, Any]:
+        """미체결 지정가 주문 자동 취소 요청"""
+        target_id = str(order_id or client_order_id or '').strip()
+        if not target_id:
+            return {'success': False, 'error': 'orderId 필요'}
+        attempts = [
+            (f'/api/v1/orders/{urllib.parse.quote(target_id)}', 'DELETE', None),
+            (f'/api/v1/orders/{urllib.parse.quote(target_id)}/cancel', 'POST', {'orderId': target_id, 'clientOrderId': client_order_id}),
+        ]
+        last_err = ''
+        for ep, method, data in attempts:
+            try:
+                res = self.fetch_with_auth(ep, method=method, data=data, need_account_seq=True)
+                return {'success': True, 'endpoint': ep, 'response': res}
+            except Exception as e:
+                last_err = str(e)
+                continue
+        return {'success': False, 'error': last_err or '취소 요청 실패'}
 
     # [Antigravity-Comment] 주문 ID 또는 클라이언트 주문 ID로 토스 API의 체결 상태·체결 수량·평균 체결가를 대사 조회합니다.
     # [Antigravity-Comment] 매개변수: params(orderId 및/또는 clientOrderId 포함 dict) | 반환값: found, status, filledQty, avgPrice, raw 포함 dict
@@ -498,6 +608,10 @@ def main():
     parser.add_argument('--action', required=True, choices=['balance', 'order', 'order-status', 'health', 'rate', 'quote'], help="Action to execute")
     parser.add_argument('--params', default='{}', help="JSON string of order parameters")
     parser.add_argument('--root', default=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), help="Project root directory")
+    parser.add_argument('--order-type', dest='order_type', default=None, help="Order type override (LIMIT|MARKET)")
+    parser.add_argument('--limit-price', dest='limit_price', type=float, default=None, help="Limit order price (USD/KRW)")
+    parser.add_argument('--session', dest='session_code', default=None, help="US 23h session code")
+    parser.add_argument('--timeout-sec', dest='timeout_sec', type=int, default=None, help="Limit order unfilled cancel timeout in seconds")
 
     args = parser.parse_args()
     executor = TossPythonExecutor(project_root=args.root)
@@ -526,6 +640,14 @@ def main():
 
         elif args.action == 'order':
             params = json.loads(args.params)
+            if args.order_type:
+                params['orderType'] = args.order_type
+            if args.limit_price is not None:
+                params['limitPrice'] = args.limit_price
+            if args.session_code:
+                params['sessionCode'] = args.session_code
+            if args.timeout_sec is not None:
+                params['timeoutSec'] = args.timeout_sec
             result = executor.execute_order(params)
             print(json.dumps(result, ensure_ascii=False))
 
