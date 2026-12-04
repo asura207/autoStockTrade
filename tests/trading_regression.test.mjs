@@ -271,6 +271,38 @@ test('2. Strategy Entry-Exit Symmetry: VOL_BREAK 장마감 차단, JACK_KELLOGG 
   // Mock 시세 진입·청산 전면 거부
   assert.equal(evaluatePureQuantAlgorithm(bot01, { ...vbStock, hhmm: 1030, isMock: true }).shouldBuy, false);
   assert.equal(evaluatePureQuantExit(bot01, maturePos, { ...baseQuote, hhmm: 1520, isMock: true }, { nowMs }).shouldExit, false);
+
+  // 적응형 ATR 손절 R/R 상한 캡핑 검증:
+  // 1) bot_06(SL=-2%, TP=+3%)은 고변동성(atr_pct=5%)에서도 TP/1.5(-2%)로 캡핑되어 -2.1% 도달 시 즉시 손절
+  const bot06 = getBot('bot_06_envelope_sniper');
+  const cappedSlBot06 = evaluatePureQuantExit(
+    bot06,
+    { ...maturePos, stock_code: 'MSFT', avg_buy_price: 100000, highest_price: 100000 },
+    { ...baseQuote, code: 'MSFT', market: 'US', current_price: 97900, atr_pct: 5.0 },
+    { fastCycleEnabled: false, adaptiveAtrStop: true, nowMs }
+  );
+  assert.equal(cappedSlBot06.shouldExit, true);
+  assert.match(cappedSlBot06.reason, /한도 -2%/);
+
+  // 2) bot_05(SL=-3%, TP=+8%)은 고변동성(atr_pct=5%)에서도 최대 상한 -3.5%로 캡핑되어 -3.6% 도달 시 손절
+  const cappedSlBot05 = evaluatePureQuantExit(
+    bot05,
+    { ...maturePos, stock_code: 'NVDA', avg_buy_price: 100000, highest_price: 100000 },
+    { ...baseQuote, code: 'NVDA', market: 'US', current_price: 96400, atr_pct: 5.0 },
+    { fastCycleEnabled: false, adaptiveAtrStop: true, nowMs }
+  );
+  assert.equal(cappedSlBot05.shouldExit, true);
+  assert.match(cappedSlBot05.reason, /한도 -3\.5%/);
+
+  // 트레일링 스탑 조기 익절 방지 검증 (미국장 왕복비용 ~0.5% 기준):
+  // 고점 +2.0% -> 현재 +1.2%(세후 +0.7%)는 트레일링 미발동(보유 유지)
+  const usEarlyTrailHold = evaluatePureQuantExit(
+    bot06,
+    { ...maturePos, stock_code: 'NVDA', avg_buy_price: 100000, highest_price: 102000 },
+    { ...baseQuote, code: 'NVDA', market: 'US', current_price: 101200, ma20: 105000, rsi14: 50 },
+    { fastCycleEnabled: false, nowMs }
+  );
+  assert.equal(usEarlyTrailHold.shouldExit, false);
 });
 
 test('3. MarketService & Indicator: 당일 장중 VWAP 산출 및 미국 실시간 메타·Mock 플래그 보존', async () => {

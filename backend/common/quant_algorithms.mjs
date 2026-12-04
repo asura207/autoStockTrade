@@ -596,9 +596,13 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
   const cfg = parseBotConfig(bot);
   const quoteAtrPct = Number(quote.atr_pct ?? quote.atrPct ?? 0);
   const useAdaptiveAtrStop = Boolean(options.adaptiveAtrStop || cfg.adaptive_atr_stop);
-  // 적응형 ATR 손절 옵션 활성 시: 기본 손절폭과 (ATR% × 배수, 상한 6%) 중 더 넓은 손절 여유폭을 적용해 변동성 털림을 방지
+  // 적응형 ATR 손절 옵션 활성 시: 변동성 털림을 완화하되 손익비 역전 방지를 위해
+  // 상한을 (기본 손절폭 vs min(3.5%, 목표익절/1.5))으로 캡핑해 최소 1:1.5 손익비를 보장합니다.
+  const baseSlAbs = Math.abs(baseStopLossPct);
+  const maxAtrStopCap = Number(cfg.max_atr_stop_pct || 3.5);
+  const rrCappedSlAbs = Math.max(baseSlAbs, Math.min(maxAtrStopCap, takeProfitPct / 1.5));
   const stopLossPct = (useAdaptiveAtrStop && quoteAtrPct > 0)
-    ? -Math.max(Math.abs(baseStopLossPct), Math.min(6.0, quoteAtrPct * Number(cfg.atr_stop_mult || 1.4)))
+    ? -Number(Math.min(rrCappedSlAbs, Math.max(baseSlAbs, quoteAtrPct * Number(cfg.atr_stop_mult || 1.4))).toFixed(2))
     : baseStopLossPct;
 
   const nowMs = options.nowMs !== undefined ? Number(options.nowMs) : Date.now();
@@ -612,8 +616,8 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
     || heldSec >= Math.min(minHoldSec, 45)
     || rawProfitPct <= Math.min(-8.0, stopLossPct * 2.5);
 
-  // 최고 수익률이 (목표 익절의 65% 또는 왕복비용 + 0.8%) 이상에 도달하면 트레일링 스탑 감시 활성화
-  const trailingActive = peakProfitPct >= Math.max(takeProfitPct * 0.65, roundTripCostPct + 0.8);
+  // 최고 수익률이 (목표 익절의 75% 또는 왕복비용 + 1.5%) 이상에 도달해야 트레일링 스탑 감시 활성화 (조기 익절 방지)
+  const trailingActive = peakProfitPct >= Math.max(takeProfitPct * 0.75, roundTripCostPct + 1.5);
 
   // 1) 목표 익절선 도달 (왕복 수수료/세금 차감 후 순수익 기준)
   if (netProfitPct >= takeProfitPct) {
@@ -627,8 +631,10 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
     return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
   }
 
-  // 3) 고점 추적 트레일링 스탑 (수수료 차감 후 최소 +0.25% 순익 확보 상태에서만 발동)
-  if (trailingActive && netProfitPct >= 0.25 && drawdownFromPeakPct <= -(peakProfitPct * 0.35)) {
+  // 3) 고점 추적 트레일링 스탑 (수수료 차감 후 최소 +1.0% 또는 왕복비용×2 이상 순익 확보 + 고점 대비 40%(최소 1.0%p) 하락 시 발동)
+  const minTrailingNetProfitPct = Math.max(1.0, roundTripCostPct * 2);
+  const trailingDrawdownThreshold = -Math.max(1.0, peakProfitPct * 0.40);
+  if (trailingActive && netProfitPct >= minTrailingNetProfitPct && drawdownFromPeakPct <= trailingDrawdownThreshold) {
     const reason = `[트레일링스탑] 최고 +${peakProfitPct.toFixed(2)}% 도달 후 고점 대비 ${drawdownFromPeakPct.toFixed(2)}% 수익보전 익절 (순익 +${netProfitPct.toFixed(2)}%)`;
     return { shouldExit: true, highestPrice, trailingActive: true, exitReason: reason, reason };
   }
