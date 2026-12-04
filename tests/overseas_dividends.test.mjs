@@ -573,7 +573,12 @@ test('6. 키움 유가잔고 원장(tp=2,3) 및 배당 주기 검증으로 TSLY 
   // 원장 미제공(Yahoo 단독 폴백) 시에도 월배당 종목이 32일 전 전월 배당을 재사용해 728주로 부풀리지 않는지 검증
   const fallbackOnlyItems = [
     { ticker: 'JEPQ', pay_date: '2026-12-04', shares: 0, dividend_per_share: 0, gross_amount: 393.21 },
+    { ticker: 'HYT', pay_date: '2024-06-03', shares: 0, dividend_per_share: 0, gross_amount: 0.32 },
   ];
+  dividendEventsByTicker.set('HYT', [{ ts: Date.parse('2024-05-20T00:00:00Z'), iso: '2024-05-20', amount: 0.0777 }]);
   await enrichDividendSharesAndDps(fallbackOnlyItems, { ledgerByTicker: null, dividendEventsByTicker });
   assert.equal(fallbackOnlyItems[0].shares, 0);
+  // 소액 배당($0.32)의 센트 반올림 오차($0.0092)도 정수 수량(4주)으로 정확히 보정(4.119 오차 차단)
+  assert.equal(fallbackOnlyItems[1].shares, 4);
+  assert.equal(fallbackOnlyItems[1].dividend_per_share, 0.08);
 });

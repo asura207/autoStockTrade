@@ -2060,7 +2060,10 @@ export async function enrichDividendSharesAndDps(items = [], options = {}) {
       }
 
       if (best) {
-        const isWholeShare = best.relIntErr <= 0.015 || Math.abs(best.rawShares - best.nearestInt) <= 0.08;
+        const isWholeShare =
+          best.relIntErr <= 0.015 ||
+          Math.abs(best.rawShares - best.nearestInt) <= 0.08 ||
+          Math.abs(gross - best.nearestInt * best.amount) <= 0.015;
         const inferredShares = isWholeShare ? best.nearestInt : Number(best.rawShares.toFixed(4));
         if (inferredShares > 0) {
           usedExDates.add(best.iso);

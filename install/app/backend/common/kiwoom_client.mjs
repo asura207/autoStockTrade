@@ -536,6 +536,7 @@ export class KiwoomClient {
     this.priceCache = new Map();
     this.mockPriceOffsets = new Map();
     this.tossClient = null; // 1안: 미국주식 실시간 시세 토스증권 클라이언트 위임
+    this._shareLedgerCache = null; // 해외주식 입출고(tp=2)·매매(tp=3) 유가잔고 타임라인 캐시
   }
 
   /**
@@ -1496,21 +1497,384 @@ export class KiwoomClient {
     }
 
     const normalized = normalizeOverseasDividendItems(filteredRows, fallbackFxRate);
-    return await enrichDividendSharesAndDps(normalized);
+    let ledgerByTicker = null;
+    if (
+      process.env.AUTOSTOCK_TEST_MODE !== '1' &&
+      apiId === DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_API_ID &&
+      normalized.some((it) => Number(it.shares || 0) <= 0 || Number(it.dividend_per_share || 0) <= 0)
+    ) {
+      try {
+        ledgerByTicker = await this.fetchOverseasShareLedger({
+          endDate: endIso,
+          token,
+          endpointUrl,
+          apiId,
+          config,
+          waitDividendRateLimit,
+        });
+      } catch (e) {
+        console.warn('[Kiwoom] 해외주식 유가잔고 원장 보조 조회 실패 (Yahoo 배당단가 폴백 사용):', e.message);
+      }
+    }
+    return await enrichDividendSharesAndDps(normalized, { ledgerByTicker });
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 키움 `kt00015`의 유가증권 입출고(`tp='2'`, 액면병합·분할 등) 및 매매(`tp='3'`, 매수·매도 체결 후 `vlbl_nowrm` 유가잔고) 원장을 조회하여
+   * 종목별 일자별 실제 보유수량 타임라인(`Map<ticker, LedgerEntry>`)을 구축합니다.
+   * - `kt00015`는 최대 1년 이내 구간 조회만 허용하므로 364일 단위 청크로 분할 조회합니다.
+   * - 최초 조회 이후에는 `this._shareLedgerCache`에 원본 이벤트를 캐시하고, 증분 동기화 시 마지막 조회일(`coveredEndIso`) 이후 구간만 추가 조회합니다.
+   */
+  async fetchOverseasShareLedger({
+    endDate,
+    token: initialToken = null,
+    endpointUrl: customEndpointUrl = '',
+    apiId: customApiId = '',
+    config: preloadedConfig = null,
+    waitDividendRateLimit: customWaitFn = null,
+  } = {}) {
+    const config = preloadedConfig || this.loadConfig();
+    const endIso = normalizeIsoDate(endDate) || new Date().toISOString().slice(0, 10);
+    let token = initialToken || (await this.getAccessToken());
+    if (!token) return null;
+
+    const apiId = String(customApiId || config.overseas_dividend_api_id || DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_API_ID).trim();
+    const rawPath = String(config.overseas_dividend_path || DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH).trim();
+    const endpointUrl = customEndpointUrl || (
+      rawPath.startsWith('http')
+        ? rawPath
+        : `${config.base_url}${rawPath.startsWith('/') ? rawPath : `/${rawPath}`}`
+    );
+
+    const pageIntervalMs = this.minIntervalMs < 250 ? this.minIntervalMs : Math.max(1100, this.minIntervalMs);
+    const waitFn = typeof customWaitFn === 'function'
+      ? customWaitFn
+      : async () => {
+          const now = Date.now();
+          const wait = Math.max(0, this.lastRequestTime + pageIntervalMs - now);
+          this.lastRequestTime = now + wait;
+          if (wait > 0) await new Promise((res) => setTimeout(res, wait));
+        };
+
+    const ledgerStartIso = this._shareLedgerCache?.coveredEndIso
+      ? this._shareLedgerCache.coveredEndIso
+      : '2024-01-01';
+
+    const yearChunks = [];
+    {
+      let curMs = Date.parse(`${ledgerStartIso <= endIso ? ledgerStartIso : endIso}T00:00:00Z`);
+      const endMs = Date.parse(`${endIso}T00:00:00Z`);
+      const maxSpanMs = 364 * 86400000; // 윤년 포함 항상 1년(365일) 이내 보장
+      while (curMs <= endMs) {
+        const chunkEndMs = Math.min(endMs, curMs + maxSpanMs);
+        const sIso = new Date(curMs).toISOString().slice(0, 10);
+        const eIso = new Date(chunkEndMs).toISOString().slice(0, 10);
+        yearChunks.push({
+          startYmd: sIso.replace(/-/g, ''),
+          endYmd: eIso.replace(/-/g, ''),
+        });
+        curMs = chunkEndMs + 86400000;
+      }
+    }
+
+    const newlyFetched = [];
+    for (const tp of ['2', '3']) {
+      for (const chunk of yearChunks) {
+        let contYn = 'N';
+        let nextKey = '';
+        let pageCount = 0;
+        const MAX_PAGES = 100;
+
+        while (pageCount < MAX_PAGES) {
+          pageCount += 1;
+          const requestBody = {
+            strt_dt: chunk.startYmd,
+            end_dt: chunk.endYmd,
+            tp,
+            stk_cd: '',
+            crnc_cd: '',
+            gds_tp: '3',
+            frgn_stex_code: '',
+            dmst_stex_tp: '%',
+          };
+
+          const execCall = async (bearer) => {
+            await waitFn();
+            return fetch(endpointUrl, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json;charset=UTF-8',
+                authorization: `Bearer ${bearer}`,
+                'api-id': apiId,
+                'cont-yn': contYn,
+                'next-key': nextKey,
+              },
+              body: JSON.stringify(requestBody),
+              signal: AbortSignal.timeout(15000),
+            });
+          };
+
+          let resp = await execCall(token);
+          if (resp.status === 429) {
+            await new Promise((r) => setTimeout(r, 1300));
+            resp = await execCall(token);
+          }
+          if (resp.status === 401) {
+            const refreshed = await this.getAccessToken(true);
+            if (!refreshed) break;
+            token = refreshed;
+            resp = await execCall(token);
+          }
+
+          let resData = null;
+          try {
+            resData = await resp.json();
+          } catch (_) {
+            resData = null;
+          }
+
+          let rateRetry = 0;
+          while (
+            rateRetry < 3 &&
+            resData &&
+            resData.return_code !== undefined &&
+            Number(resData.return_code) !== 0 &&
+            /1700|허용된.*요청.*초과|유량/i.test(String(resData.return_msg || ''))
+          ) {
+            rateRetry += 1;
+            await new Promise((r) => setTimeout(r, 1350 * rateRetry));
+            resp = await execCall(token);
+            try {
+              resData = await resp.json();
+            } catch (_) {
+              resData = null;
+            }
+          }
+
+          if (!resp.ok || (resData && resData.return_code !== undefined && Number(resData.return_code) !== 0)) {
+            break;
+          }
+
+          if (resData && typeof resData === 'object') {
+            for (const val of Object.values(resData)) {
+              if (Array.isArray(val)) {
+                for (const row of val) {
+                  newlyFetched.push({ ...row, _tp: tp });
+                }
+              }
+            }
+          }
+
+          const respContYn = String(
+            resp.headers.get('cont-yn') || resData?.['cont-yn'] || resData?.cont_yn || 'N'
+          ).trim().toUpperCase();
+          const respNextKey = String(
+            resp.headers.get('next-key') || resData?.['next-key'] || resData?.next_key || ''
+          ).trim();
+
+          if (respContYn === 'Y' && respNextKey && respNextKey !== nextKey) {
+            contYn = 'Y';
+            nextKey = respNextKey;
+          } else {
+            break;
+          }
+        }
+      }
+    }
+
+    const mergedMap = new Map();
+    const prevRaw = Array.isArray(this._shareLedgerCache?.rawEvents) ? this._shareLedgerCache.rawEvents : [];
+    for (const ev of [...prevRaw, ...newlyFetched]) {
+      const dedupKey = [
+        ev._tp || '',
+        ev.trde_dt || '',
+        ev.trde_no || '',
+        ev.stk_cd || '',
+        ev.rmrk_nm || '',
+        ev.trde_qty_jwa_cnt || '',
+        ev.vlbl_nowrm || '',
+      ].join('|');
+      mergedMap.set(dedupKey, ev);
+    }
+
+    const mergedEvents = Array.from(mergedMap.values());
+    const nextCoveredEnd = !this._shareLedgerCache?.coveredEndIso || endIso > this._shareLedgerCache.coveredEndIso
+      ? endIso
+      : this._shareLedgerCache.coveredEndIso;
+    this._shareLedgerCache = {
+      coveredEndIso: nextCoveredEnd,
+      rawEvents: mergedEvents,
+    };
+
+    return buildShareLedgerByTicker(mergedEvents);
   }
 }
 
 /**
  * [Antigravity-Comment]
- * 키움 `kt00015`(위탁종합거래내역)가 배당 입금 행에서 비워두는 `shares`(보유수량) 및 `dividend_per_share`(주당배당금)를
- * Yahoo Finance 공식 배당 이벤트(`events=div`) 시계열과 대조하여 정밀 복원합니다.
- * - 각 고유 티커당 1회만 병렬 조회하며, 배당지급일(`pay_date`) 직전 45일~+1일 이내 배당락 이벤트 중
- *   정수 보유수량 정합도와 일자 근접도가 가장 높은 배당 단가를 매칭합니다.
- * - 테스트 모드(`AUTOSTOCK_TEST_MODE === '1'`) 또는 외부 조회 실패 시 기존 정규화 값을 그대로 유지합니다.
+ * 키움 `kt00015` 입출고(`tp='2'`) 및 매매(`tp='3'`) 원장 배열로부터 종목별 보유수량 변동 타임라인을 생성합니다.
+ * - 매수/매도(`tp='3'`)는 배당락일 판정 기준인 실제 현지 체결일(`cntr_dt`)을 `effectiveDate`로 기록합니다.
+ * - 액면병합/분할 등 유가증권 입출고(`tp='2'`)는 원장 반영일(`trde_dt`)을 기준으로 기록합니다.
+ * - 최초 이벤트 이전 기초 잔고(`initialBeforeFirst`)도 첫 매수/매도/병합출고 수량으로부터 역산하여 복원합니다.
  */
-export async function enrichDividendSharesAndDps(items = []) {
+export function buildShareLedgerByTicker(rawEvents = []) {
+  const byTicker = new Map();
+  if (!Array.isArray(rawEvents) || rawEvents.length === 0) return byTicker;
+
+  const parseOptionalNum = (val) => {
+    if (val === null || val === undefined || String(val).trim() === '') return NaN;
+    const cleaned = String(val).replace(/[^0-9.-]/g, '');
+    if (!cleaned || cleaned === '-' || cleaned === '.') return NaN;
+    const parsed = parseFloat(cleaned);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  };
+
+  const indexed = rawEvents.map((r, idx) => ({ r, idx }));
+  indexed.sort((a, b) => {
+    const dtA = normalizeIsoDate(a.r.trde_dt);
+    const dtB = normalizeIsoDate(b.r.trde_dt);
+    if (dtA !== dtB) return dtA.localeCompare(dtB);
+    const seqA = parseInt(String(a.r.trde_no || '0').replace(/\D/g, ''), 10) || 0;
+    const seqB = parseInt(String(b.r.trde_no || '0').replace(/\D/g, ''), 10) || 0;
+    if (seqA !== seqB) return seqA - seqB;
+    return a.idx - b.idx;
+  });
+
+  for (const { r } of indexed) {
+    const rawSym = String(r.stk_cd || '').trim().toUpperCase();
+    // 신주인수권 임시 종목코드(예: HYT-R, HYT-R-W, NRO-R)는 본주 잔고 타임라인에서 제외
+    if (!rawSym || rawSym.includes('-')) continue;
+    const ticker = normalizeTickerSymbol(rawSym, r.stk_nm);
+    if (!ticker || ticker === 'UNKNOWN' || !/^[A-Z0-9.]+$/.test(ticker)) continue;
+
+    const trdeDate = normalizeIsoDate(r.trde_dt);
+    if (!trdeDate) continue;
+    const cntrDate = normalizeIsoDate(r.cntr_dt);
+    const tp = String(r._tp || '');
+    const rmrk = String(r.rmrk_nm || r.io_tp_nm || '').trim();
+    const qty = parseOptionalNum(r.trde_qty_jwa_cnt);
+    const bal = parseOptionalNum(r.vlbl_nowrm);
+
+    if (!byTicker.has(ticker)) {
+      byTicker.set(ticker, { initialBeforeFirst: null, events: [] });
+    }
+    const entry = byTicker.get(ticker);
+
+    if (entry.events.length === 0 && entry.initialBeforeFirst === null) {
+      if (/출고/.test(rmrk) && Number.isFinite(qty) && qty > 0 && !Number.isFinite(bal)) {
+        entry.initialBeforeFirst = { beforeDate: trdeDate, shares: qty };
+      } else if (/매수/.test(rmrk) && Number.isFinite(qty) && Number.isFinite(bal) && bal >= qty) {
+        const preBuy = Number((bal - qty).toFixed(6));
+        if (preBuy > 0) {
+          entry.initialBeforeFirst = { beforeDate: cntrDate || trdeDate, shares: preBuy };
+        }
+      } else if (/매도/.test(rmrk) && Number.isFinite(qty) && qty > 0) {
+        const postSell = Number.isFinite(bal) ? bal : 0;
+        entry.initialBeforeFirst = {
+          beforeDate: cntrDate || trdeDate,
+          shares: Number((postSell + qty).toFixed(6)),
+        };
+      }
+    }
+
+    let resolvedBal = bal;
+    if (!Number.isFinite(resolvedBal) && /매도/.test(rmrk)) {
+      const prevBal = entry.events.length > 0
+        ? entry.events[entry.events.length - 1].shares
+        : entry.initialBeforeFirst?.shares;
+      if (Number.isFinite(prevBal) && Number.isFinite(qty)) {
+        resolvedBal = Math.max(0, Number((prevBal - qty).toFixed(6)));
+      }
+    }
+    if (!Number.isFinite(resolvedBal)) continue;
+
+    const isTrade = tp === '3' || /매수|매도/.test(rmrk);
+    const effectiveDate = isTrade && cntrDate ? cntrDate : trdeDate;
+
+    entry.events.push({
+      effectiveDate,
+      trdeDate,
+      shares: resolvedBal,
+      isSplit: /분할|병합/.test(rmrk),
+      rmrk,
+    });
+  }
+
+  for (const [, entry] of byTicker) {
+    entry.events.sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate));
+    const collapsed = [];
+    for (const ev of entry.events) {
+      if (
+        collapsed.length > 0 &&
+        collapsed[collapsed.length - 1].effectiveDate === ev.effectiveDate &&
+        collapsed[collapsed.length - 1].isSplit === ev.isSplit
+      ) {
+        collapsed[collapsed.length - 1] = ev;
+      } else {
+        collapsed.push(ev);
+      }
+    }
+    entry.events = collapsed;
+  }
+
+  return byTicker;
+}
+
+/**
+ * [Antigravity-Comment]
+ * 종목별 유가잔고 타임라인(`ledgerEntry`)에서 특정 배당의 배당락일(`exDateIso`) 및 지급일(`payDateIso`) 기준
+ * 배당 수령 권리가 확정된 실제 보유수량을 반환합니다.
+ * - 일반 매수/매도(`!isSplit`): 현지 체결일(`effectiveDate`)이 배당락일 이전(`effectiveDate < exDateIso`)인 잔고만 인정
+ * - Yahoo에 아직 신규 배당락일이 등재되지 않은 경우(`exDateIso === null`): 현지 배당락~국내 입금 시차(최소 2~3일)를 반영해 `payDateIso - 3일` 이하 체결분까지 인정
+ */
+export function getLedgerSharesForDividend(ledgerEntry, exDateIso, payDateIso, allowPostExSplitUpToPayDate = false) {
+  if (!ledgerEntry) return null;
+  const { initialBeforeFirst, events } = ledgerEntry;
+  let cur = initialBeforeFirst ? initialBeforeFirst.shares : null;
+  const payTs = Date.parse(`${payDateIso}T00:00:00Z`);
+  const fallbackCutoffIso = Number.isFinite(payTs)
+    ? new Date(payTs - 3 * 86400000).toISOString().slice(0, 10)
+    : payDateIso;
+
+  for (const ev of events) {
+    if (ev.isSplit) {
+      if (allowPostExSplitUpToPayDate) {
+        if (ev.trdeDate <= payDateIso) cur = ev.shares;
+      } else if (ev.trdeDate <= payDateIso && (!exDateIso || ev.trdeDate <= exDateIso)) {
+        cur = ev.shares;
+      }
+    } else if (exDateIso) {
+      if (ev.effectiveDate < exDateIso) {
+        cur = ev.shares;
+      }
+    } else if (ev.effectiveDate <= fallbackCutoffIso) {
+      cur = ev.shares;
+    }
+  }
+  return cur !== null && cur > 0 ? cur : null;
+}
+
+/**
+ * [Antigravity-Comment]
+ * 키움 `kt00015`(위탁종합거래내역)가 배당 입금 행에서 비워두는 `shares`(보유수량) 및 `dividend_per_share`(주당배당금)를
+ * 1순위 키움 계좌 실잔고 타임라인(`ledgerByTicker`) + 2순위 Yahoo Finance 공식 배당 이벤트(`events=div%2Csplits`)와 대조하여 복원합니다.
+ * - 계좌 실잔고(`ledgerByTicker`)가 존재하면 Yahoo의 소수점 3자리 반올림 오차(예: TSLY 700주 -> 701주)나
+ *   신규 배당 미등재로 인한 전월 배당 오매칭(예: JEPQ 614주 -> 728주)을 원천 차단하고 정확한 보유수량을 기록합니다.
+ * - 계좌 원장이 없는 종목(예: 2024년 이전 매수 후 무거래 보유 종목)도 동일 배당락 이벤트 중복 소비 차단(`usedExDates`) 및
+ *   배당 주기 기반 스테일 이벤트 차단으로 전월 배당단가 오매칭을 방지합니다.
+ */
+export async function enrichDividendSharesAndDps(items = [], options = {}) {
   if (!Array.isArray(items) || items.length === 0) return items;
-  if (process.env.AUTOSTOCK_TEST_MODE === '1') return items;
+  const {
+    ledgerByTicker = null,
+    dividendEventsByTicker = null,
+    forceEnrich = false,
+  } = options || {};
+
+  if (process.env.AUTOSTOCK_TEST_MODE === '1' && !forceEnrich && !ledgerByTicker && !dividendEventsByTicker) {
+    return items;
+  }
 
   const needEnrichTickers = [
     ...new Set(
@@ -1521,94 +1885,191 @@ export async function enrichDividendSharesAndDps(items = []) {
   ];
   if (needEnrichTickers.length === 0) return items;
 
-  const dates = items.map((it) => Date.parse(`${it.pay_date}T00:00:00Z`)).filter(Number.isFinite);
-  const minPeriodSec = Math.floor(((Math.min(...dates) || Date.now()) - 60 * 86400000) / 1000);
-  // 과거 배당 이후 발생한 액면병합/분할(splits)까지 모두 수집하기 위해 상한은 항상 현재 시각 이후로 설정
-  const maxPeriodSec = Math.ceil((Math.max(Date.now(), ...(dates.length ? dates : [0])) + 7 * 86400000) / 1000);
-
   const tickerDivMap = new Map();
-  await Promise.all(
-    needEnrichTickers.map(async (sym) => {
-      try {
-        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?period1=${minPeriodSec}&period2=${maxPeriodSec}&interval=1d&events=div%2Csplits`;
-        const resp = await fetch(url, {
-          headers: { 'User-Agent': 'Mozilla/5.0' },
-          signal: AbortSignal.timeout(5000),
-        });
-        if (!resp.ok) return;
-        const data = await resp.json();
-        const eventsObj = data?.chart?.result?.[0]?.events || {};
-        const rawSplits = Object.values(eventsObj.splits || {})
-          .map((s) => ({
-            ts: Number(s.date) * 1000,
-            numerator: Number(s.numerator || 1),
-            denominator: Number(s.denominator || 1),
-          }))
-          .filter((s) => Number.isFinite(s.ts) && s.numerator > 0 && s.denominator > 0)
-          .sort((a, b) => a.ts - b.ts);
+  if (dividendEventsByTicker instanceof Map) {
+    for (const [k, v] of dividendEventsByTicker.entries()) {
+      tickerDivMap.set(k, v);
+    }
+  } else if (process.env.AUTOSTOCK_TEST_MODE !== '1' || forceEnrich) {
+    const dates = items.map((it) => Date.parse(`${it.pay_date}T00:00:00Z`)).filter(Number.isFinite);
+    const minPeriodSec = Math.floor(((Math.min(...dates) || Date.now()) - 60 * 86400000) / 1000);
+    // 과거 배당 이후 발생한 액면병합/분할(splits)까지 모두 수집하기 위해 상한은 항상 현재 시각 이후로 설정
+    const maxPeriodSec = Math.ceil((Math.max(Date.now(), ...(dates.length ? dates : [0])) + 7 * 86400000) / 1000);
 
-        const rawDivs = Object.values(eventsObj.dividends || {});
-        const parsed = rawDivs
-          .map((d) => {
-            const divTs = Number(d.date) * 1000;
-            let unadjustedAmt = Number(d.amount);
-            // Yahoo Finance는 배당락일 이후 발생한 액면병합/분할 비율(denominator/numerator)을 과거 배당금에 소급 곱하므로
-            // 역비율(numerator/denominator)을 곱해 실제 지급 당시의 주당 배당금으로 원복합니다.
-            for (const sp of rawSplits) {
-              if (sp.ts > divTs) {
-                unadjustedAmt *= sp.numerator / sp.denominator;
+    await Promise.all(
+      needEnrichTickers.map(async (sym) => {
+        try {
+          const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?period1=${minPeriodSec}&period2=${maxPeriodSec}&interval=1d&events=div%2Csplits`;
+          const resp = await fetch(url, {
+            headers: { 'User-Agent': 'Mozilla/5.0' },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!resp.ok) return;
+          const data = await resp.json();
+          const eventsObj = data?.chart?.result?.[0]?.events || {};
+          const rawSplits = Object.values(eventsObj.splits || {})
+            .map((s) => ({
+              ts: Number(s.date) * 1000,
+              numerator: Number(s.numerator || 1),
+              denominator: Number(s.denominator || 1),
+            }))
+            .filter((s) => Number.isFinite(s.ts) && s.numerator > 0 && s.denominator > 0)
+            .sort((a, b) => a.ts - b.ts);
+
+          const rawDivs = Object.values(eventsObj.dividends || {});
+          const parsed = rawDivs
+            .map((d) => {
+              const divTs = Number(d.date) * 1000;
+              let unadjustedAmt = Number(d.amount);
+              // Yahoo Finance는 배당락일 이후 발생한 액면병합/분할 비율(denominator/numerator)을 과거 배당금에 소급 곱하므로
+              // 역비율(numerator/denominator)을 곱해 실제 지급 당시의 주당 배당금으로 원복합니다.
+              for (const sp of rawSplits) {
+                if (sp.ts > divTs) {
+                  unadjustedAmt *= sp.numerator / sp.denominator;
+                }
               }
-            }
-            return {
-              ts: divTs,
-              amount: unadjustedAmt,
-            };
-          })
-          .filter((d) => Number.isFinite(d.ts) && Number.isFinite(d.amount) && d.amount > 0)
-          .sort((a, b) => a.ts - b.ts);
-        if (parsed.length > 0) {
-          tickerDivMap.set(sym, parsed);
-        }
-      } catch (_) {}
-    })
-  );
+              return {
+                ts: divTs,
+                iso: Number.isFinite(divTs) ? new Date(divTs).toISOString().slice(0, 10) : '',
+                amount: unadjustedAmt,
+              };
+            })
+            .filter((d) => Number.isFinite(d.ts) && d.iso && Number.isFinite(d.amount) && d.amount > 0)
+            .sort((a, b) => a.ts - b.ts);
+          if (parsed.length > 0) {
+            tickerDivMap.set(sym, parsed);
+          }
+        } catch (_) {}
+      })
+    );
+  }
 
+  // 티커별로 지급일 오름차순 처리하여 동일 배당락 이벤트(usedExDates)가 다음 달/다음 주 배당에 중복 매칭되지 않도록 보장
+  const itemsByTicker = new Map();
   for (const item of items) {
-    if (Number(item.shares) > 0 && Number(item.dividend_per_share) > 0) continue;
-    const divs = tickerDivMap.get(item.ticker);
-    const gross = Number(item.gross_amount || 0);
-    if (!divs || divs.length === 0 || gross <= 0) continue;
+    if (!itemsByTicker.has(item.ticker)) {
+      itemsByTicker.set(item.ticker, []);
+    }
+    itemsByTicker.get(item.ticker).push(item);
+  }
 
-    const payTs = Date.parse(`${item.pay_date}T00:00:00Z`);
-    if (!Number.isFinite(payTs)) continue;
+  for (const [sym, tickerItems] of itemsByTicker.entries()) {
+    const sortedItems = [...tickerItems].sort((a, b) => String(a.pay_date).localeCompare(String(b.pay_date)));
+    const divs = (tickerDivMap.get(sym) || []).map((d) => ({
+      ...d,
+      iso: d.iso || new Date(d.ts).toISOString().slice(0, 10),
+    }));
+    const ledgerEntry = ledgerByTicker instanceof Map ? ledgerByTicker.get(sym) || null : null;
+    const usedExDates = new Set();
 
-    const candidates = divs.filter((d) => {
-      const diffDays = (payTs - d.ts) / 86400000;
-      return diffDays >= -1 && diffDays <= 45;
-    });
-    if (candidates.length === 0) continue;
-
-    let best = null;
-    let bestScore = Infinity;
-    for (const c of candidates) {
-      const rawShares = gross / c.amount;
-      if (rawShares <= 0.0001) continue;
-      const nearestInt = Math.max(1, Math.round(rawShares));
-      const relIntErr = Math.abs(rawShares - nearestInt) / nearestInt;
-      const diffDays = Math.max(0, (payTs - c.ts) / 86400000);
-      const score = relIntErr * 100 + diffDays * 0.015;
-      if (score < bestScore) {
-        bestScore = score;
-        best = { amount: c.amount, rawShares, nearestInt, relIntErr };
+    // 티커의 고유 배당 주기(일수 중앙값: 주배당 ~7일, 월배당 ~30일, 분기배당 ~91일) 산출
+    let medianIntervalDays = null;
+    if (divs.length >= 3) {
+      const intervals = [];
+      for (let i = Math.max(1, divs.length - 8); i < divs.length; i += 1) {
+        const gap = (divs[i].ts - divs[i - 1].ts) / 86400000;
+        if (gap >= 4 && gap <= 120) intervals.push(gap);
+      }
+      if (intervals.length >= 2) {
+        intervals.sort((a, b) => a - b);
+        medianIntervalDays = intervals[Math.floor(intervals.length / 2)];
       }
     }
+    const maxLatestLagDays = medianIntervalDays
+      ? Math.min(45, Math.max(11, medianIntervalDays * 0.85))
+      : 45;
+    const latestDivTs = divs.length > 0 ? divs[divs.length - 1].ts : -Infinity;
 
-    if (best) {
-      const isWholeShare = best.relIntErr <= 0.015 || Math.abs(best.rawShares - best.nearestInt) <= 0.08;
-      const inferredShares = isWholeShare ? best.nearestInt : Number(best.rawShares.toFixed(4));
-      if (inferredShares > 0) {
-        item.shares = inferredShares;
-        item.dividend_per_share = Number((gross / inferredShares).toFixed(4));
+    for (const item of sortedItems) {
+      if (Number(item.shares) > 0 && Number(item.dividend_per_share) > 0) continue;
+      const gross = Number(item.gross_amount || 0);
+      if (gross <= 0) continue;
+
+      const payTs = Date.parse(`${item.pay_date}T00:00:00Z`);
+      if (!Number.isFinite(payTs)) continue;
+
+      const candidates = divs.filter((d) => {
+        const diffDays = (payTs - d.ts) / 86400000;
+        if (diffDays < -1 || diffDays > 45) return false;
+        if (usedExDates.has(d.iso)) return false;
+        // Yahoo에 최신 배당이 아직 등록되지 않은 상태에서 직전 주기(전월/전주) 마지막 배당을 오매칭하지 않도록 차단
+        if (d.ts === latestDivTs && diffDays > maxLatestLagDays) return false;
+        return true;
+      });
+
+      // 1순위: 키움 계좌 실잔고 타임라인(ledgerEntry) 기반 정밀 확정
+      if (ledgerEntry) {
+        let matchedEx = null;
+        let matchedShares = null;
+        let bestLedgerScore = Infinity;
+
+        for (const c of candidates) {
+          const candidateShareOptions = [
+            getLedgerSharesForDividend(ledgerEntry, c.iso, item.pay_date, false),
+            getLedgerSharesForDividend(ledgerEntry, c.iso, item.pay_date, true),
+          ].filter((v, idx, arr) => v && v > 0 && arr.indexOf(v) === idx);
+
+          for (const sAtEx of candidateShareOptions) {
+            const impliedDps = gross / sAtEx;
+            const absDpsErr = Math.abs(impliedDps - c.amount);
+            const relDpsErr = absDpsErr / c.amount;
+            // Yahoo 배당단가 소수점 반올림 오차(±0.0005~0.002) 허용 범위 내에서 정합성 검증
+            if (absDpsErr <= 0.0025 || relDpsErr <= 0.015) {
+              const diffDays = Math.max(0, (payTs - c.ts) / 86400000);
+              const score = absDpsErr * 1000 + diffDays * 0.01;
+              if (score < bestLedgerScore) {
+                bestLedgerScore = score;
+                matchedEx = c;
+                matchedShares = sAtEx;
+              }
+            }
+          }
+        }
+
+        if (matchedEx && matchedShares) {
+          usedExDates.add(matchedEx.iso);
+          item.shares = matchedShares;
+          item.dividend_per_share = Number((gross / matchedShares).toFixed(4));
+          continue;
+        }
+
+        const fallbackLedgerShares = getLedgerSharesForDividend(ledgerEntry, null, item.pay_date, false);
+        if (fallbackLedgerShares && fallbackLedgerShares > 0) {
+          item.shares = fallbackLedgerShares;
+          item.dividend_per_share = Number((gross / fallbackLedgerShares).toFixed(4));
+          continue;
+        }
+      }
+
+      // 2순위: 원장 미존재 종목에 대한 Yahoo 배당 이벤트 역산 폴백
+      if (candidates.length === 0) continue;
+
+      let best = null;
+      let bestScore = Infinity;
+      for (const c of candidates) {
+        const rawShares = gross / c.amount;
+        if (rawShares <= 0.0001) continue;
+        const nearestInt = Math.max(1, Math.round(rawShares));
+        const relIntErr = Math.abs(rawShares - nearestInt) / nearestInt;
+        const diffDays = Math.max(0, (payTs - c.ts) / 86400000);
+        const score = relIntErr * 100 + diffDays * 0.015;
+        if (score < bestScore) {
+          bestScore = score;
+          best = { iso: c.iso, amount: c.amount, rawShares, nearestInt, relIntErr };
+        }
+      }
+
+      if (best) {
+        const isWholeShare =
+          best.relIntErr <= 0.015 ||
+          Math.abs(best.rawShares - best.nearestInt) <= 0.08 ||
+          Math.abs(gross - best.nearestInt * best.amount) <= 0.015;
+        const inferredShares = isWholeShare ? best.nearestInt : Number(best.rawShares.toFixed(4));
+        if (inferredShares > 0) {
+          usedExDates.add(best.iso);
+          item.shares = inferredShares;
+          item.dividend_per_share = Number((gross / inferredShares).toFixed(4));
+        }
       }
     }
   }
