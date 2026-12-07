@@ -29,6 +29,8 @@ function buildFullYearMonths(data = [], year = '2026') {
       grossUsd: Number(found?.grossUsd || 0),
       taxUsd: Number(found?.taxUsd || 0),
       netUsd: Number(found?.netUsd || 0),
+      grossKrw: Math.round(Number(found?.grossKrw || 0)),
+      taxKrw: Math.round(Number(found?.taxKrw || 0)),
       netKrw: Math.round(Number(found?.netKrw || 0)),
     });
   }
@@ -38,6 +40,10 @@ function buildFullYearMonths(data = [], year = '2026') {
 function formatUsdFull(val) {
   const n = Number(val || 0);
   return `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function formatKrwFull(val) {
+  return `${Math.round(Number(val || 0)).toLocaleString('ko-KR')}원`;
 }
 
 function formatPointLabel(val, currencyMode) {
@@ -72,13 +78,15 @@ function formatYAxisTick(tickVal, currencyMode) {
 export default function MonthlyDividendChart({
   data = [],
   year = '2026',
+  currency = 'USD',
   availableYears = ['2026', '2025'],
   onYearChange,
   selectedTicker = '',
   selectedTickerName = '',
   onClearTicker,
 }) {
-  const [currencyMode, setCurrencyMode] = useState('USD'); // 'USD' | 'KRW'
+  const currencyMode = currency === 'KRW' ? 'KRW' : 'USD';
+  const [taxBasis, setTaxBasis] = useState('NET'); // 'NET' (세후) | 'GROSS' (세전)
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const svgRef = useRef(null);
 
@@ -101,14 +109,21 @@ export default function MonthlyDividendChart({
   const plotH = height - pad.top - pad.bottom;
 
   const chartSeries = useMemo(() => {
-    const values = months.map((m) => (currencyMode === 'USD' ? m.netUsd : m.netKrw));
+    const pickValue = (m) => {
+      if (taxBasis === 'GROSS') {
+        return currencyMode === 'USD' ? m.grossUsd : m.grossKrw;
+      }
+      return currencyMode === 'USD' ? m.netUsd : m.netKrw;
+    };
+
+    const values = months.map(pickValue);
     const rawMax = Math.max(0, ...values);
     const niceMax = rawMax <= 0
       ? (currencyMode === 'USD' ? 100 : 100000)
       : rawMax * 1.28;
 
     const pts = months.map((m, idx) => {
-      const val = currencyMode === 'USD' ? m.netUsd : m.netKrw;
+      const val = pickValue(m);
       const x = pad.left + innerXPad + (idx / 11) * dataSpanW;
       const y = pad.top + plotH - (val / niceMax) * plotH;
       return {
@@ -127,7 +142,7 @@ export default function MonthlyDividendChart({
     });
 
     return { pts, niceMax, rawMax, ticks };
-  }, [months, currencyMode, pad.left, pad.top, innerXPad, dataSpanW, plotH]);
+  }, [months, currencyMode, taxBasis, pad.left, pad.top, innerXPad, dataSpanW, plotH]);
 
   const linePath = useMemo(() => {
     const { pts } = chartSeries;
@@ -188,7 +203,7 @@ export default function MonthlyDividendChart({
             </span>
           ) : (
             <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-              (전체 종목 · 세후 실수령 기준 · 1월~12월)
+              (전체 종목 · {taxBasis === 'GROSS' ? '세전' : '세후 실수령'} · {currencyMode === 'USD' ? 'USD $' : 'KRW ₩'} 기준)
             </span>
           )}
         </div>
@@ -215,20 +230,20 @@ export default function MonthlyDividendChart({
             </select>
           </label>
 
-          <div className="dividend-currency-toggle" role="group" aria-label="배당 차트 통화 전환">
+          <div className="dividend-currency-toggle" role="group" aria-label="배당 차트 세전/세후 전환">
             <button
               type="button"
-              className={`dividend-toggle-btn ${currencyMode === 'USD' ? 'active' : ''}`}
-              onClick={() => setCurrencyMode('USD')}
+              className={`dividend-toggle-btn ${taxBasis === 'NET' ? 'active' : ''}`}
+              onClick={() => setTaxBasis('NET')}
             >
-              USD ($)
+              세후 (실수령)
             </button>
             <button
               type="button"
-              className={`dividend-toggle-btn ${currencyMode === 'KRW' ? 'active krw' : ''}`}
-              onClick={() => setCurrencyMode('KRW')}
+              className={`dividend-toggle-btn ${taxBasis === 'GROSS' ? 'active krw' : ''}`}
+              onClick={() => setTaxBasis('GROSS')}
             >
-              KRW (원)
+              세전
             </button>
           </div>
         </div>
@@ -243,16 +258,22 @@ export default function MonthlyDividendChart({
             </span>
             <span>
               세후 배당금:{' '}
-              <strong style={{ color: '#38bdf8' }}>
-                {formatUsdFull(active.netUsd)}
+              <strong style={{ color: currencyMode === 'USD' ? '#38bdf8' : '#34d399' }}>
+                {currencyMode === 'USD' ? formatUsdFull(active.netUsd) : formatKrwFull(active.netKrw)}
               </strong>{' '}
               <span style={{ color: '#94a3b8' }}>
-                ({active.netKrw.toLocaleString('ko-KR')}원)
+                ({currencyMode === 'USD' ? formatKrwFull(active.netKrw) : formatUsdFull(active.netUsd)})
               </span>
             </span>
             <span>
-              세전: <strong>{formatUsdFull(active.grossUsd)}</strong> · 세금:{' '}
-              <strong style={{ color: '#f87171' }}>-{formatUsdFull(active.taxUsd)}</strong>
+              세전:{' '}
+              <strong>
+                {currencyMode === 'USD' ? formatUsdFull(active.grossUsd) : formatKrwFull(active.grossKrw)}
+              </strong>{' '}
+              · 세금:{' '}
+              <strong style={{ color: '#f87171' }}>
+                -{currencyMode === 'USD' ? formatUsdFull(active.taxUsd) : formatKrwFull(active.taxKrw)}
+              </strong>
             </span>
             <span>
               지급 건수: <strong style={{ color: '#34d399' }}>{active.count}건</strong>
@@ -261,8 +282,8 @@ export default function MonthlyDividendChart({
         ) : (
           <span style={{ color: '#64748b' }}>
             {selectedTicker
-              ? `[${selectedTicker}] 월별 포인트에 마우스를 올리면 세후 배당금($, 원)과 지급 건수를 확인할 수 있습니다.`
-              : '월별 포인트에 마우스를 올리면 해당 월의 세후 배당금($, 원)과 지급 건수를 확인할 수 있습니다.'}
+              ? `[${selectedTicker}] 월별 포인트에 마우스를 올리면 ${currencyMode === 'USD' ? 'USD($)' : 'KRW(원)'} 기준 세전·세후 배당금과 지급 건수를 확인할 수 있습니다.`
+              : `월별 포인트에 마우스를 올리면 해당 월의 ${currencyMode === 'USD' ? 'USD($)' : 'KRW(원)'} 기준 세전·세후 배당금과 지급 건수를 확인할 수 있습니다.`}
           </span>
         )}
       </div>
@@ -419,11 +440,21 @@ export default function MonthlyDividendChart({
                 <text x={boxX + 10} y={boxY + 18} fill="#f8fafc" fontSize="11" fontWeight="700">
                   {year}년 {active.monthNum}월{selectedTicker ? ` [${selectedTicker}]` : ''} · 지급 {active.count}건
                 </text>
-                <text x={boxX + 10} y={boxY + 35} fill="#38bdf8" fontSize="11" fontWeight="600">
-                  세후 {formatUsdFull(active.netUsd)} ({active.netKrw.toLocaleString('ko-KR')}원)
+                <text x={boxX + 10} y={boxY + 35} fill={strokeColor} fontSize="11" fontWeight="600">
+                  {taxBasis === 'GROSS' ? '세전' : '세후'}{' '}
+                  {currencyMode === 'USD'
+                    ? formatUsdFull(taxBasis === 'GROSS' ? active.grossUsd : active.netUsd)
+                    : formatKrwFull(taxBasis === 'GROSS' ? active.grossKrw : active.netKrw)}{' '}
+                  ({currencyMode === 'USD'
+                    ? formatKrwFull(taxBasis === 'GROSS' ? active.grossKrw : active.netKrw)
+                    : formatUsdFull(taxBasis === 'GROSS' ? active.grossUsd : active.netUsd)})
                 </text>
                 <text x={boxX + 10} y={boxY + 49} fill="#94a3b8" fontSize="9.8">
-                  세전 {formatUsdFull(active.grossUsd)} / 세금 -{formatUsdFull(active.taxUsd)}
+                  {taxBasis === 'GROSS' ? '세후' : '세전'}{' '}
+                  {currencyMode === 'USD'
+                    ? formatUsdFull(taxBasis === 'GROSS' ? active.netUsd : active.grossUsd)
+                    : formatKrwFull(taxBasis === 'GROSS' ? active.netKrw : active.grossKrw)}{' '}
+                  / 세금 -{currencyMode === 'USD' ? formatUsdFull(active.taxUsd) : formatKrwFull(active.taxKrw)}
                 </text>
               </g>
             );

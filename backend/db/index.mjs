@@ -52,7 +52,8 @@ const TABLES_WITH_SERIAL_ID = new Set([
   'monthly_asset_snapshots',
   'order_intents',
   'risk_guard_logs',
-  'overseas_dividends'
+  'overseas_dividends',
+  'overseas_stock_purchases'
 ]);
 
 /**
@@ -1031,6 +1032,8 @@ CREATE TABLE IF NOT EXISTS overseas_dividends (
   tax_amount REAL DEFAULT 0,
   net_amount REAL DEFAULT 0,
   fx_rate REAL DEFAULT 0,
+  gross_amount_krw INTEGER DEFAULT 0,
+  tax_amount_krw INTEGER DEFAULT 0,
   net_amount_krw INTEGER DEFAULT 0,
   raw_json TEXT DEFAULT '{}',
   synced_at TEXT DEFAULT (datetime('now', 'localtime')),
@@ -1039,6 +1042,26 @@ CREATE TABLE IF NOT EXISTS overseas_dividends (
 CREATE INDEX IF NOT EXISTS idx_overseas_dividends_pay_date ON overseas_dividends (pay_date DESC);
 CREATE INDEX IF NOT EXISTS idx_overseas_dividends_pay_month ON overseas_dividends (pay_month);
 CREATE INDEX IF NOT EXISTS idx_overseas_dividends_ticker ON overseas_dividends (ticker);
+
+CREATE TABLE IF NOT EXISTS overseas_stock_purchases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  unique_key TEXT NOT NULL UNIQUE,
+  ticker TEXT NOT NULL,
+  stock_name TEXT DEFAULT '',
+  buy_date TEXT NOT NULL,
+  qty REAL NOT NULL DEFAULT 0,
+  buy_price_usd REAL NOT NULL DEFAULT 0,
+  buy_amount_usd REAL NOT NULL DEFAULT 0,
+  fx_rate REAL NOT NULL DEFAULT 0,
+  buy_price_krw INTEGER NOT NULL DEFAULT 0,
+  buy_amount_krw INTEGER NOT NULL DEFAULT 0,
+  source TEXT DEFAULT 'KIWOOM_API',
+  memo TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_overseas_purchases_ticker ON overseas_stock_purchases(ticker);
+CREATE INDEX IF NOT EXISTS idx_overseas_purchases_buy_date ON overseas_stock_purchases(buy_date);
 `;
 
 /**
@@ -1069,10 +1092,34 @@ export function initSqliteSchema(database) {
     `ALTER TABLE ai_trade_decisions ADD COLUMN avoid_tickers_json TEXT DEFAULT '[]'`,
     `ALTER TABLE ai_market_briefings ADD COLUMN analysis_type TEXT DEFAULT 'MARKET_BRIEFING'`,
     `ALTER TABLE order_intents ADD COLUMN reason TEXT`,
+    `ALTER TABLE overseas_dividends ADD COLUMN gross_amount_krw INTEGER DEFAULT 0`,
+    `ALTER TABLE overseas_dividends ADD COLUMN tax_amount_krw INTEGER DEFAULT 0`,
   ];
   for (const sql of safeAlters) {
     try { database.exec(sql); } catch (_) {}
   }
+  try {
+    database.exec(`
+      UPDATE overseas_dividends
+      SET gross_amount_krw = CAST(ROUND(gross_amount * CASE
+            WHEN UPPER(COALESCE(currency, 'USD')) = 'KRW' THEN 1
+            WHEN fx_rate > 0 THEN fx_rate
+            WHEN net_amount > 0 AND net_amount_krw > 0 THEN (CAST(net_amount_krw AS REAL) / net_amount)
+            ELSE 1340
+          END) AS INTEGER)
+      WHERE COALESCE(gross_amount_krw, 0) = 0 AND COALESCE(gross_amount, 0) > 0
+    `);
+    database.exec(`
+      UPDATE overseas_dividends
+      SET tax_amount_krw = CAST(ROUND(tax_amount * CASE
+            WHEN UPPER(COALESCE(currency, 'USD')) = 'KRW' THEN 1
+            WHEN fx_rate > 0 THEN fx_rate
+            WHEN net_amount > 0 AND net_amount_krw > 0 THEN (CAST(net_amount_krw AS REAL) / net_amount)
+            ELSE 1340
+          END) AS INTEGER)
+      WHERE COALESCE(tax_amount_krw, 0) = 0 AND COALESCE(tax_amount, 0) > 0
+    `);
+  } catch (_) {}
   try {
     database.exec(`
       UPDATE trades
@@ -1385,14 +1432,38 @@ CREATE TABLE IF NOT EXISTS overseas_dividends (
   tax_amount REAL DEFAULT 0,
   net_amount REAL DEFAULT 0,
   fx_rate REAL DEFAULT 0,
+  gross_amount_krw INTEGER DEFAULT 0,
+  tax_amount_krw INTEGER DEFAULT 0,
   net_amount_krw INTEGER DEFAULT 0,
   raw_json TEXT DEFAULT '{}',
   synced_at TEXT DEFAULT CURRENT_TIMESTAMP,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+ALTER TABLE overseas_dividends ADD COLUMN IF NOT EXISTS gross_amount_krw INTEGER DEFAULT 0;
+ALTER TABLE overseas_dividends ADD COLUMN IF NOT EXISTS tax_amount_krw INTEGER DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_overseas_dividends_pay_date ON overseas_dividends (pay_date DESC);
 CREATE INDEX IF NOT EXISTS idx_overseas_dividends_pay_month ON overseas_dividends (pay_month);
 CREATE INDEX IF NOT EXISTS idx_overseas_dividends_ticker ON overseas_dividends (ticker);
+
+CREATE TABLE IF NOT EXISTS overseas_stock_purchases (
+  id SERIAL PRIMARY KEY,
+  unique_key TEXT NOT NULL UNIQUE,
+  ticker TEXT NOT NULL,
+  stock_name TEXT DEFAULT '',
+  buy_date TEXT NOT NULL,
+  qty REAL NOT NULL DEFAULT 0,
+  buy_price_usd REAL NOT NULL DEFAULT 0,
+  buy_amount_usd REAL NOT NULL DEFAULT 0,
+  fx_rate REAL NOT NULL DEFAULT 0,
+  buy_price_krw INTEGER NOT NULL DEFAULT 0,
+  buy_amount_krw INTEGER NOT NULL DEFAULT 0,
+  source TEXT DEFAULT 'KIWOOM_API',
+  memo TEXT DEFAULT '',
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_overseas_purchases_ticker ON overseas_stock_purchases(ticker);
+CREATE INDEX IF NOT EXISTS idx_overseas_purchases_buy_date ON overseas_stock_purchases(buy_date);
 `;
 
 /**
@@ -1603,11 +1674,37 @@ export function migrateAndSeedTenBots(database = dbInstance) {
     `ALTER TABLE bot_positions ADD COLUMN buy_reason TEXT`,
     `ALTER TABLE trades ADD COLUMN buy_reason TEXT`,
     `ALTER TABLE trades ADD COLUMN sell_reason TEXT`,
-    `ALTER TABLE order_intents ADD COLUMN reason TEXT`
+    `ALTER TABLE order_intents ADD COLUMN reason TEXT`,
+    `ALTER TABLE overseas_dividends ADD COLUMN gross_amount_krw INTEGER DEFAULT 0`,
+    `ALTER TABLE overseas_dividends ADD COLUMN tax_amount_krw INTEGER DEFAULT 0`
   ];
   for (const sql of positionAlterColumns) {
     try { database.exec(sql); } catch (_) {}
   }
+
+  // 기존 overseas_dividends 세전/세금 원화 환산액 백필 (gross_amount_krw / tax_amount_krw)
+  try {
+    database.exec(`
+      UPDATE overseas_dividends
+      SET gross_amount_krw = CAST(ROUND(gross_amount * CASE
+            WHEN UPPER(COALESCE(currency, 'USD')) = 'KRW' THEN 1
+            WHEN fx_rate > 0 THEN fx_rate
+            WHEN net_amount > 0 AND net_amount_krw > 0 THEN (CAST(net_amount_krw AS REAL) / net_amount)
+            ELSE 1340
+          END) AS INTEGER)
+      WHERE COALESCE(gross_amount_krw, 0) = 0 AND COALESCE(gross_amount, 0) > 0
+    `);
+    database.exec(`
+      UPDATE overseas_dividends
+      SET tax_amount_krw = CAST(ROUND(tax_amount * CASE
+            WHEN UPPER(COALESCE(currency, 'USD')) = 'KRW' THEN 1
+            WHEN fx_rate > 0 THEN fx_rate
+            WHEN net_amount > 0 AND net_amount_krw > 0 THEN (CAST(net_amount_krw AS REAL) / net_amount)
+            ELSE 1340
+          END) AS INTEGER)
+      WHERE COALESCE(tax_amount_krw, 0) = 0 AND COALESCE(tax_amount, 0) > 0
+    `);
+  } catch (_) {}
 
   // 기존 실계좌 동기화로 포지션만 CLOSED되고 trades가 HOLDING으로 남은 고스트 레코드 및 NULL 정산 필드 정리
   try {

@@ -273,7 +273,7 @@ export class Router {
       }
 
       // 8. Overseas Stock Dividends
-      // [Antigravity-Comment] 키움 REST API 기반 해외주식 배당 이력 조회(DB 전용 50건 페이징·월별 추이) 및 수동 증분 동기화
+      // [Antigravity-Comment] 키움 REST API 기반 해외주식 배당 이력 조회(DB 전용 50건 페이징·월별 추이·티커별 회수율) 및 수동 증분 동기화
       if (pathname === '/api/dividends' && method === 'GET') {
         return DividendController.getDividends(req, res, urlObj);
       }
@@ -282,6 +282,21 @@ export class Router {
       }
       if (pathname === '/api/dividends/sync' && method === 'POST') {
         return await DividendController.postSync(req, res);
+      }
+      if (pathname === '/api/dividends/tickers' && method === 'GET') {
+        return DividendController.getTickerBoard(req, res, urlObj);
+      }
+      if (pathname.match(/^\/api\/dividends\/tickers\/([^/]+)\/purchases$/) && method === 'GET') {
+        const ticker = decodeURIComponent(pathname.split('/')[4]);
+        return DividendController.getTickerPurchases(req, res, ticker);
+      }
+      if (pathname.match(/^\/api\/dividends\/tickers\/([^/]+)\/purchases$/) && method === 'POST') {
+        const ticker = decodeURIComponent(pathname.split('/')[4]);
+        return await DividendController.postTickerPurchase(req, res, ticker);
+      }
+      if (pathname.match(/^\/api\/dividends\/purchases\/([^/]+)$/) && method === 'DELETE') {
+        const id = decodeURIComponent(pathname.split('/')[4]);
+        return await DividendController.deletePurchase(req, res, id);
       }
 
       // 404

@@ -100,6 +100,8 @@ export const ALL_CANDIDATE_STOCKS = [
  */
 export const DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_API_ID = 'kt00015';
 export const DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH = '/api/dostk/acnt';
+export const DEFAULT_KIWOOM_OVERSEAS_PURCHASE_API_ID = 'kt00015';
+export const DEFAULT_KIWOOM_OVERSEAS_HOLDING_API_ID = 'kt00018';
 
 /**
  * [Antigravity-Comment]
@@ -461,11 +463,38 @@ export function normalizeOverseasDividendItems(rawItems = [], fallbackFxRate = 1
         0
       )
     );
+    const explicitGrossKrw = Math.abs(
+      parseKiwoomNumber(
+        raw.gross_amount_krw ??
+        raw.krw_dvdn_amt ??
+        raw.won_dvdn_amt ??
+        0
+      )
+    );
+    const explicitTaxKrw = Math.abs(
+      parseKiwoomNumber(
+        raw.tax_amount_krw ??
+        raw.krw_tax_amt ??
+        raw.won_tax_amt ??
+        0
+      )
+    );
+
     const netAmountKrw = explicitKrw > 0
       ? Math.round(explicitKrw)
       : currency === 'KRW'
       ? Math.round(netAmount)
       : Math.round(netAmount * fxRate);
+    const grossAmountKrw = explicitGrossKrw > 0
+      ? Math.round(explicitGrossKrw)
+      : currency === 'KRW'
+      ? Math.round(grossAmount)
+      : Math.round(grossAmount * fxRate);
+    const taxAmountKrw = explicitTaxKrw > 0
+      ? Math.round(explicitTaxKrw)
+      : currency === 'KRW'
+      ? Math.round(taxAmount)
+      : Math.round(taxAmount * fxRate);
 
     const explicitSeq = String(
       raw.tx_seq ??
@@ -502,6 +531,8 @@ export function normalizeOverseasDividendItems(rawItems = [], fallbackFxRate = 1
       tax_amount: taxAmount,
       net_amount: netAmount,
       fx_rate: fxRate,
+      gross_amount_krw: grossAmountKrw,
+      tax_amount_krw: taxAmountKrw,
       net_amount_krw: netAmountKrw,
       raw_json: JSON.stringify(raw),
     });
@@ -586,6 +617,26 @@ export class KiwoomClient {
             conf.kiwoom_overseas_dividend_body ||
             conf.kiwoom?.overseas_dividend_body ||
             null,
+          overseas_purchase_api_id:
+            conf.kiwoom_overseas_purchase_api_id ||
+            conf.kiwoom?.kiwoom_overseas_purchase_api_id ||
+            conf.kiwoom?.overseas_purchase_api_id ||
+            DEFAULT_KIWOOM_OVERSEAS_PURCHASE_API_ID,
+          overseas_purchase_path:
+            conf.kiwoom_overseas_purchase_path ||
+            conf.kiwoom?.kiwoom_overseas_purchase_path ||
+            conf.kiwoom?.overseas_purchase_path ||
+            DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH,
+          overseas_holding_api_id:
+            conf.kiwoom_overseas_holding_api_id ||
+            conf.kiwoom?.kiwoom_overseas_holding_api_id ||
+            conf.kiwoom?.overseas_holding_api_id ||
+            DEFAULT_KIWOOM_OVERSEAS_HOLDING_API_ID,
+          overseas_holding_path:
+            conf.kiwoom_overseas_holding_path ||
+            conf.kiwoom?.kiwoom_overseas_holding_path ||
+            conf.kiwoom?.overseas_holding_path ||
+            DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH,
           default_fx_rate: Number(conf.kiwoom?.default_fx_rate || conf.default_fx_rate || 0),
         };
       } catch (e) {
@@ -603,6 +654,10 @@ export class KiwoomClient {
           overseas_dividend_api_id: DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_API_ID,
           overseas_dividend_path: DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH,
           overseas_dividend_body: null,
+          overseas_purchase_api_id: DEFAULT_KIWOOM_OVERSEAS_PURCHASE_API_ID,
+          overseas_purchase_path: DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH,
+          overseas_holding_api_id: DEFAULT_KIWOOM_OVERSEAS_HOLDING_API_ID,
+          overseas_holding_path: DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH,
           default_fx_rate: 0,
         };
       } catch (e) {}
@@ -617,6 +672,10 @@ export class KiwoomClient {
       overseas_dividend_api_id: DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_API_ID,
       overseas_dividend_path: DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH,
       overseas_dividend_body: null,
+      overseas_purchase_api_id: DEFAULT_KIWOOM_OVERSEAS_PURCHASE_API_ID,
+      overseas_purchase_path: DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH,
+      overseas_holding_api_id: DEFAULT_KIWOOM_OVERSEAS_HOLDING_API_ID,
+      overseas_holding_path: DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH,
       default_fx_rate: 0,
     };
   }
@@ -1709,6 +1768,281 @@ export class KiwoomClient {
 
     return buildShareLedgerByTicker(mergedEvents);
   }
+
+  /**
+   * [Antigravity-Comment]
+   * 키움 REST API에서 해외주식 매수 체결 내역 및 보유종목 평균매입단가를 수집하여
+   * `overseas_stock_purchases` 테이블 규격으로 정규화해 반환합니다.
+   * - 기존 OAuth 2.0 토큰 및 250ms Rate Limiter를 그대로 재사용합니다.
+   * - 매수 체결 이력(1차) -> 누락 보유종목 잔고 평균가 보완(2차, `source='KIWOOM_HOLDING'`) 순으로 동작합니다.
+   * - 일시적 API 오류나 미지원 계좌에서도 예외를 던지지 않고 `{ purchases, warnings }`를 반환하여 배당 동기화를 보호합니다.
+   */
+  async fetchOverseasPurchaseBasis({ startDate = '2024-01-01', endDate = '' } = {}) {
+    const warnings = [];
+    const config = this.loadConfig();
+    if (!config.app_key || !config.app_secret) {
+      return {
+        purchases: [],
+        warnings: ['키움 API 키가 미설정되어 매수 이력 자동 수집을 건너뛰었습니다.'],
+      };
+    }
+
+    const token = await this.getAccessToken();
+    if (!token) {
+      return {
+        purchases: [],
+        warnings: ['키움 OAuth 토큰 발급에 실패하여 매수 이력 자동 수집을 건너뛰었습니다.'],
+      };
+    }
+
+    const endIso = normalizeIsoDate(endDate) || new Date().toISOString().slice(0, 10);
+    let fallbackFxRate = config.default_fx_rate > 0 ? config.default_fx_rate : 1340;
+    if (this.tossClient && typeof this.tossClient.getExchangeRate === 'function') {
+      try {
+        const liveRate = await this.tossClient.getExchangeRate();
+        if (Number.isFinite(liveRate) && liveRate > 0) {
+          fallbackFxRate = liveRate;
+        }
+      } catch (_) {}
+    }
+
+    const normalizedPurchases = new Map();
+    const coveredTickers = new Set();
+
+    // 1단계: 해외주식 매수 체결 내역 조회 (기존 캐시 또는 kt00015 tp='3' / 커스텀 purchase TR)
+    try {
+      const purchaseApiId = String(config.overseas_purchase_api_id || DEFAULT_KIWOOM_OVERSEAS_PURCHASE_API_ID).trim();
+      const rawPurchasePath = String(config.overseas_purchase_path || DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH).trim();
+      const purchaseUrl = rawPurchasePath.startsWith('http')
+        ? rawPurchasePath
+        : `${config.base_url}${rawPurchasePath.startsWith('/') ? rawPurchasePath : `/${rawPurchasePath}`}`;
+
+      let rawBuyEvents = [];
+      if (
+        purchaseApiId === DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_API_ID &&
+        Array.isArray(this._shareLedgerCache?.rawEvents) &&
+        this._shareLedgerCache.rawEvents.length > 0
+      ) {
+        rawBuyEvents = this._shareLedgerCache.rawEvents.filter((ev) => String(ev._tp || '') === '3');
+      } else {
+        const startIso = normalizeIsoDate(startDate) || '2024-01-01';
+        const yearChunks = [];
+        let curMs = Date.parse(`${startIso <= endIso ? startIso : endIso}T00:00:00Z`);
+        const endMs = Date.parse(`${endIso}T00:00:00Z`);
+        const maxSpanMs = 364 * 86400000;
+        while (curMs <= endMs) {
+          const chunkEndMs = Math.min(endMs, curMs + maxSpanMs);
+          yearChunks.push({
+            startYmd: new Date(curMs).toISOString().slice(0, 10).replace(/-/g, ''),
+            endYmd: new Date(chunkEndMs).toISOString().slice(0, 10).replace(/-/g, ''),
+          });
+          curMs = chunkEndMs + 86400000;
+        }
+
+        let activeToken = token;
+        for (const chunk of yearChunks) {
+          let contYn = 'N';
+          let nextKey = '';
+          let pageCount = 0;
+          while (pageCount < 50) {
+            pageCount += 1;
+            await this.rateLimitWait();
+            const resp = await fetch(purchaseUrl, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json;charset=UTF-8',
+                authorization: `Bearer ${activeToken}`,
+                'api-id': purchaseApiId,
+                'cont-yn': contYn,
+                'next-key': nextKey,
+              },
+              body: JSON.stringify({
+                strt_dt: chunk.startYmd,
+                end_dt: chunk.endYmd,
+                tp: '3',
+                stk_cd: '',
+                crnc_cd: '',
+                gds_tp: '3',
+                frgn_stex_code: '',
+                dmst_stex_tp: '%',
+              }),
+              signal: AbortSignal.timeout(12000),
+            });
+            if (resp.status === 401) {
+              const refreshed = await this.getAccessToken(true);
+              if (!refreshed) break;
+              activeToken = refreshed;
+              continue;
+            }
+            if (!resp.ok) break;
+            const resData = await resp.json().catch(() => null);
+            if (!resData || (resData.return_code !== undefined && Number(resData.return_code) !== 0)) {
+              break;
+            }
+            for (const val of Object.values(resData)) {
+              if (Array.isArray(val)) {
+                rawBuyEvents.push(...val);
+              }
+            }
+            const respContYn = String(
+              resp.headers.get('cont-yn') || resData?.['cont-yn'] || resData?.cont_yn || 'N'
+            ).trim().toUpperCase();
+            const respNextKey = String(
+              resp.headers.get('next-key') || resData?.['next-key'] || resData?.next_key || ''
+            ).trim();
+            if (respContYn === 'Y' && respNextKey && respNextKey !== nextKey) {
+              contYn = 'Y';
+              nextKey = respNextKey;
+            } else {
+              break;
+            }
+          }
+        }
+      }
+
+      const seqCounter = new Map();
+      for (const raw of rawBuyEvents) {
+        const label = [raw.rmrk_nm, raw.io_tp_nm, raw.trde_tp_nm, raw.sll_buy_tp_nm]
+          .filter(Boolean)
+          .join(' ');
+        if (!/매수|buy/i.test(label) || /취소|정정|매도|sell/i.test(label)) continue;
+
+        const rawTicker = raw.ticker ?? raw.stk_cd ?? raw.ovrs_pdno ?? raw.pdno ?? '';
+        const rawName = raw.stock_name ?? raw.stk_nm ?? raw.ovrs_item_name ?? '';
+        if (!rawTicker || String(rawTicker).includes('-')) continue;
+        const ticker = normalizeTickerSymbol(rawTicker, rawName);
+        if (!ticker || ticker === 'UNKNOWN') continue;
+
+        const buyDate = normalizeIsoDate(raw.cntr_dt ?? raw.trde_dt ?? raw.ord_dt ?? raw.buy_date);
+        if (!buyDate) continue;
+
+        const qty = Math.abs(
+          parseKiwoomNumber(raw.qty ?? raw.trde_qty_jwa_cnt ?? raw.cntr_qty ?? raw.trde_qty ?? 0)
+        );
+        if (qty <= 0) continue;
+
+        let buyAmountUsd = Math.abs(
+          parseKiwoomNumber(raw.buy_amount_usd ?? raw.fc_trde_amt ?? raw.fc_exct_amt ?? raw.frcr_trde_amt ?? 0)
+        );
+        let buyPriceUsd = Math.abs(
+          parseKiwoomNumber(raw.buy_price_usd ?? raw.fc_trde_uprc ?? raw.trde_uprc ?? raw.cntr_pric ?? 0)
+        );
+        if (buyPriceUsd <= 0 && buyAmountUsd > 0) {
+          buyPriceUsd = buyAmountUsd / qty;
+        } else if (buyAmountUsd <= 0 && buyPriceUsd > 0) {
+          buyAmountUsd = buyPriceUsd * qty;
+        }
+        if (buyPriceUsd <= 0 || buyAmountUsd <= 0) continue;
+
+        let fxRate = Math.abs(
+          parseKiwoomNumber(raw.fx_rate ?? raw.aply_exrt ?? raw.trde_exrt ?? raw.exrt ?? 0)
+        );
+        if (fxRate <= 0) fxRate = fallbackFxRate;
+        fxRate = Number(fxRate.toFixed(2));
+
+        const buyPriceKrw = Math.round(buyPriceUsd * fxRate);
+        const buyAmountKrw = Math.round(buyAmountUsd * fxRate);
+        const txSeq = String(raw.trde_no ?? raw.ord_no ?? raw.seq_no ?? '').trim();
+        const keyBase = `KIWOOM_API|${buyDate}|${ticker}|${qty.toFixed(4)}|${buyPriceUsd.toFixed(4)}`;
+        const resolvedSeq = txSeq || String((seqCounter.get(keyBase) || 0) + 1);
+        seqCounter.set(keyBase, (seqCounter.get(keyBase) || 0) + 1);
+        const uniqueKey = `${keyBase}|${resolvedSeq}`;
+
+        normalizedPurchases.set(uniqueKey, {
+          unique_key: uniqueKey,
+          ticker,
+          stock_name: String(rawName || ticker).trim(),
+          buy_date: buyDate,
+          qty: Number(qty.toFixed(6)),
+          buy_price_usd: Number(buyPriceUsd.toFixed(4)),
+          buy_amount_usd: Number(buyAmountUsd.toFixed(4)),
+          fx_rate: fxRate,
+          buy_price_krw: buyPriceKrw,
+          buy_amount_krw: buyAmountKrw,
+          source: 'KIWOOM_API',
+          memo: '키움 체결내역 자동 수집',
+        });
+        coveredTickers.add(ticker);
+      }
+    } catch (err) {
+      warnings.push(`해외주식 매수 체결 내역 조회 경고: ${err.message}`);
+    }
+
+    // 2단계: 매수 체결 이력이 누락된 보유 종목을 해외주식 잔고 TR(평균매입단가·보유수량)로 보완
+    try {
+      const holdingApiId = String(config.overseas_holding_api_id || DEFAULT_KIWOOM_OVERSEAS_HOLDING_API_ID).trim();
+      const rawHoldingPath = String(config.overseas_holding_path || DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH).trim();
+      const holdingUrl = rawHoldingPath.startsWith('http')
+        ? rawHoldingPath
+        : `${config.base_url}${rawHoldingPath.startsWith('/') ? rawHoldingPath : `/${rawHoldingPath}`}`;
+
+      await this.rateLimitWait();
+      const resp = await fetch(holdingUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json;charset=UTF-8',
+          authorization: `Bearer ${token}`,
+          'api-id': holdingApiId,
+        },
+        body: JSON.stringify({
+          qry_tp: '1',
+          dmst_stex_tp: 'KRX',
+          gds_tp: '3',
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (resp.ok) {
+        const resData = await resp.json().catch(() => null);
+        if (resData && (resData.return_code === undefined || Number(resData.return_code) === 0)) {
+          const holdingRows = [];
+          for (const val of Object.values(resData)) {
+            if (Array.isArray(val)) holdingRows.push(...val);
+          }
+          for (const h of holdingRows) {
+            const rawTicker = h.ticker ?? h.stk_cd ?? h.ovrs_pdno ?? h.pdno ?? '';
+            const rawName = h.stock_name ?? h.stk_nm ?? h.ovrs_item_name ?? '';
+            const ticker = normalizeTickerSymbol(rawTicker, rawName);
+            if (!ticker || ticker === 'UNKNOWN' || !/^[A-Z][A-Z0-9.-]*$/.test(ticker)) continue;
+            if (coveredTickers.has(ticker)) continue;
+
+            const qty = Math.abs(
+              parseKiwoomNumber(h.hldg_qty ?? h.rmnd_qty ?? h.bal_qty ?? h.qty ?? 0)
+            );
+            const avgPriceUsd = Math.abs(
+              parseKiwoomNumber(h.pchs_avg_pric ?? h.avg_buy_price ?? h.pur_pric ?? h.fc_pur_pric ?? 0)
+            );
+            if (qty <= 0 || avgPriceUsd <= 0) continue;
+
+            const buyAmountUsd = Number((qty * avgPriceUsd).toFixed(4));
+            const fxRate = Number(fallbackFxRate.toFixed(2));
+            const uniqueKey = `KIWOOM_HOLDING|${ticker}`;
+
+            normalizedPurchases.set(uniqueKey, {
+              unique_key: uniqueKey,
+              ticker,
+              stock_name: String(rawName || ticker).trim(),
+              buy_date: endIso,
+              qty: Number(qty.toFixed(6)),
+              buy_price_usd: Number(avgPriceUsd.toFixed(4)),
+              buy_amount_usd: buyAmountUsd,
+              fx_rate: fxRate,
+              buy_price_krw: Math.round(avgPriceUsd * fxRate),
+              buy_amount_krw: Math.round(buyAmountUsd * fxRate),
+              source: 'KIWOOM_HOLDING',
+              memo: '키움 보유잔고 평균단가 보완',
+            });
+          }
+        }
+      }
+    } catch (err) {
+      warnings.push(`해외주식 보유잔고 평균단가 보완 조회 경고: ${err.message}`);
+    }
+
+    return {
+      purchases: Array.from(normalizedPurchases.values()),
+      warnings,
+    };
+  }
 }
 
 /**
@@ -2085,4 +2419,13 @@ export async function enrichDividendSharesAndDps(items = [], options = {}) {
 export async function fetchOverseasDividendHistory({ startDate, endDate }) {
   const { kiwoomClient } = await import('../services/market_service.mjs');
   return kiwoomClient.fetchOverseasDividendHistory({ startDate, endDate });
+}
+
+/**
+ * [Antigravity-Comment]
+ * 모듈 단독 import 호환용 비동기 헬퍼 함수 (`fetchOverseasPurchaseBasis({ startDate, endDate })`)
+ */
+export async function fetchOverseasPurchaseBasis({ startDate, endDate } = {}) {
+  const { kiwoomClient } = await import('../services/market_service.mjs');
+  return kiwoomClient.fetchOverseasPurchaseBasis({ startDate, endDate });
 }

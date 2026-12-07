@@ -3,13 +3,16 @@
  * @file OverseasDividendPanel.jsx
  * @description
  * 키움증권 REST API 기반 '해외 주식 배당' 메인 패널 컴포넌트입니다.
- * - 기본 조회 연도는 항상 조회 시점(KST 기준) 해당 연도로 설정되며, 그래프 상단 연도 선택 SELECT BOX로 연도별 전환이 가능합니다.
- * - 하단 게시판 조회 영역에 종목(티커) 선택 SELECT BOX를 제공하며, 티커 선택 시 게시판·요약 KPI·상단 월별 배당금 선그래프가 동시에 해당 종목 기준으로 연동 전환됩니다.
- * - 화면 진입·새로고침·연도/티커/페이지 이동·검색 시에는 오직 DB 데이터만 조회합니다.
+ * - 상단 원/달러 통화 전환 토글(`[🇺🇸 달러 (USD $)]` / `[🇰🇷 원화 (KRW ₩)]`)로 상단 5대 KPI 카드,
+ *   중단 월별 배당금 선그래프, 하단 티커별 배당·회수율 게시판 및 합계 행을 100% 동기화하여 동적 전환합니다.
+ * - 하단은 `[📊 티커별 배당·회수율 현황]`(기본 활성)과 `[📋 배당 지급 상세 이력 (50건 페이징)]` 탭으로 전환합니다.
+ * - 화면 진입·새로고침·필터/탭 전환 시에는 오직 DB 데이터만 조회하며, 외부 API는 수동 동기화 클릭 시에만 호출합니다.
  */
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { api } from '../../services/api';
 import MonthlyDividendChart from './MonthlyDividendChart';
+import TickerDividendBoard from './TickerDividendBoard';
+import TickerPurchaseModal from './TickerPurchaseModal';
 
 const FIXED_PAGE_SIZE = 50;
 
@@ -18,6 +21,23 @@ function getCurrentKstYear() {
     timeZone: 'Asia/Seoul',
     year: 'numeric',
   }).format(new Date());
+}
+
+function formatUsd(val, digits = 2) {
+  const num = Number(val || 0);
+  return `$${num.toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
+}
+
+function formatKrw(val) {
+  return `${Math.round(Number(val || 0)).toLocaleString('ko-KR')}원`;
+}
+
+function formatPct(val) {
+  if (val === null || val === undefined || !Number.isFinite(Number(val))) return null;
+  return `${Number(val).toFixed(2)}%`;
 }
 
 function formatForeignAmount(amount, currency = 'USD', digits = 2) {
@@ -44,6 +64,19 @@ function formatShares(shares) {
 }
 
 export default function OverseasDividendPanel() {
+  // 전역 통화 상태 (Lifting State Up + localStorage 영속화)
+  const [currency, setCurrency] = useState(() => {
+    try {
+      const saved = localStorage.getItem('dividend_currency');
+      return saved === 'KRW' ? 'KRW' : 'USD';
+    } catch (_) {
+      return 'USD';
+    }
+  });
+
+  // 하단 게시판 뷰 탭 ('tickers': 티커별 배당·회수율 현황[기본] | 'history': 배당 지급 상세 이력)
+  const [activeTab, setActiveTab] = useState('tickers');
+
   const [selectedYear, setSelectedYear] = useState(() => getCurrentKstYear());
   const [availableYears, setAvailableYears] = useState(() => {
     const curYr = getCurrentKstYear();
@@ -53,6 +86,7 @@ export default function OverseasDividendPanel() {
   const [selectedTicker, setSelectedTicker] = useState('');
   const [availableTickers, setAvailableTickers] = useState([]);
 
+  // 상세 배당 지급 이력 상태 (50건 페이징)
   const [items, setItems] = useState([]);
   const [pagination, setPagination] = useState({
     page: 1,
@@ -60,16 +94,27 @@ export default function OverseasDividendPanel() {
     totalCount: 0,
     totalPages: 1,
   });
-  const [summary, setSummary] = useState({
+  const [detailSummary, setDetailSummary] = useState({
     totalCount: 0,
     activeMonthCount: 0,
     elapsedMonths: 12,
+    totalCostUsd: 0,
+    totalCostKrw: 0,
     totalGrossUsd: 0,
+    totalGrossKrw: 0,
     totalTaxUsd: 0,
+    totalTaxKrw: 0,
     totalNetUsd: 0,
     totalNetKrw: 0,
+    overallGrossRecoveryRateUsd: null,
+    overallNetRecoveryRateUsd: null,
+    overallGrossRecoveryRateKrw: null,
+    overallNetRecoveryRateKrw: null,
+    avgMonthlyGrossUsd: 0,
+    avgMonthlyGrossKrw: 0,
     avgMonthlyNetUsd: 0,
     avgMonthlyNetKrw: 0,
+    currentFxRate: 1340,
   });
   const [syncMeta, setSyncMeta] = useState({
     isInitialized: false,
@@ -80,11 +125,61 @@ export default function OverseasDividendPanel() {
   });
   const [monthlyData, setMonthlyData] = useState([]);
 
+  // 티커별 배당·회수율 게시판 상태
+  const [tickerBoardYear, setTickerBoardYear] = useState('ALL');
+  const [tickerItems, setTickerItems] = useState([]);
+  const [tickerPagination, setTickerPagination] = useState({
+    page: 1,
+    pageSize: FIXED_PAGE_SIZE,
+    totalCount: 0,
+    totalPages: 1,
+  });
+  const [tickerSummary, setTickerSummary] = useState({
+    totalTickerCount: 0,
+    totalDividendCount: 0,
+    activeMonthCount: 0,
+    elapsedMonths: 12,
+    totalCostUsd: 0,
+    totalCostKrw: 0,
+    totalGrossUsd: 0,
+    totalGrossKrw: 0,
+    totalTaxUsd: 0,
+    totalTaxKrw: 0,
+    totalNetUsd: 0,
+    totalNetKrw: 0,
+    overallGrossRecoveryRateUsd: null,
+    overallNetRecoveryRateUsd: null,
+    overallGrossRecoveryRateKrw: null,
+    overallNetRecoveryRateKrw: null,
+    avgMonthlyGrossUsd: 0,
+    avgMonthlyGrossKrw: 0,
+    avgMonthlyNetUsd: 0,
+    avgMonthlyNetKrw: 0,
+    currentFxRate: 1340,
+  });
+  const [tickerSearchInput, setTickerSearchInput] = useState('');
+  const [tickerAppliedSearch, setTickerAppliedSearch] = useState('');
+  const [tickerSortBy, setTickerSortBy] = useState('netDividendUsd');
+  const [tickerSortDir, setTickerSortDir] = useState('desc');
+  const [isLoadingTickerBoard, setIsLoadingTickerBoard] = useState(false);
+
+  // 상세 이력 검색 상태
   const [searchInput, setSearchInput] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const [isLoadingBoard, setIsLoadingBoard] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [bannerInfo, setBannerInfo] = useState(null);
+
+  // 매수 이력 관리 모달 상태
+  const [purchaseModalTarget, setPurchaseModalTarget] = useState(null);
+
+  const handleCurrencyChange = (nextCurrency) => {
+    const safe = nextCurrency === 'KRW' ? 'KRW' : 'USD';
+    setCurrency(safe);
+    try {
+      localStorage.setItem('dividend_currency', safe);
+    } catch (_) {}
+  };
 
   const selectedTickerObj = useMemo(
     () => availableTickers.find((t) => t.ticker === selectedTicker) || null,
@@ -93,7 +188,7 @@ export default function OverseasDividendPanel() {
 
   /**
    * [Antigravity-Comment]
-   * DB 전용 월별 배당금 추이 시계열 조회 (티커 선택 시 해당 종목의 월별 지급액만 조회)
+   * DB 전용 월별 배당금 추이 시계열 조회
    */
   const loadMonthlyChart = useCallback(async (targetYear = selectedYear, targetTicker = selectedTicker) => {
     try {
@@ -107,7 +202,53 @@ export default function OverseasDividendPanel() {
 
   /**
    * [Antigravity-Comment]
-   * DB 전용 배당 게시판 목록 조회 (연도 변경 시 해당 연도에 없는 티커가 선택되어 있으면 자동으로 전체 종목으로 폴백)
+   * DB 전용 티커별 배당·회수율 현황 게시판 조회
+   */
+  const loadTickerBoard = useCallback(async ({
+    year = tickerBoardYear,
+    search = tickerAppliedSearch,
+    sortBy = tickerSortBy,
+    sortDir = tickerSortDir,
+    page = 1,
+  } = {}) => {
+    setIsLoadingTickerBoard(true);
+    try {
+      const res = await api.fetchTickerDividendBoard({
+        year,
+        search,
+        sortBy,
+        sortDir,
+        page,
+        pageSize: FIXED_PAGE_SIZE,
+      });
+      setTickerItems(Array.isArray(res?.items) ? res.items : []);
+      if (Array.isArray(res?.availableYears) && res.availableYears.length > 0) {
+        setAvailableYears(res.availableYears);
+      }
+      if (res?.pagination) {
+        setTickerPagination({
+          page: Number(res.pagination.page || page),
+          pageSize: FIXED_PAGE_SIZE,
+          totalCount: Number(res.pagination.totalCount || 0),
+          totalPages: Math.max(1, Number(res.pagination.totalPages || 1)),
+        });
+      }
+      if (res?.summary) {
+        setTickerSummary((prev) => ({ ...prev, ...res.summary }));
+      }
+    } catch (err) {
+      setBannerInfo({
+        type: 'error',
+        text: err.message || '티커별 배당·회수율 현황을 불러오는 중 오류가 발생했습니다.',
+      });
+    } finally {
+      setIsLoadingTickerBoard(false);
+    }
+  }, [tickerBoardYear, tickerAppliedSearch, tickerSortBy, tickerSortDir]);
+
+  /**
+   * [Antigravity-Comment]
+   * DB 전용 배당 지급 상세 이력 게시판 조회 (50건 페이징)
    */
   const loadDividendBoard = useCallback(async (
     targetPage = 1,
@@ -128,7 +269,6 @@ export default function OverseasDividendPanel() {
       const nextTickerList = Array.isArray(res?.availableTickers) ? res.availableTickers : [];
       setAvailableTickers(nextTickerList);
 
-      // 연도 전환 시 이전 연도에서 선택한 티커가 새 연도에 존재하지 않으면 전체 종목('')으로 자동 복귀
       if (targetTicker && nextTickerList.length > 0 && !nextTickerList.some((t) => t.ticker === targetTicker)) {
         setSelectedTicker('');
         const [fallbackBoard, fallbackMonthly] = await Promise.all([
@@ -152,7 +292,7 @@ export default function OverseasDividendPanel() {
           });
         }
         if (fallbackBoard?.summary) {
-          setSummary((prev) => ({ ...prev, ...fallbackBoard.summary }));
+          setDetailSummary((prev) => ({ ...prev, ...fallbackBoard.summary }));
         }
         if (fallbackBoard?.syncMeta) {
           setSyncMeta((prev) => ({ ...prev, ...fallbackBoard.syncMeta }));
@@ -176,7 +316,7 @@ export default function OverseasDividendPanel() {
         });
       }
       if (res?.summary) {
-        setSummary((prev) => ({ ...prev, ...res.summary }));
+        setDetailSummary((prev) => ({ ...prev, ...res.summary }));
       }
       if (res?.syncMeta) {
         setSyncMeta((prev) => ({ ...prev, ...res.syncMeta }));
@@ -191,17 +331,14 @@ export default function OverseasDividendPanel() {
     }
   }, [appliedSearch, selectedYear, selectedTicker]);
 
-  // 마운트 시 조회일 기준 해당 연도 DB 데이터만 초기 로드 (자동 외부 API 호출 없음)
+  // 마운트 시 DB 데이터만 초기 로드 (자동 외부 API 호출 없음)
   useEffect(() => {
     const initialYear = getCurrentKstYear();
+    loadTickerBoard({ year: 'ALL', search: '', sortBy: 'netDividendUsd', sortDir: 'desc', page: 1 });
     loadDividendBoard(1, '', initialYear, '');
     loadMonthlyChart(initialYear, '');
   }, []);
 
-  /**
-   * [Antigravity-Comment]
-   * 그래프 상단 연도 SELECT BOX 변경 핸들러
-   */
   const handleYearChange = (nextYear) => {
     const yr = String(nextYear || getCurrentKstYear());
     setSelectedYear(yr);
@@ -209,10 +346,6 @@ export default function OverseasDividendPanel() {
     loadDividendBoard(1, appliedSearch, yr, selectedTicker);
   };
 
-  /**
-   * [Antigravity-Comment]
-   * 게시판 조회 영역 티커 SELECT BOX 변경 핸들러: 게시판·KPI 및 상단 월별 선그래프를 해당 종목으로 즉시 동기화
-   */
   const handleTickerChange = (nextTickerValue) => {
     const nextTicker = String(nextTickerValue || '').trim().toUpperCase();
     setSelectedTicker(nextTicker);
@@ -220,10 +353,6 @@ export default function OverseasDividendPanel() {
     loadDividendBoard(1, appliedSearch, selectedYear, nextTicker);
   };
 
-  /**
-   * [Antigravity-Comment]
-   * 사용자가 `[🔄 배당 이력 동기화]` 버튼을 클릭했을 때만 실행되는 수동 동기화 핸들러
-   */
   const handleManualSync = async () => {
     if (isSyncing) return;
     setIsSyncing(true);
@@ -231,11 +360,14 @@ export default function OverseasDividendPanel() {
     try {
       const res = await api.syncOverseasDividends();
       const modeLabel = res.syncType === 'INITIAL' ? '최초 전체 수집' : '증분 동기화';
+      const purchaseNote = res.purchaseSyncedCount > 0 ? `, 매수원가 ${res.purchaseSyncedCount}건 반영` : '';
+      const warnNote = Array.isArray(res.warnings) && res.warnings.length > 0 ? ` (참고: ${res.warnings[0]})` : '';
       setBannerInfo({
         type: 'success',
-        text: `동기화 완료 (${modeLabel}) [${res.startDate} ~ ${res.endDate}]: 신규 ${res.insertedCount}건, 갱신 ${res.updatedCount}건 (API 조회 ${res.fetchedCount}건)`,
+        text: `동기화 완료 (${modeLabel}) [${res.startDate} ~ ${res.endDate}]: 신규 ${res.insertedCount}건, 갱신 ${res.updatedCount}건${purchaseNote}${warnNote}`,
       });
       await Promise.all([
+        loadTickerBoard({ year: tickerBoardYear, search: tickerAppliedSearch, sortBy: tickerSortBy, sortDir: tickerSortDir, page: 1 }),
         loadMonthlyChart(selectedYear, selectedTicker),
         loadDividendBoard(1, appliedSearch, selectedYear, selectedTicker),
       ]);
@@ -270,6 +402,35 @@ export default function OverseasDividendPanel() {
     loadDividendBoard(safeNext, appliedSearch, selectedYear, selectedTicker);
   };
 
+  const handleTickerBoardYearChange = (nextYr) => {
+    setTickerBoardYear(nextYr);
+    loadTickerBoard({ year: nextYr, search: tickerAppliedSearch, sortBy: tickerSortBy, sortDir: tickerSortDir, page: 1 });
+  };
+
+  const handleTickerSearchSubmit = (e) => {
+    e.preventDefault();
+    const q = tickerSearchInput.trim();
+    setTickerAppliedSearch(q);
+    loadTickerBoard({ year: tickerBoardYear, search: q, sortBy: tickerSortBy, sortDir: tickerSortDir, page: 1 });
+  };
+
+  const handleTickerSearchReset = () => {
+    setTickerSearchInput('');
+    setTickerAppliedSearch('');
+    loadTickerBoard({ year: tickerBoardYear, search: '', sortBy: tickerSortBy, sortDir: tickerSortDir, page: 1 });
+  };
+
+  const handleTickerSortChange = (nextSortBy, nextSortDir) => {
+    setTickerSortBy(nextSortBy);
+    setTickerSortDir(nextSortDir);
+    loadTickerBoard({ year: tickerBoardYear, search: tickerAppliedSearch, sortBy: nextSortBy, sortDir: nextSortDir, page: 1 });
+  };
+
+  const handlePurchaseUpdated = () => {
+    loadTickerBoard({ year: tickerBoardYear, search: tickerAppliedSearch, sortBy: tickerSortBy, sortDir: tickerSortDir, page: tickerPagination.page });
+    loadDividendBoard(pagination.page, appliedSearch, selectedYear, selectedTicker);
+  };
+
   const pageNumbers = (() => {
     const total = Math.max(1, pagination.totalPages);
     const cur = pagination.page;
@@ -286,19 +447,28 @@ export default function OverseasDividendPanel() {
     return nums;
   })();
 
+  const isUsd = currency === 'USD';
+  // 활성 탭에 맞춘 상단 KPI 요약 소스 선택
+  const activeSummary = activeTab === 'tickers' ? tickerSummary : detailSummary;
+  const kpiScopeLabel = activeTab === 'tickers'
+    ? (tickerBoardYear === 'ALL' ? '전체 누적' : `${tickerBoardYear}년`)
+    : (selectedTicker ? `${selectedYear} [${selectedTicker}]` : `${selectedYear}년`);
+
+  const grossRecoveryPct = isUsd ? activeSummary.overallGrossRecoveryRateUsd : activeSummary.overallGrossRecoveryRateKrw;
+  const netRecoveryPct = isUsd ? activeSummary.overallNetRecoveryRateUsd : activeSummary.overallNetRecoveryRateKrw;
+
   const totalCount = Number(pagination.totalCount || 0);
   const startNo = totalCount === 0 ? 0 : (pagination.page - 1) * FIXED_PAGE_SIZE + 1;
   const endNo = totalCount === 0 ? 0 : Math.min(totalCount, (pagination.page - 1) * FIXED_PAGE_SIZE + items.length);
-  const scopePrefix = selectedTicker ? `${selectedYear} [${selectedTicker}]` : `${selectedYear}`;
 
   return (
     <div className="dividend-panel-wrapper">
-      {/* 1. 상단 컨트롤 바 */}
+      {/* 1. 상단 컨트롤 바: 제목/동기화 상태 + 전역 원/달러 통화 전환 토글 + 수동 동기화 버튼 */}
       <div className="board-card dividend-header-card">
         <div className="dividend-header-top">
           <div>
             <h2 className="section-title" style={{ marginBottom: '6px' }}>
-              <span>💵 {selectedYear} 해외 주식 배당 이력{selectedTicker ? ` · ${selectedTicker}` : ''}</span>
+              <span>💵 해외 주식 배당 · 티커별 원금 회수율{selectedTicker ? ` · ${selectedTicker}` : ''}</span>
             </h2>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               {syncMeta.lastSyncDate ? (
@@ -316,24 +486,44 @@ export default function OverseasDividendPanel() {
             </div>
           </div>
 
-          <button
-            type="button"
-            className="btn-primary dividend-sync-btn"
-            onClick={handleManualSync}
-            disabled={isSyncing}
-          >
-            {isSyncing ? (
-              <>
-                <span className="ai-spin-icon" style={{ display: 'inline-block' }}>🔄</span>
-                <span>키움 REST API 동기화 중...</span>
-              </>
-            ) : (
-              <>
-                <span>🔄</span>
-                <span>배당 이력 동기화</span>
-              </>
-            )}
-          </button>
+          <div className="dividend-header-actions">
+            {/* 전역 원/달러 세그먼트 통화 토글 스위치 */}
+            <div className="dividend-global-currency-toggle" role="group" aria-label="전역 통화 전환">
+              <button
+                type="button"
+                className={`dividend-global-currency-btn ${isUsd ? 'active usd' : ''}`}
+                onClick={() => handleCurrencyChange('USD')}
+              >
+                🇺🇸 달러 (USD $)
+              </button>
+              <button
+                type="button"
+                className={`dividend-global-currency-btn ${!isUsd ? 'active krw' : ''}`}
+                onClick={() => handleCurrencyChange('KRW')}
+              >
+                🇰🇷 원화 (KRW ₩)
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="btn-primary dividend-sync-btn"
+              onClick={handleManualSync}
+              disabled={isSyncing}
+            >
+              {isSyncing ? (
+                <>
+                  <span className="ai-spin-icon" style={{ display: 'inline-block' }}>🔄</span>
+                  <span>키움 REST API 동기화 중...</span>
+                </>
+              ) : (
+                <>
+                  <span>🔄</span>
+                  <span>배당 이력 동기화</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {bannerInfo && (
@@ -351,57 +541,92 @@ export default function OverseasDividendPanel() {
         )}
       </div>
 
-      {/* 2. 요약 KPI 카드 (4개 가로 배치 — 연도 및 선택 티커 기준 실시간 반영) */}
-      <div className="metrics-grid">
+      {/* 2. 상단 요약 KPI 카드 (5개 반응형 그리드 — 통화 전환 시 즉시 동적 전환) */}
+      <div className="dividend-kpi-grid">
+        {/* ① 총 매수 원금 (투자금) */}
         <div className="metric-card">
-          <div className="metric-title">① {scopePrefix} 누적 세후 배당금</div>
-          <div className="metric-value" style={{ color: '#38bdf8' }}>
-            ${Number(summary.totalNetUsd || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          <div className="metric-title">① 총 매수 원금 (투자금)</div>
+          <div className="metric-value" style={{ color: '#e2e8f0' }}>
+            {isUsd ? formatUsd(activeSummary.totalCostUsd, 2) : formatKrw(activeSummary.totalCostKrw)}
           </div>
-          <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-            약 {Math.round(Number(summary.totalNetKrw || 0)).toLocaleString('ko-KR')}원{' '}
-            <span style={{ color: '#64748b' }}>
-              (세전 ${Number(summary.totalGrossUsd || 0).toFixed(2)})
+          <div className="dividend-kpi-sub">
+            {isUsd ? formatKrw(activeSummary.totalCostKrw) : formatUsd(activeSummary.totalCostUsd, 2)}
+            {activeTab === 'tickers' && (
+              <span style={{ color: '#64748b' }}> · {Number(activeSummary.totalTickerCount || 0)}종목</span>
+            )}
+          </div>
+        </div>
+
+        {/* ② 누적 배당금 (세전) */}
+        <div className="metric-card">
+          <div className="metric-title">② {kpiScopeLabel} 누적 배당금 (세전)</div>
+          <div className="metric-value" style={{ color: '#f8fafc' }}>
+            {isUsd ? formatUsd(activeSummary.totalGrossUsd, 2) : formatKrw(activeSummary.totalGrossKrw)}
+          </div>
+          <div className="dividend-kpi-sub">
+            {isUsd ? formatKrw(activeSummary.totalGrossKrw) : formatUsd(activeSummary.totalGrossUsd, 2)}
+          </div>
+        </div>
+
+        {/* ③ 누적 배당금 (세후 · 실수령) */}
+        <div className="metric-card">
+          <div className="metric-title">③ {kpiScopeLabel} 누적 배당금 (세후 · 실수령)</div>
+          <div className="metric-value" style={{ color: isUsd ? '#38bdf8' : '#34d399' }}>
+            {isUsd ? formatUsd(activeSummary.totalNetUsd, 2) : formatKrw(activeSummary.totalNetKrw)}
+          </div>
+          <div className="dividend-kpi-sub">
+            <span>{isUsd ? formatKrw(activeSummary.totalNetKrw) : formatUsd(activeSummary.totalNetUsd, 2)}</span>
+            <span style={{ color: '#f87171', marginLeft: '6px' }}>
+              (세금 -{isUsd ? formatUsd(activeSummary.totalTaxUsd, 2) : formatKrw(activeSummary.totalTaxKrw)})
             </span>
           </div>
         </div>
 
+        {/* ④ 전체 원금 회수율 (세전 / 세후) */}
         <div className="metric-card">
-          <div className="metric-title">② {scopePrefix} 총 배당 지급 건수</div>
-          <div className="metric-value">
-            {Number(summary.totalCount || 0).toLocaleString('ko-KR')}건
+          <div className="metric-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+            <span>④ 전체 원금 회수율</span>
+            <span className={`dividend-kpi-cur-badge ${isUsd ? 'usd' : 'krw'}`}>
+              {currency} 기준
+            </span>
           </div>
-          <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-            배당 입금 발생 월: <strong style={{ color: '#cbd5e1' }}>{Number(summary.activeMonthCount || 0)}개월</strong>
-          </div>
+          {netRecoveryPct !== null && netRecoveryPct !== undefined ? (
+            <>
+              <div className="metric-value dividend-kpi-recovery-val" style={{ color: isUsd ? '#38bdf8' : '#34d399' }}>
+                세후 {formatPct(netRecoveryPct)}
+              </div>
+              <div className="dividend-kpi-sub">
+                세전 <strong style={{ color: '#e2e8f0' }}>{formatPct(grossRecoveryPct)}</strong>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="metric-value" style={{ color: '#64748b', fontSize: '18px' }}>
+                원금 미등록
+              </div>
+              <div className="dividend-kpi-sub">매수내역을 등록하면 회수율이 자동 산출됩니다</div>
+            </>
+          )}
         </div>
 
+        {/* ⑤ 월평균 배당금 (세전 / 세후) */}
         <div className="metric-card">
-          <div className="metric-title">③ {scopePrefix} 월평균 배당금</div>
+          <div className="metric-title">⑤ {kpiScopeLabel} 월평균 배당금</div>
           <div className="metric-value" style={{ color: '#34d399' }}>
-            ${Number(summary.avgMonthlyNetUsd || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {isUsd ? formatUsd(activeSummary.avgMonthlyNetUsd, 2) : formatKrw(activeSummary.avgMonthlyNetKrw)}
           </div>
-          <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-            약 {Math.round(Number(summary.avgMonthlyNetKrw || 0)).toLocaleString('ko-KR')}원 / 월{' '}
-            <span style={{ color: '#64748b' }}>(경과 {summary.elapsedMonths || 12}개월 기준)</span>
-          </div>
-        </div>
-
-        <div className="metric-card">
-          <div className="metric-title">④ {scopePrefix} 누적 원천징수세 (USD)</div>
-          <div className="metric-value" style={{ color: '#f87171' }}>
-            ${Number(summary.totalTaxUsd || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </div>
-          <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-            해외 현지 배당소득세 차감 합계
+          <div className="dividend-kpi-sub">
+            세전 {isUsd ? formatUsd(activeSummary.avgMonthlyGrossUsd, 2) : formatKrw(activeSummary.avgMonthlyGrossKrw)} / 월
+            <span style={{ color: '#64748b' }}> ({activeSummary.elapsedMonths || 12}개월)</span>
           </div>
         </div>
       </div>
 
-      {/* 3. 중단 — 그래프 상단 연도 SELECT BOX + 티커 연동 월별 배당금 선그래프 */}
+      {/* 3. 중단 — 상단 통화 토글과 100% 동기화된 월별 배당금 선그래프 */}
       <MonthlyDividendChart
         data={monthlyData}
         year={selectedYear}
+        currency={currency}
         availableYears={availableYears}
         onYearChange={handleYearChange}
         selectedTicker={selectedTicker}
@@ -409,239 +634,307 @@ export default function OverseasDividendPanel() {
         onClearTicker={() => handleTickerChange('')}
       />
 
-      {/* 4. 하단 — 게시물 형식 배당 이력 게시판 + 티커 SELECT BOX + 50건 페이징 */}
+      {/* 4. 하단 — 탭 전환 게시판 ([티커별 배당·회수율 현황] / [배당 지급 상세 이력]) */}
       <div className="board-card">
-        <div className="card-title-row" style={{ flexWrap: 'wrap', gap: '12px' }}>
-          <div className="card-title">
-            <span>📋 {selectedYear}년 해외 배당 지급 내역 게시판</span>
-            {selectedTicker && (
-              <span className="dividend-ticker-badge" style={{ fontSize: '12px' }}>
-                {selectedTicker}
-              </span>
-            )}
-            <span style={{ fontSize: '12px', color: '#94a3b8', fontWeight: 500 }}>
-              (1페이지 {FIXED_PAGE_SIZE}건 · 지급일 최신순)
-            </span>
-          </div>
-
-          {/* 게시판 조회 영역: 티커 SELECT BOX + 키워드 검색창 + 검색/초기화 버튼 */}
-          <form onSubmit={handleSearchSubmit} className="dividend-search-form">
-            <label className="dividend-board-ticker-select-wrap" htmlFor="dividend-board-ticker-select">
-              <span className="dividend-year-select-label">티커 선택</span>
-              <select
-                id="dividend-board-ticker-select"
-                className="dividend-year-select dividend-board-ticker-select"
-                value={selectedTicker}
-                onChange={(e) => handleTickerChange(e.target.value)}
-              >
-                <option value="">
-                  전체 종목 ({availableTickers.length}개)
-                </option>
-                {availableTickers.map((t) => (
-                  <option key={t.ticker} value={t.ticker}>
-                    {t.ticker} · {t.stockName} ({t.count}건)
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <input
-              type="text"
-              className="input-field dividend-search-input"
-              placeholder="티커 또는 종목명 검색..."
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-            />
-            <button type="submit" className="btn-action" style={{ padding: '8px 14px' }}>
-              🔍 검색
-            </button>
-            {(selectedTicker || searchInput || appliedSearch) && (
-              <button
-                type="button"
-                className="btn-action"
-                style={{ padding: '8px 12px', color: '#94a3b8' }}
-                onClick={handleSearchReset}
-              >
-                초기화
-              </button>
-            )}
-          </form>
+        <div className="dividend-board-tabs" role="tablist" aria-label="해외 배당 게시판 전환">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'tickers'}
+            className={`dividend-board-tab-btn ${activeTab === 'tickers' ? 'active' : ''}`}
+            onClick={() => setActiveTab('tickers')}
+          >
+            📊 티커별 배당·회수율 현황
+            <span className="dividend-tab-count">{Number(tickerSummary.totalTickerCount || 0)}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'history'}
+            className={`dividend-board-tab-btn ${activeTab === 'history' ? 'active' : ''}`}
+            onClick={() => setActiveTab('history')}
+          >
+            📋 배당 지급 상세 이력 (50건 페이징)
+            <span className="dividend-tab-count">{totalCount}</span>
+          </button>
         </div>
 
-        <div className="table-wrapper">
-          <table className="custom-table dividend-board-table">
-            <thead>
-              <tr>
-                <th style={{ width: '68px', textAlign: 'center' }}>번호</th>
-                <th style={{ width: '108px' }}>지급일</th>
-                <th>종목명 / 티커</th>
-                <th style={{ textAlign: 'right' }}>보유수량</th>
-                <th style={{ textAlign: 'right' }}>주당배당금</th>
-                <th style={{ textAlign: 'right' }}>세전배당금</th>
-                <th style={{ textAlign: 'right' }}>세금(원천징수)</th>
-                <th style={{ textAlign: 'right' }}>실수령 배당금</th>
-                <th style={{ textAlign: 'right' }}>원화환산액</th>
-                <th style={{ width: '72px', textAlign: 'center' }}>통화</th>
-              </tr>
-            </thead>
-            <tbody>
-              {isLoadingBoard ? (
-                <tr>
-                  <td colSpan={10} style={{ textAlign: 'center', padding: '44px 16px', color: '#94a3b8' }}>
-                    {selectedYear}년 배당 이력을 불러오는 중입니다...
-                  </td>
-                </tr>
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={10} style={{ textAlign: 'center', padding: '48px 20px', whiteSpace: 'normal' }}>
-                    <div style={{ fontSize: '28px', marginBottom: '10px' }}>💵</div>
-                    {selectedTicker || appliedSearch ? (
-                      <div style={{ color: '#cbd5e1', fontSize: '13.5px', lineHeight: 1.6 }}>
-                        선택한 조회 조건({selectedTicker ? `티커: ${selectedTicker}` : ''}{selectedTicker && appliedSearch ? ', ' : ''}{appliedSearch ? `검색어: "${appliedSearch}"` : ''})에 일치하는 {selectedYear}년 해외 배당 이력이 없습니다.
-                      </div>
-                    ) : (
-                      <div style={{ color: '#cbd5e1', fontSize: '13.5px', lineHeight: 1.6 }}>
-                        저장된 {selectedYear}년 해외 배당 이력이 없습니다. 우측 상단의{' '}
-                        <strong style={{ color: '#38bdf8' }}>[배당 이력 동기화]</strong> 버튼을 눌러 데이터를 가져오세요.
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ) : (
-                items.map((row, idx) => {
-                  const rowNo = totalCount - ((pagination.page - 1) * FIXED_PAGE_SIZE + idx);
-                  const cur = row.currency || 'USD';
-                  return (
-                    <tr key={row.unique_key || row.id}>
-                      <td style={{ textAlign: 'center', color: '#94a3b8', fontFeatureSettings: '"tnum"' }}>
-                        {rowNo}
-                      </td>
-                      <td style={{ fontFeatureSettings: '"tnum"', color: '#cbd5e1' }}>
-                        {row.pay_date}
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <span
-                            className={`dividend-ticker-badge clickable ${selectedTicker === row.ticker ? 'selected' : ''}`}
-                            onClick={() => handleTickerChange(selectedTicker === row.ticker ? '' : row.ticker)}
-                            title={selectedTicker === row.ticker ? '클릭하여 전체 종목으로 해제' : `${row.ticker} 종목만 보기`}
-                          >
-                            {row.ticker}
-                          </span>
-                          <span style={{ fontWeight: 600, color: '#f8fafc' }}>{row.stock_name}</span>
-                        </div>
-                      </td>
-                      <td style={{ textAlign: 'right', fontFeatureSettings: '"tnum"' }}>
-                        {formatShares(row.shares)}
-                      </td>
-                      <td style={{ textAlign: 'right', fontFeatureSettings: '"tnum"', color: '#cbd5e1' }}>
-                        {Number(row.dividend_per_share || 0) > 0
-                          ? formatForeignAmount(row.dividend_per_share, cur, 4)
-                          : '-'}
-                      </td>
-                      <td style={{ textAlign: 'right', fontFeatureSettings: '"tnum"' }}>
-                        {formatForeignAmount(row.gross_amount, cur, 2)}
-                      </td>
-                      <td style={{ textAlign: 'right', fontFeatureSettings: '"tnum"', color: '#f87171' }}>
-                        -{formatForeignAmount(row.tax_amount, cur, 2)}
-                      </td>
-                      <td
-                        style={{
-                          textAlign: 'right',
-                          fontFeatureSettings: '"tnum"',
-                          fontWeight: 700,
-                          color: '#38bdf8',
-                        }}
-                      >
-                        +{formatForeignAmount(row.net_amount, cur, 2)}
-                      </td>
-                      <td
-                        style={{
-                          textAlign: 'right',
-                          fontFeatureSettings: '"tnum"',
-                          fontWeight: 600,
-                          color: '#34d399',
-                        }}
-                      >
-                        {Math.round(Number(row.net_amount_krw || 0)).toLocaleString('ko-KR')}원
-                      </td>
-                      <td style={{ textAlign: 'center' }}>
-                        <span className="dividend-currency-badge">{cur}</span>
+        {activeTab === 'tickers' ? (
+          <TickerDividendBoard
+            currency={currency}
+            tickerBoardYear={tickerBoardYear}
+            availableYears={availableYears}
+            onTickerBoardYearChange={handleTickerBoardYearChange}
+            items={tickerItems}
+            summary={tickerSummary}
+            pagination={tickerPagination}
+            isLoading={isLoadingTickerBoard}
+            searchInput={tickerSearchInput}
+            appliedSearch={tickerAppliedSearch}
+            onSearchInputChange={setTickerSearchInput}
+            onSearchSubmit={handleTickerSearchSubmit}
+            onSearchReset={handleTickerSearchReset}
+            sortBy={tickerSortBy}
+            sortDir={tickerSortDir}
+            onSortChange={handleTickerSortChange}
+            onPageChange={(nextPg) =>
+              loadTickerBoard({
+                year: tickerBoardYear,
+                search: tickerAppliedSearch,
+                sortBy: tickerSortBy,
+                sortDir: tickerSortDir,
+                page: nextPg,
+              })
+            }
+            selectedTicker={selectedTicker}
+            onSelectTicker={handleTickerChange}
+            onOpenPurchaseModal={(row) =>
+              setPurchaseModalTarget({ ticker: row.ticker, stockName: row.stockName })
+            }
+          />
+        ) : (
+          <div>
+            <div className="card-title-row" style={{ flexWrap: 'wrap', gap: '12px', marginTop: '12px' }}>
+              <div className="card-title">
+                <span>📋 {selectedYear}년 해외 배당 지급 상세 이력</span>
+                {selectedTicker && (
+                  <span className="dividend-ticker-badge" style={{ fontSize: '12px' }}>
+                    {selectedTicker}
+                  </span>
+                )}
+                <span style={{ fontSize: '12px', color: '#94a3b8', fontWeight: 500 }}>
+                  (1페이지 {FIXED_PAGE_SIZE}건 · 지급일 최신순)
+                </span>
+              </div>
+
+              <form onSubmit={handleSearchSubmit} className="dividend-search-form">
+                <label className="dividend-board-ticker-select-wrap" htmlFor="dividend-board-ticker-select">
+                  <span className="dividend-year-select-label">티커 선택</span>
+                  <select
+                    id="dividend-board-ticker-select"
+                    className="dividend-year-select dividend-board-ticker-select"
+                    value={selectedTicker}
+                    onChange={(e) => handleTickerChange(e.target.value)}
+                  >
+                    <option value="">
+                      전체 종목 ({availableTickers.length}개)
+                    </option>
+                    {availableTickers.map((t) => (
+                      <option key={t.ticker} value={t.ticker}>
+                        {t.ticker} · {t.stockName} ({t.count}건)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <input
+                  type="text"
+                  className="input-field dividend-search-input"
+                  placeholder="티커 또는 종목명 검색..."
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                />
+                <button type="submit" className="btn-action" style={{ padding: '8px 14px' }}>
+                  🔍 검색
+                </button>
+                {(selectedTicker || searchInput || appliedSearch) && (
+                  <button
+                    type="button"
+                    className="btn-action"
+                    style={{ padding: '8px 12px', color: '#94a3b8' }}
+                    onClick={handleSearchReset}
+                  >
+                    초기화
+                  </button>
+                )}
+              </form>
+            </div>
+
+            <div className="table-wrapper">
+              <table className="custom-table dividend-board-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: '68px', textAlign: 'center' }}>번호</th>
+                    <th style={{ width: '108px' }}>지급일</th>
+                    <th>종목명 / 티커</th>
+                    <th style={{ textAlign: 'right' }}>보유수량</th>
+                    <th style={{ textAlign: 'right' }}>주당배당금</th>
+                    <th style={{ textAlign: 'right' }}>세전배당금</th>
+                    <th style={{ textAlign: 'right' }}>세금(원천징수)</th>
+                    <th style={{ textAlign: 'right' }}>실수령 배당금</th>
+                    <th style={{ textAlign: 'right' }}>원화환산액</th>
+                    <th style={{ width: '72px', textAlign: 'center' }}>통화</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {isLoadingBoard ? (
+                    <tr>
+                      <td colSpan={10} style={{ textAlign: 'center', padding: '44px 16px', color: '#94a3b8' }}>
+                        {selectedYear}년 배당 이력을 불러오는 중입니다...
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                  ) : items.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} style={{ textAlign: 'center', padding: '48px 20px', whiteSpace: 'normal' }}>
+                        <div style={{ fontSize: '28px', marginBottom: '10px' }}>💵</div>
+                        {selectedTicker || appliedSearch ? (
+                          <div style={{ color: '#cbd5e1', fontSize: '13.5px', lineHeight: 1.6 }}>
+                            선택한 조회 조건에 일치하는 {selectedYear}년 해외 배당 이력이 없습니다.
+                          </div>
+                        ) : (
+                          <div style={{ color: '#cbd5e1', fontSize: '13.5px', lineHeight: 1.6 }}>
+                            저장된 {selectedYear}년 해외 배당 이력이 없습니다. 우측 상단의{' '}
+                            <strong style={{ color: '#38bdf8' }}>[배당 이력 동기화]</strong> 버튼을 눌러 데이터를 가져오세요.
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ) : (
+                    items.map((row, idx) => {
+                      const rowNo = totalCount - ((pagination.page - 1) * FIXED_PAGE_SIZE + idx);
+                      const cur = row.currency || 'USD';
+                      return (
+                        <tr key={row.unique_key || row.id}>
+                          <td style={{ textAlign: 'center', color: '#94a3b8', fontFeatureSettings: '"tnum"' }}>
+                            {rowNo}
+                          </td>
+                          <td style={{ fontFeatureSettings: '"tnum"', color: '#cbd5e1' }}>
+                            {row.pay_date}
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <span
+                                className={`dividend-ticker-badge clickable ${selectedTicker === row.ticker ? 'selected' : ''}`}
+                                onClick={() => handleTickerChange(selectedTicker === row.ticker ? '' : row.ticker)}
+                                title={selectedTicker === row.ticker ? '클릭하여 전체 종목으로 해제' : `${row.ticker} 종목만 보기`}
+                              >
+                                {row.ticker}
+                              </span>
+                              <span style={{ fontWeight: 600, color: '#f8fafc' }}>{row.stock_name}</span>
+                            </div>
+                          </td>
+                          <td style={{ textAlign: 'right', fontFeatureSettings: '"tnum"' }}>
+                            {formatShares(row.shares)}
+                          </td>
+                          <td style={{ textAlign: 'right', fontFeatureSettings: '"tnum"', color: '#cbd5e1' }}>
+                            {Number(row.dividend_per_share || 0) > 0
+                              ? formatForeignAmount(row.dividend_per_share, cur, 4)
+                              : '-'}
+                          </td>
+                          <td style={{ textAlign: 'right', fontFeatureSettings: '"tnum"' }}>
+                            {formatForeignAmount(row.gross_amount, cur, 2)}
+                          </td>
+                          <td style={{ textAlign: 'right', fontFeatureSettings: '"tnum"', color: '#f87171' }}>
+                            -{formatForeignAmount(row.tax_amount, cur, 2)}
+                          </td>
+                          <td
+                            style={{
+                              textAlign: 'right',
+                              fontFeatureSettings: '"tnum"',
+                              fontWeight: 700,
+                              color: '#38bdf8',
+                            }}
+                          >
+                            +{formatForeignAmount(row.net_amount, cur, 2)}
+                          </td>
+                          <td
+                            style={{
+                              textAlign: 'right',
+                              fontFeatureSettings: '"tnum"',
+                              fontWeight: 600,
+                              color: '#34d399',
+                            }}
+                          >
+                            {Math.round(Number(row.net_amount_krw || 0)).toLocaleString('ko-KR')}원
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            <span className="dividend-currency-badge">{cur}</span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
 
-        {/* 50건 고정 서버 사이드 페이징 바 */}
-        <div className="dividend-pagination-bar">
-          <div className="dividend-pagination-info">
-            {totalCount > 0 ? (
-              <>
-                총 <strong>{totalCount.toLocaleString('ko-KR')}</strong>건 중{' '}
-                <strong>{startNo.toLocaleString('ko-KR')}~{endNo.toLocaleString('ko-KR')}</strong>건 표시 (1페이지 {FIXED_PAGE_SIZE}건)
-              </>
-            ) : (
-              <>총 0건 표시 (1페이지 {FIXED_PAGE_SIZE}건)</>
-            )}
+            {/* 50건 고정 서버 사이드 페이징 바 */}
+            <div className="dividend-pagination-bar">
+              <div className="dividend-pagination-info">
+                {totalCount > 0 ? (
+                  <>
+                    총 <strong>{totalCount.toLocaleString('ko-KR')}</strong>건 중{' '}
+                    <strong>{startNo.toLocaleString('ko-KR')}~{endNo.toLocaleString('ko-KR')}</strong>건 표시 (1페이지 {FIXED_PAGE_SIZE}건)
+                  </>
+                ) : (
+                  <>총 0건 표시 (1페이지 {FIXED_PAGE_SIZE}건)</>
+                )}
+              </div>
+
+              <div className="pagination-container" style={{ marginTop: 0 }}>
+                <button
+                  type="button"
+                  className="page-btn"
+                  disabled={pagination.page <= 1 || isLoadingBoard}
+                  onClick={() => handlePageChange(1)}
+                  title="첫 페이지"
+                >
+                  &lt;&lt;
+                </button>
+                <button
+                  type="button"
+                  className="page-btn"
+                  disabled={pagination.page <= 1 || isLoadingBoard}
+                  onClick={() => handlePageChange(pagination.page - 1)}
+                  title="이전 페이지"
+                >
+                  &lt;
+                </button>
+
+                {pageNumbers.map((num) => (
+                  <button
+                    key={num}
+                    type="button"
+                    className={`page-btn ${pagination.page === num ? 'active' : ''}`}
+                    disabled={isLoadingBoard}
+                    onClick={() => handlePageChange(num)}
+                  >
+                    {num}
+                  </button>
+                ))}
+
+                <button
+                  type="button"
+                  className="page-btn"
+                  disabled={pagination.page >= pagination.totalPages || isLoadingBoard}
+                  onClick={() => handlePageChange(pagination.page + 1)}
+                  title="다음 페이지"
+                >
+                  &gt;
+                </button>
+                <button
+                  type="button"
+                  className="page-btn"
+                  disabled={pagination.page >= pagination.totalPages || isLoadingBoard}
+                  onClick={() => handlePageChange(pagination.totalPages)}
+                  title="마지막 페이지"
+                >
+                  &gt;&gt;
+                </button>
+              </div>
+            </div>
           </div>
-
-          <div className="pagination-container" style={{ marginTop: 0 }}>
-            <button
-              type="button"
-              className="page-btn"
-              disabled={pagination.page <= 1 || isLoadingBoard}
-              onClick={() => handlePageChange(1)}
-              title="첫 페이지"
-            >
-              &lt;&lt;
-            </button>
-            <button
-              type="button"
-              className="page-btn"
-              disabled={pagination.page <= 1 || isLoadingBoard}
-              onClick={() => handlePageChange(pagination.page - 1)}
-              title="이전 페이지"
-            >
-              &lt;
-            </button>
-
-            {pageNumbers.map((num) => (
-              <button
-                key={num}
-                type="button"
-                className={`page-btn ${pagination.page === num ? 'active' : ''}`}
-                disabled={isLoadingBoard}
-                onClick={() => handlePageChange(num)}
-              >
-                {num}
-              </button>
-            ))}
-
-            <button
-              type="button"
-              className="page-btn"
-              disabled={pagination.page >= pagination.totalPages || isLoadingBoard}
-              onClick={() => handlePageChange(pagination.page + 1)}
-              title="다음 페이지"
-            >
-              &gt;
-            </button>
-            <button
-              type="button"
-              className="page-btn"
-              disabled={pagination.page >= pagination.totalPages || isLoadingBoard}
-              onClick={() => handlePageChange(pagination.totalPages)}
-              title="마지막 페이지"
-            >
-              &gt;&gt;
-            </button>
-          </div>
-        </div>
+        )}
       </div>
+
+      {/* 티커 매수 이력 관리 모달 */}
+      <TickerPurchaseModal
+        isOpen={Boolean(purchaseModalTarget)}
+        ticker={purchaseModalTarget?.ticker || ''}
+        stockName={purchaseModalTarget?.stockName || ''}
+        onClose={() => setPurchaseModalTarget(null)}
+        onUpdated={handlePurchaseUpdated}
+      />
     </div>
   );
 }

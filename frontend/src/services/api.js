@@ -348,6 +348,41 @@ export const api = {
       method: 'POST',
       ...(payload ? { body: JSON.stringify(payload) } : {}),
     }),
+  /** [Antigravity-Comment] 티커별 구매가·세전/세후 배당·원금 회수율 게시판 및 상단 KPI 조회 (DB 전용) */
+  fetchTickerDividendBoard: ({
+    year = 'ALL',
+    search = '',
+    sortBy = 'netDividendUsd',
+    sortDir = 'desc',
+    page = 1,
+    pageSize = 50,
+  } = {}) => {
+    const params = new URLSearchParams({
+      year: String(year || 'ALL'),
+      sortBy: String(sortBy || 'netDividendUsd'),
+      sortDir: String(sortDir || 'desc'),
+      page: String(page || 1),
+      pageSize: String(pageSize || 50),
+    });
+    if (search && String(search).trim()) {
+      params.set('search', String(search).trim());
+    }
+    return request(`/api/dividends/tickers?${params.toString()}`);
+  },
+  /** [Antigravity-Comment] 특정 티커의 개별 매수 이력 목록 조회 */
+  fetchTickerPurchases: (ticker) =>
+    request(`/api/dividends/tickers/${encodeURIComponent(String(ticker || '').trim().toUpperCase())}/purchases`),
+  /** [Antigravity-Comment] 특정 티커의 수동 매수 이력 추가 */
+  addTickerPurchase: (ticker, payload) =>
+    request(`/api/dividends/tickers/${encodeURIComponent(String(ticker || '').trim().toUpperCase())}/purchases`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  /** [Antigravity-Comment] 특정 매수 이력 삭제 */
+  deleteTickerPurchase: (id) =>
+    request(`/api/dividends/purchases/${encodeURIComponent(String(id))}`, {
+      method: 'DELETE',
+    }),
 
   // ========================================================
   // [Antigravity-Comment] SSE Streams (AI 텍스트 토큰 실시간 스트리밍 엔드포인트)
@@ -399,6 +434,22 @@ export async function fetchMonthlyDividends(year = '', ticker = '') {
  */
 export async function syncOverseasDividends() {
   return api.syncOverseasDividends();
+}
+
+export async function fetchTickerDividendBoard(params = {}) {
+  return api.fetchTickerDividendBoard(params);
+}
+
+export async function fetchTickerPurchases(ticker) {
+  return api.fetchTickerPurchases(ticker);
+}
+
+export async function addTickerPurchase(ticker, payload) {
+  return api.addTickerPurchase(ticker, payload);
+}
+
+export async function deleteTickerPurchase(id) {
+  return api.deleteTickerPurchase(id);
 }
 
 export default api;
