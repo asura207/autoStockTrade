@@ -1777,7 +1777,7 @@ export class KiwoomClient {
    * - 매수 체결 이력(1차) -> 누락 보유종목 잔고 평균가 보완(2차, `source='KIWOOM_HOLDING'`) 순으로 동작합니다.
    * - 일시적 API 오류나 미지원 계좌에서도 예외를 던지지 않고 `{ purchases, warnings }`를 반환하여 배당 동기화를 보호합니다.
    */
-  async fetchOverseasPurchaseBasis({ startDate = '2021-01-01', endDate = '' } = {}) {
+  async fetchOverseasPurchaseBasis({ startDate = '2020-01-01', endDate = '' } = {}) {
     const warnings = [];
     const config = this.loadConfig();
     if (!config.app_key || !config.app_secret) {
@@ -1829,7 +1829,7 @@ export class KiwoomClient {
         : `${config.base_url}${rawPurchasePath.startsWith('/') ? rawPurchasePath : `/${rawPurchasePath}`}`;
 
       const rawBuyEvents = [];
-      const startIso = normalizeIsoDate(startDate) || '2021-01-01';
+      const startIso = normalizeIsoDate(startDate) || '2020-01-01';
       const yearChunks = [];
       let curMs = Date.parse(`${startIso <= endIso ? startIso : endIso}T00:00:00Z`);
       const endMs = Date.parse(`${endIso}T00:00:00Z`);
@@ -1996,7 +1996,7 @@ export class KiwoomClient {
         const tickerList = Array.from(coveredTickers).filter((sym) => /^[A-Z0-9.-]+$/.test(sym));
         const minBuyDate = Array.from(normalizedPurchases.values())
           .map((p) => p.buy_date)
-          .sort()[0] || '2021-01-01';
+          .sort()[0] || '2020-01-01';
         const period1 = Math.floor((Date.parse(`${minBuyDate}T00:00:00Z`) - 7 * 86400000) / 1000);
         const period2 = Math.ceil((Date.now() + 7 * 86400000) / 1000);
         const splitsByTicker = new Map();

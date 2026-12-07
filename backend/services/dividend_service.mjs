@@ -345,7 +345,7 @@ export async function syncOverseasDividends({
         const purchaseFetcher = typeof purchaseFetcherOverride === 'function'
           ? purchaseFetcherOverride
           : fetchOverseasPurchaseBasis;
-        const purchaseRes = await purchaseFetcher({ startDate: '2021-01-01', endDate });
+        const purchaseRes = await purchaseFetcher({ startDate: '2020-01-01', endDate });
         const purchaseRows = Array.isArray(purchaseRes?.purchases) ? purchaseRes.purchases : [];
         if (Array.isArray(purchaseRes?.warnings) && purchaseRes.warnings.length > 0) {
           warnings.push(...purchaseRes.warnings);
