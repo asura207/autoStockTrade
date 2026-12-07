@@ -360,16 +360,16 @@ export default function OverseasDividendPanel() {
     try {
       const res = await api.syncOverseasDividends();
       const modeLabel = res.syncType === 'INITIAL' ? '최초 전체 수집' : '증분 동기화';
-      const purchaseNote = res.purchaseSyncedCount > 0 ? `, 매수원가 ${res.purchaseSyncedCount}건 반영` : '';
+      const purchaseNote = ` · 티커별 매수원가·회수율 ${Number(res.purchaseSyncedCount || 0)}건 동시 갱신`;
       const warnNote = Array.isArray(res.warnings) && res.warnings.length > 0 ? ` (참고: ${res.warnings[0]})` : '';
       setBannerInfo({
         type: 'success',
-        text: `동기화 완료 (${modeLabel}) [${res.startDate} ~ ${res.endDate}]: 신규 ${res.insertedCount}건, 갱신 ${res.updatedCount}건${purchaseNote}${warnNote}`,
+        text: `동기화 완료 (${modeLabel}) [${res.startDate} ~ ${res.endDate}]: 배당 상세 이력 신규 ${res.insertedCount}건, 갱신 ${res.updatedCount}건${purchaseNote}${warnNote}`,
       });
       await Promise.all([
+        loadDividendBoard(1, appliedSearch, selectedYear, selectedTicker),
         loadTickerBoard({ year: tickerBoardYear, search: tickerAppliedSearch, sortBy: tickerSortBy, sortDir: tickerSortDir, page: 1 }),
         loadMonthlyChart(selectedYear, selectedTicker),
-        loadDividendBoard(1, appliedSearch, selectedYear, selectedTicker),
       ]);
     } catch (err) {
       setBannerInfo({
@@ -514,12 +514,12 @@ export default function OverseasDividendPanel() {
               {isSyncing ? (
                 <>
                   <span className="ai-spin-icon" style={{ display: 'inline-block' }}>🔄</span>
-                  <span>키움 REST API 동기화 중...</span>
+                  <span>키움 배당·매수원가 동시 동기화 중...</span>
                 </>
               ) : (
                 <>
                   <span>🔄</span>
-                  <span>배당 이력 동기화</span>
+                  <span>배당·회수율 동기화</span>
                 </>
               )}
             </button>
