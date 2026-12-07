@@ -475,10 +475,15 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
   const cloudTop = Math.max(senkouSpanA, senkouSpanB);
   const cloudBottom = Math.min(senkouSpanA, senkouSpanB);
 
-  // 거래량 비율 및 당일 VWAP 근사 (일봉 10일 평균 왜곡 대신 당일 고·저·종가 대표가 기반)
+  // 거래량 비율(장중 경과시간 RVOL 보정 포함) 및 당일 VWAP 근사 (일봉 10일 평균 왜곡 대신 당일 고·저·종가 대표가 기반)
   const avgVol20 = Math.max(1, calcSMA(volumes.slice(0, -1), Math.min(20, Math.max(1, volumes.length - 1))));
   const currentVol = safeFinite(safeStock.volume, volumes[volumes.length - 1] || avgVol20);
-  const volumeRatio = Number(Math.max(0, currentVol / avgVol20).toFixed(2));
+  const rawProgress = Number(safeStock.sessionProgress);
+  const sessionProgress = Number.isFinite(rawProgress) && rawProgress > 0 && rawProgress <= 1
+    ? Math.max(0.25, rawProgress)
+    : 1.0;
+  const expectedVolAtTime = Math.max(1, avgVol20 * sessionProgress);
+  const volumeRatio = Number(Math.max(0, currentVol / expectedVolAtTime).toFixed(2));
 
   const lastCandle = candleList[candleList.length - 1] || {};
   const curHigh = safeFinite(safeStock.high || safeStock.highPrice || lastCandle.high, effectivePrice);

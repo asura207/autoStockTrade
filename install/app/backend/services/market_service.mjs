@@ -34,8 +34,50 @@ export { TOP_KR_STOCKS, TOP_US_STOCKS, ALL_CANDIDATE_STOCKS };
 const candleHistoryCache = new Map();
 // 종목별 당일(KST) 장중 실시간 누적 VWAP 트래커 ({ kstDate, cumPriceVolume, cumVolume, lastVolume, sampleCount })
 const intradayVwapTracker = new Map();
-// [Antigravity-Comment] SQLite 영속 캔들 캐시(`ohlcv_candles`)의 유효기간(TTL): 6시간(ms)
+// [Antigravity-Comment] SQLite/PG 영속 캔들 캐시(`ohlcv_candles`)의 유효기간(TTL): 국내 일봉 6시간(ms), 미국 장중 메타 동기화 5분(ms)
 const DB_CANDLE_FRESH_TTL_MS = 6 * 60 * 60 * 1000;
+const US_META_FRESH_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * [Antigravity-Comment]
+ * 한·미 정규장 경과 시간 비율(`0.25 ~ 1.0`)을 산출하여 장중 누적 거래량과 20일 마감 평균 거래량 간 시간 왜곡(RVOL)을 보정합니다.
+ * - 국내(`KR`): 평일 09:00 ~ 15:30 KST (390분)
+ * - 미국(`US`): 평일 09:30 ~ 16:00 America/New_York (390분, 서머타임 EDT/EST 자동 반영)
+ * - 장 초반 과도한 배수 폭증을 막기 위해 최소 하한을 `0.25`로 클램핑하며, 정규장 외 시간·주말에는 `1.0`을 반환합니다.
+ *
+ * @param {'KR'|'US'} market 시장 구분
+ * @param {number} [nowMs=Date.now()] 기준 Unix Epoch 밀리초
+ * @returns {number} 정규장 경과 비율 (`0.25` ~ `1.0`)
+ */
+export function computeRegularSessionProgress(market = 'KR', nowMs = Date.now()) {
+  const isUs = String(market || '').toUpperCase() === 'US';
+  const tz = isUs ? 'America/New_York' : 'Asia/Seoul';
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    weekday: 'short',
+    hour: 'numeric',
+    minute: 'numeric',
+    hour12: false,
+  }).formatToParts(new Date(nowMs));
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  if (map.weekday === 'Sat' || map.weekday === 'Sun') return 1.0;
+
+  const rawHour = Number(map.hour);
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(map.minute);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return 1.0;
+
+  const curMins = hour * 60 + minute;
+  const openMins = isUs ? (9 * 60 + 30) : (9 * 60);
+  const closeMins = isUs ? (16 * 60) : (15 * 60 + 30);
+  const totalMins = closeMins - openMins; // 390분
+
+  if (curMins >= openMins && curMins < closeMins) {
+    const rawProgress = (curMins - openMins) / totalMins;
+    return Number(Math.max(0.25, Math.min(1.0, rawProgress)).toFixed(4));
+  }
+  return 1.0;
+}
 
 /**
  * [Antigravity-Comment]
@@ -302,17 +344,26 @@ export class MarketService {
       return options.withMeta ? { candles: scaled, isSynthetic: false } : scaled;
     }
 
+    const isUsCode = /^[A-Za-z.]+$/.test(String(code || ''));
     let entry = candleHistoryCache.get(code);
-    // [Antigravity-Comment] 합성 캔들은 30초마다 실데이터 재시도를 허용하고, 실제 캔들은 10분간 메모리 캐시 유지
-    const ttlMs = entry?.isSynthetic ? 30000 : 600000;
+    // [Antigravity-Comment] 합성 캔들은 30초마다 재시도, 미국 종목은 장중 거래량·고저 메타 동기화를 위해 5분, 국내는 10분간 메모리 캐시 유지
+    const ttlMs = entry?.isSynthetic
+      ? 30000
+      : (isUsCode && process.env.AUTOSTOCK_TEST_MODE !== '1' ? US_META_FRESH_TTL_MS : 600000);
     const isStale = !entry || !Array.isArray(entry.candles) || entry.candles.length < 20 || (now - entry.fetchedAt > ttlMs);
 
     if (isStale) {
-      // 1) 영속 DB(ohlcv_candles) 캐시 우선 로드 (재기동 직후 외부 API 부하 및 합성 캔들 폴백 방지)
+      // 1) 영속 DB(ohlcv_candles) 캐시 우선 로드
+      //    단, 미국 종목은 재기동 직후 usMetaCache가 비어 있거나 5분 이상 경과한 경우 Yahoo 일봉/장중 메타를 우선 갱신해 100,000 더미 거래량 동결을 방지
       const dbCached = loadCandlesFromDb(code, '1d', 65);
+      const usMetaNow = isUsCode ? kiwoomClient.getUsMeta(code) : null;
+      const isUsMetaFresh = !isUsCode || (
+        Boolean(usMetaNow?.fetchedAt) && (now - Number(usMetaNow.fetchedAt)) < US_META_FRESH_TTL_MS
+      );
+      const effectiveDbTtlMs = isUsCode ? US_META_FRESH_TTL_MS : DB_CANDLE_FRESH_TTL_MS;
       const isDbFresh = dbCached.candles.length >= 20 && (
         process.env.AUTOSTOCK_TEST_MODE === '1' ||
-        (dbCached.latestUpdatedAtMs > 0 && (now - dbCached.latestUpdatedAtMs) < DB_CANDLE_FRESH_TTL_MS)
+        (isUsMetaFresh && dbCached.latestUpdatedAtMs > 0 && (now - dbCached.latestUpdatedAtMs) < effectiveDbTtlMs)
       );
 
       if (isDbFresh) {
@@ -350,7 +401,7 @@ export class MarketService {
     }
 
     const history = entry.candles;
-    // 최신 실시간 체결 시세를 마지막 캔들에 반영하여 60봉 시계열 유지
+    // 최신 실시간 체결 시세를 마지막 캔들에 반영하되 캐시 원본 배열 변형을 막기 위해 얕은 복사로 반환
     const lastIdx = history.length - 1;
     const last = { ...history[lastIdx] };
     last.close = price || last.close;
@@ -360,22 +411,23 @@ export class MarketService {
     if (Number(priceInfo?.volume || 0) > 0 && Number(priceInfo?.volume) !== 100000) {
       last.volume = Number(priceInfo.volume);
     }
-    history[lastIdx] = last;
-    return options.withMeta ? { candles: history, isSynthetic: entry.isSynthetic } : history;
+    const updatedHistory = [...history.slice(0, lastIdx), last];
+    return options.withMeta ? { candles: updatedHistory, isSynthetic: entry.isSynthetic } : updatedHistory;
   }
 
   /**
    * [Antigravity-Comment]
    * 종목 시세(국내 키움 / 미국 토스)에 실제 일봉·거래량·등락률 메타와 보조지표를 결합합니다.
    * - 미국 종목(`market === 'US'` 또는 영문자/점 티커)인 경우 `kiwoomClient.getUsMeta(code)`에서
-   *   시가/고가/저가/거래량/전일종가 기반 등락률을 보충하고 환율(`usdRate`)로 원화 환산합니다.
-   * - 장중 실시간 VWAP 추적을 수행한 뒤 `enrichStockWithIndicators`로 최종 전략 입력 시세 객체를 생성합니다.
+   *   시가/고가/저가/거래량/전일종가 기반 등락률을 보충하고, 메타 미수신 시 영속 실캔들 마지막 봉으로 2차 복원합니다.
+   * - 정규장 진행 중에는 경과 시간 비율(`sessionProgress`)을 함께 주입해 장중 거래량 왜곡을 보정합니다.
    *
    * @param {Object} stockMeta 종목 기본 메타 (`code`, `symbol`, `name`, `market`, `isFractional`)
    * @param {Object} pInfo 브로커 클라이언트로부터 받은 원시 시세 객체
+   * @param {Object} [options] `{ nowMs?: number }` 테스트/시뮬레이션용 기준 시각
    * @returns {Promise<Object>} 보조지표(RSI, BB, MACD, ATR, VWAP 등)가 계산·부착된 통합 시세 객체
    */
-  static async buildEnrichedQuote(stockMeta, pInfo) {
+  static async buildEnrichedQuote(stockMeta, pInfo, options = {}) {
     const code = stockMeta.code || stockMeta.symbol || pInfo?.stockCode;
     const isUs = stockMeta.market === 'US' || pInfo?.market === 'US' || /^[A-Za-z.]+$/.test(String(code || ''));
     const usdRate = Number(pInfo?.exchangeRate || 1345);
@@ -387,7 +439,7 @@ export class MarketService {
     let volume = Number(pInfo?.volume || 0);
     let changeRate = Number(pInfo?.changeRate ?? 0);
 
-    // [Antigravity-Comment] 미국 주식은 토스 실시간가에 일봉 시/고/저·거래량이 빠질 수 있어 US 메타 캐시로 보완
+    // [Antigravity-Comment] 미국 주식은 토스 실시간가에 일봉 시/고/저·거래량이 빠질 수 있어 US 메타 캐시로 1차 보완
     if (isUs) {
       const usMeta = kiwoomClient.getUsMeta(code);
       if (usMeta) {
@@ -402,8 +454,26 @@ export class MarketService {
       }
     }
 
-    // [Antigravity-Comment] 시/고/저·거래량 누락 시 등락률 역산 시가 및 보수적 폴백 값으로 보정
+    // [Antigravity-Comment] 미국 종목이 재기동 직후나 외부 메타 일시 타임아웃으로 시/고/저·거래량이 비어 있을 때 실캔들(ohlcv_candles)에서 2차 복원
     const currentPrice = Number(pInfo?.currentPrice || 0);
+    if (isUs && !isSynthetic && Array.isArray(candles) && candles.length >= 2) {
+      const lastBar = candles[candles.length - 1];
+      const prevBar = candles[candles.length - 2];
+      if (!openPrice && Number(lastBar?.open) > 0) openPrice = Number(lastBar.open);
+      if (!highPrice && Number(lastBar?.high) > 0) {
+        highPrice = currentPrice > 0 ? Math.max(Number(lastBar.high), currentPrice) : Number(lastBar.high);
+      }
+      if (!lowPrice && Number(lastBar?.low) > 0) {
+        lowPrice = currentPrice > 0 ? Math.min(Number(lastBar.low), currentPrice) : Number(lastBar.low);
+      }
+      if ((!volume || volume === 100000) && Number(lastBar?.volume) > 0 && Number(lastBar.volume) !== 100000) {
+        volume = Number(lastBar.volume);
+      }
+      if (changeRate === 0 && Number(prevBar?.close) > 0 && currentPrice > 0) {
+        changeRate = parseFloat((((currentPrice - Number(prevBar.close)) / Number(prevBar.close)) * 100).toFixed(2));
+      }
+    }
+
     const resolvedOpen = openPrice || (currentPrice * (1 - changeRate / 100));
     const resolvedHigh = highPrice || Math.max(currentPrice, resolvedOpen);
     const resolvedLow = lowPrice || Math.min(currentPrice, resolvedOpen);
@@ -412,6 +482,15 @@ export class MarketService {
       isMock: Boolean(pInfo?.isMock),
       explicitVwap: pInfo?.vwap,
     });
+
+    const explicitNowMs = Number(options?.nowMs ?? pInfo?.nowMs);
+    const useLiveSessionProgress = Number.isFinite(explicitNowMs)
+      || (process.env.AUTOSTOCK_TEST_MODE !== '1' && !pInfo?.isMock && !Array.isArray(pInfo?.candles));
+    const sessionProgress = pInfo?.sessionProgress !== undefined
+      ? Number(pInfo.sessionProgress)
+      : (useLiveSessionProgress
+        ? computeRegularSessionProgress(isUs ? 'US' : 'KR', Number.isFinite(explicitNowMs) ? explicitNowMs : Date.now())
+        : 1.0);
 
     return enrichStockWithIndicators(
       {
@@ -432,6 +511,7 @@ export class MarketService {
         askPrice1: pInfo?.askPrice1 || currentPrice,
         bidPrice1: pInfo?.bidPrice1 || currentPrice,
         volume: resolvedVolume,
+        sessionProgress,
         ...(trackedVwap !== undefined ? { vwap: trackedVwap } : {}),
         currentPriceUsd: pInfo?.currentPriceUsd,
         exchangeRate: usdRate,

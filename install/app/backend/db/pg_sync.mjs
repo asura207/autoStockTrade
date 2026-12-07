@@ -124,7 +124,13 @@ const BACKUP_TABLES_SPEC = [
   {
     table: 'overseas_dividends',
     conflictKey: 'unique_key',
-    selectSql: 'SELECT unique_key, pay_date, pay_month, ticker, stock_name, currency, shares, dividend_per_share, gross_amount, tax_amount, net_amount, fx_rate, net_amount_krw, raw_json, synced_at, created_at FROM overseas_dividends ORDER BY pay_date ASC, id ASC',
+    selectSql: 'SELECT unique_key, pay_date, pay_month, ticker, stock_name, currency, shares, dividend_per_share, gross_amount, tax_amount, net_amount, fx_rate, gross_amount_krw, tax_amount_krw, net_amount_krw, raw_json, synced_at, created_at FROM overseas_dividends ORDER BY pay_date ASC, id ASC',
+    mirrorDeletes: true,
+  },
+  {
+    table: 'overseas_stock_purchases',
+    conflictKey: 'unique_key',
+    selectSql: 'SELECT unique_key, ticker, stock_name, buy_date, qty, buy_price_usd, buy_amount_usd, fx_rate, buy_price_krw, buy_amount_krw, source, memo, created_at, updated_at FROM overseas_stock_purchases ORDER BY buy_date ASC, id ASC',
     mirrorDeletes: true,
   },
 ];
@@ -360,11 +366,11 @@ export async function syncOverseasDividendsDualDb({
           INSERT INTO overseas_dividends (
             unique_key, pay_date, pay_month, ticker, stock_name, currency,
             shares, dividend_per_share, gross_amount, tax_amount, net_amount,
-            fx_rate, net_amount_krw, raw_json, synced_at, created_at
+            fx_rate, gross_amount_krw, tax_amount_krw, net_amount_krw, raw_json, synced_at, created_at
           ) VALUES (
             $1, $2, $3, $4, $5, $6,
             $7, $8, $9, $10, $11,
-            $12, $13, $14, $15, $16
+            $12, $13, $14, $15, $16, $17, $18
           )
           ON CONFLICT (unique_key) DO UPDATE SET
             pay_date = EXCLUDED.pay_date,
@@ -378,6 +384,8 @@ export async function syncOverseasDividendsDualDb({
             tax_amount = EXCLUDED.tax_amount,
             net_amount = EXCLUDED.net_amount,
             fx_rate = EXCLUDED.fx_rate,
+            gross_amount_krw = EXCLUDED.gross_amount_krw,
+            tax_amount_krw = EXCLUDED.tax_amount_krw,
             net_amount_krw = EXCLUDED.net_amount_krw,
             raw_json = EXCLUDED.raw_json,
             synced_at = EXCLUDED.synced_at
@@ -397,6 +405,8 @@ export async function syncOverseasDividendsDualDb({
             Number(r.tax_amount || 0),
             Number(r.net_amount || 0),
             Number(r.fx_rate || 0),
+            Math.round(Number(r.gross_amount_krw || 0)),
+            Math.round(Number(r.tax_amount_krw || 0)),
             Math.round(Number(r.net_amount_krw || 0)),
             typeof r.raw_json === 'string' ? r.raw_json : JSON.stringify(r.raw_json || {}),
             String(r.synced_at || nowStr),
@@ -428,6 +438,120 @@ export async function syncOverseasDividendsDualDb({
   } catch (err) {
     console.warn(`[PG Sync] 해외주식 배당 듀얼 DB 동기화 경고: ${err.message}`);
     return { ok: false, skipped: false, error: err.message, upsertedCount: 0 };
+  } finally {
+    if (pgClient) {
+      try { await pgClient.end(); } catch (_) {}
+    }
+  }
+}
+
+/**
+ * [Antigravity-Comment]
+ * 해외주식 매수 이력(`overseas_stock_purchases`) 변경 시 PostgreSQL 16 <-> SQLite WAL 양방향 일관성을 보장합니다.
+ * - `USE_POSTGRES=false` 또는 `SQLITE_ONLY` 모드일 때는 PostgreSQL 연결 시도 없이 즉시 `{ skipped: true }`를 반환합니다.
+ *
+ * @param {Object} [options={}]
+ * @param {Array<Object>} [options.rows=[]] - UPSERT할 매수 이력 레코드 배열
+ * @param {Array<string>} [options.deletedUniqueKeys=[]] - 삭제할 unique_key 배열
+ * @returns {Promise<Object>}
+ */
+export async function syncOverseasPurchasesDualDb({
+  rows = [],
+  deletedUniqueKeys = [],
+} = {}) {
+  const usePostgres = String(process.env.USE_POSTGRES || '').toLowerCase();
+  const dbConfig = loadDbConfig();
+
+  if (usePostgres === 'false' || usePostgres === '0' || dbConfig.type === 'sqlite') {
+    return { skipped: true, reason: 'SQLITE_ONLY', upsertedCount: 0, deletedCount: 0 };
+  }
+
+  let pgClient = null;
+  try {
+    const { default: pg } = await import('pg');
+    pgClient = new pg.Client({
+      host: dbConfig.host,
+      port: dbConfig.port,
+      database: dbConfig.database,
+      user: dbConfig.user,
+      password: dbConfig.password,
+      connectionTimeoutMillis: 5000,
+    });
+    await pgClient.connect();
+    await pgClient.query(PG_SCHEMA_SQL);
+
+    let upsertedCount = 0;
+    let deletedCount = 0;
+    await pgClient.query('BEGIN');
+    try {
+      if (Array.isArray(rows) && rows.length > 0) {
+        const upsertSql = `
+          INSERT INTO overseas_stock_purchases (
+            unique_key, ticker, stock_name, buy_date, qty,
+            buy_price_usd, buy_amount_usd, fx_rate, buy_price_krw, buy_amount_krw,
+            source, memo, created_at, updated_at
+          ) VALUES (
+            $1, $2, $3, $4, $5,
+            $6, $7, $8, $9, $10,
+            $11, $12, $13, $14
+          )
+          ON CONFLICT (unique_key) DO UPDATE SET
+            ticker = EXCLUDED.ticker,
+            stock_name = EXCLUDED.stock_name,
+            buy_date = EXCLUDED.buy_date,
+            qty = EXCLUDED.qty,
+            buy_price_usd = EXCLUDED.buy_price_usd,
+            buy_amount_usd = EXCLUDED.buy_amount_usd,
+            fx_rate = EXCLUDED.fx_rate,
+            buy_price_krw = EXCLUDED.buy_price_krw,
+            buy_amount_krw = EXCLUDED.buy_amount_krw,
+            source = EXCLUDED.source,
+            memo = EXCLUDED.memo,
+            updated_at = EXCLUDED.updated_at
+        `;
+        const nowStr = new Date().toISOString();
+        for (const r of rows) {
+          await pgClient.query(upsertSql, [
+            String(r.unique_key),
+            String(r.ticker).trim().toUpperCase(),
+            String(r.stock_name || ''),
+            String(r.buy_date),
+            Number(r.qty || 0),
+            Number(r.buy_price_usd || 0),
+            Number(r.buy_amount_usd || 0),
+            Number(r.fx_rate || 0),
+            Math.round(Number(r.buy_price_krw || 0)),
+            Math.round(Number(r.buy_amount_krw || 0)),
+            String(r.source || 'KIWOOM_API'),
+            String(r.memo || ''),
+            String(r.created_at || nowStr),
+            String(r.updated_at || nowStr),
+          ]);
+          upsertedCount += 1;
+        }
+      }
+
+      if (Array.isArray(deletedUniqueKeys) && deletedUniqueKeys.length > 0) {
+        for (const uk of deletedUniqueKeys) {
+          const delRes = await pgClient.query(
+            'DELETE FROM overseas_stock_purchases WHERE unique_key = $1',
+            [String(uk)]
+          );
+          deletedCount += Number(delRes.rowCount || 0);
+        }
+      }
+
+      await pgClient.query('COMMIT');
+    } catch (txErr) {
+      try { await pgClient.query('ROLLBACK'); } catch (_) {}
+      throw txErr;
+    }
+
+    await syncPgToSqliteBackup({ pgClient });
+    return { ok: true, skipped: false, upsertedCount, deletedCount };
+  } catch (err) {
+    console.warn(`[PG Sync] 해외주식 매수이력 듀얼 DB 동기화 경고: ${err.message}`);
+    return { ok: false, skipped: false, error: err.message, upsertedCount: 0, deletedCount: 0 };
   } finally {
     if (pgClient) {
       try { await pgClient.end(); } catch (_) {}

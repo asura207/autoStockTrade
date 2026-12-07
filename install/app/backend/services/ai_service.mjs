@@ -2907,8 +2907,8 @@ export function evaluateRegimeGateForNewEntry(bot, stock, quantSignal = {}, opti
 
   // NEUTRAL_BOX (횡보·순환매 박스권)
   if (family === 'BREAKOUT') {
-    // 횡보장 Fakeout 방지를 위해 92점 초고득점 또는 86점↑+호재촉매 결합 돌파만 0.6배(+완충계수)로 제한 허용
-    if (score >= 92 || (score >= 86 && newsCatalyst.hasPositiveCatalyst)) {
+    // 횡보장 Fakeout 방지를 위해 88점 이상 유효 돌파 또는 84점↑+호재촉매 결합 돌파만 0.6배(+완충계수)로 제한 허용
+    if (score >= 88 || (score >= 84 && newsCatalyst.hasPositiveCatalyst)) {
       const mult = Number((0.6 * hysteresisDamping).toFixed(2));
       return {
         allowNewBuy: true,
