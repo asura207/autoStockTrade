@@ -2026,15 +2026,46 @@ export class KiwoomClient {
           })
         );
 
+        // 분할/병합 경계일(±3일) 오차 방어용 티커별 분할 이후 기준 단가 맵 생성
+        const purchasesByTicker = new Map();
+        for (const rec of normalizedPurchases.values()) {
+          if (rec.source !== 'KIWOOM_API') continue;
+          if (!purchasesByTicker.has(rec.ticker)) purchasesByTicker.set(rec.ticker, []);
+          purchasesByTicker.get(rec.ticker).push(rec);
+        }
+
         for (const [, rec] of normalizedPurchases.entries()) {
           if (rec.source !== 'KIWOOM_API') continue;
           const splits = splitsByTicker.get(rec.ticker);
           if (!splits || splits.length === 0) continue;
+          const peerRecs = purchasesByTicker.get(rec.ticker) || [];
+          const recMs = Date.parse(`${rec.buy_date}T00:00:00Z`);
+
           let factor = 1;
           for (const sp of splits) {
-            if (sp.iso > rec.buy_date) {
-              factor *= sp.numerator / sp.denominator;
+            if (sp.iso <= rec.buy_date) continue;
+            const spMs = Date.parse(`${sp.iso}T00:00:00Z`);
+            const diffDays = Number.isFinite(spMs) && Number.isFinite(recMs)
+              ? (spMs - recMs) / 86400000
+              : 999;
+
+            // Yahoo 분할일과 실제 체결일 간 ±3일 경계 오차 시, 이미 분할가 체결인지 단가로 교차 검증
+            if (diffDays <= 3) {
+              const postPeers = peerRecs
+                .filter((p) => p.buy_date >= sp.iso && p.buy_price_usd > 0)
+                .sort((a, b) => a.buy_date.localeCompare(b.buy_date));
+              if (postPeers.length > 0) {
+                const refPrice = postPeers[0].buy_price_usd;
+                const stepFactor = sp.numerator / sp.denominator;
+                const distWithout = Math.abs(rec.buy_price_usd - refPrice) / refPrice;
+                const distWith = Math.abs((rec.buy_price_usd / stepFactor) - refPrice) / refPrice;
+                if (distWithout < distWith) {
+                  continue;
+                }
+              }
             }
+
+            factor *= sp.numerator / sp.denominator;
           }
           if (Math.abs(factor - 1) > 1e-6 && factor > 0) {
             rec.qty = Number((rec.qty * factor).toFixed(6));
