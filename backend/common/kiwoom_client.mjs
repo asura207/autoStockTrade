@@ -1777,7 +1777,7 @@ export class KiwoomClient {
    * - 매수 체결 이력(1차) -> 누락 보유종목 잔고 평균가 보완(2차, `source='KIWOOM_HOLDING'`) 순으로 동작합니다.
    * - 일시적 API 오류나 미지원 계좌에서도 예외를 던지지 않고 `{ purchases, warnings }`를 반환하여 배당 동기화를 보호합니다.
    */
-  async fetchOverseasPurchaseBasis({ startDate = '2024-01-01', endDate = '' } = {}) {
+  async fetchOverseasPurchaseBasis({ startDate = '2021-01-01', endDate = '' } = {}) {
     const warnings = [];
     const config = this.loadConfig();
     if (!config.app_key || !config.app_secret) {
@@ -1806,10 +1806,21 @@ export class KiwoomClient {
       } catch (_) {}
     }
 
+    // 키움 kt00015 유량 제한(1700) 방어용 안전 페이싱 대기 함수 (1100ms)
+    const pageIntervalMs = this.minIntervalMs < 250 ? this.minIntervalMs : Math.max(1100, this.minIntervalMs);
+    const waitSafeRateLimit = async () => {
+      const now = Date.now();
+      const wait = Math.max(0, this.lastRequestTime + pageIntervalMs - now);
+      this.lastRequestTime = now + wait;
+      if (wait > 0) {
+        await new Promise((res) => setTimeout(res, wait));
+      }
+    };
+
     const normalizedPurchases = new Map();
     const coveredTickers = new Set();
 
-    // 1단계: 해외주식 매수 체결 내역 조회 (기존 캐시 또는 kt00015 tp='3' / 커스텀 purchase TR)
+    // 1단계: 해외주식 매수 체결 내역 조회 (kt00015 tp='3', gds_tp='3', 364일 청크 + 1700/429 재시도)
     try {
       const purchaseApiId = String(config.overseas_purchase_api_id || DEFAULT_KIWOOM_OVERSEAS_PURCHASE_API_ID).trim();
       const rawPurchasePath = String(config.overseas_purchase_path || DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_PATH).trim();
@@ -1817,41 +1828,35 @@ export class KiwoomClient {
         ? rawPurchasePath
         : `${config.base_url}${rawPurchasePath.startsWith('/') ? rawPurchasePath : `/${rawPurchasePath}`}`;
 
-      let rawBuyEvents = [];
-      if (
-        purchaseApiId === DEFAULT_KIWOOM_OVERSEAS_DIVIDEND_API_ID &&
-        Array.isArray(this._shareLedgerCache?.rawEvents) &&
-        this._shareLedgerCache.rawEvents.length > 0
-      ) {
-        rawBuyEvents = this._shareLedgerCache.rawEvents.filter((ev) => String(ev._tp || '') === '3');
-      } else {
-        const startIso = normalizeIsoDate(startDate) || '2024-01-01';
-        const yearChunks = [];
-        let curMs = Date.parse(`${startIso <= endIso ? startIso : endIso}T00:00:00Z`);
-        const endMs = Date.parse(`${endIso}T00:00:00Z`);
-        const maxSpanMs = 364 * 86400000;
-        while (curMs <= endMs) {
-          const chunkEndMs = Math.min(endMs, curMs + maxSpanMs);
-          yearChunks.push({
-            startYmd: new Date(curMs).toISOString().slice(0, 10).replace(/-/g, ''),
-            endYmd: new Date(chunkEndMs).toISOString().slice(0, 10).replace(/-/g, ''),
-          });
-          curMs = chunkEndMs + 86400000;
-        }
+      const rawBuyEvents = [];
+      const startIso = normalizeIsoDate(startDate) || '2021-01-01';
+      const yearChunks = [];
+      let curMs = Date.parse(`${startIso <= endIso ? startIso : endIso}T00:00:00Z`);
+      const endMs = Date.parse(`${endIso}T00:00:00Z`);
+      const maxSpanMs = 364 * 86400000;
+      while (curMs <= endMs) {
+        const chunkEndMs = Math.min(endMs, curMs + maxSpanMs);
+        yearChunks.push({
+          startYmd: new Date(curMs).toISOString().slice(0, 10).replace(/-/g, ''),
+          endYmd: new Date(chunkEndMs).toISOString().slice(0, 10).replace(/-/g, ''),
+        });
+        curMs = chunkEndMs + 86400000;
+      }
 
-        let activeToken = token;
-        for (const chunk of yearChunks) {
-          let contYn = 'N';
-          let nextKey = '';
-          let pageCount = 0;
-          while (pageCount < 50) {
-            pageCount += 1;
-            await this.rateLimitWait();
-            const resp = await fetch(purchaseUrl, {
+      let activeToken = token;
+      for (const chunk of yearChunks) {
+        let contYn = 'N';
+        let nextKey = '';
+        let pageCount = 0;
+        while (pageCount < 100) {
+          pageCount += 1;
+          const execCall = async (bearer) => {
+            await waitSafeRateLimit();
+            return fetch(purchaseUrl, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json;charset=UTF-8',
-                authorization: `Bearer ${activeToken}`,
+                authorization: `Bearer ${bearer}`,
                 'api-id': purchaseApiId,
                 'cont-yn': contYn,
                 'next-key': nextKey,
@@ -1866,36 +1871,56 @@ export class KiwoomClient {
                 frgn_stex_code: '',
                 dmst_stex_tp: '%',
               }),
-              signal: AbortSignal.timeout(12000),
+              signal: AbortSignal.timeout(15000),
             });
-            if (resp.status === 401) {
-              const refreshed = await this.getAccessToken(true);
-              if (!refreshed) break;
-              activeToken = refreshed;
-              continue;
+          };
+
+          let resp = await execCall(activeToken);
+          if (resp.status === 429) {
+            await new Promise((r) => setTimeout(r, 1350));
+            resp = await execCall(activeToken);
+          }
+          if (resp.status === 401) {
+            const refreshed = await this.getAccessToken(true);
+            if (!refreshed) break;
+            activeToken = refreshed;
+            resp = await execCall(activeToken);
+          }
+
+          let resData = await resp.json().catch(() => null);
+          let rateRetry = 0;
+          while (
+            rateRetry < 4 &&
+            resData &&
+            resData.return_code !== undefined &&
+            Number(resData.return_code) !== 0 &&
+            /1700|허용된.*요청.*초과|유량/i.test(String(resData.return_msg || ''))
+          ) {
+            rateRetry += 1;
+            await new Promise((r) => setTimeout(r, 1400 * rateRetry));
+            resp = await execCall(activeToken);
+            resData = await resp.json().catch(() => null);
+          }
+
+          if (!resp.ok || !resData || (resData.return_code !== undefined && Number(resData.return_code) !== 0)) {
+            break;
+          }
+          for (const val of Object.values(resData)) {
+            if (Array.isArray(val)) {
+              rawBuyEvents.push(...val);
             }
-            if (!resp.ok) break;
-            const resData = await resp.json().catch(() => null);
-            if (!resData || (resData.return_code !== undefined && Number(resData.return_code) !== 0)) {
-              break;
-            }
-            for (const val of Object.values(resData)) {
-              if (Array.isArray(val)) {
-                rawBuyEvents.push(...val);
-              }
-            }
-            const respContYn = String(
-              resp.headers.get('cont-yn') || resData?.['cont-yn'] || resData?.cont_yn || 'N'
-            ).trim().toUpperCase();
-            const respNextKey = String(
-              resp.headers.get('next-key') || resData?.['next-key'] || resData?.next_key || ''
-            ).trim();
-            if (respContYn === 'Y' && respNextKey && respNextKey !== nextKey) {
-              contYn = 'Y';
-              nextKey = respNextKey;
-            } else {
-              break;
-            }
+          }
+          const respContYn = String(
+            resp.headers.get('cont-yn') || resData?.['cont-yn'] || resData?.cont_yn || 'N'
+          ).trim().toUpperCase();
+          const respNextKey = String(
+            resp.headers.get('next-key') || resData?.['next-key'] || resData?.next_key || ''
+          ).trim();
+          if (respContYn === 'Y' && respNextKey && respNextKey !== nextKey) {
+            contYn = 'Y';
+            nextKey = respNextKey;
+          } else {
+            break;
           }
         }
       }
@@ -1925,7 +1950,7 @@ export class KiwoomClient {
           parseKiwoomNumber(raw.buy_amount_usd ?? raw.fc_trde_amt ?? raw.fc_exct_amt ?? raw.frcr_trde_amt ?? 0)
         );
         let buyPriceUsd = Math.abs(
-          parseKiwoomNumber(raw.buy_price_usd ?? raw.fc_trde_uprc ?? raw.trde_uprc ?? raw.cntr_pric ?? 0)
+          parseKiwoomNumber(raw.buy_price_usd ?? raw.fc_trde_uprc ?? raw.trde_uprc ?? raw.trde_unit ?? raw.cntr_pric ?? 0)
         );
         if (buyPriceUsd <= 0 && buyAmountUsd > 0) {
           buyPriceUsd = buyAmountUsd / qty;
@@ -1963,6 +1988,64 @@ export class KiwoomClient {
           memo: '키움 체결내역 자동 수집',
         });
         coveredTickers.add(ticker);
+      }
+
+      // 1-2단계: 매수일 이후 발생한 액면병합/분할(Stock Splits / Reverse Splits) 자동 소급 보정
+      // - 총 매수 원금(buy_amount_usd / buy_amount_krw)은 불변, 수량(qty) 및 1주당 매수단가만 분할/병합 비율로 정확 보정
+      if (process.env.AUTOSTOCK_TEST_MODE !== '1' && coveredTickers.size > 0) {
+        const tickerList = Array.from(coveredTickers).filter((sym) => /^[A-Z0-9.-]+$/.test(sym));
+        const minBuyDate = Array.from(normalizedPurchases.values())
+          .map((p) => p.buy_date)
+          .sort()[0] || '2021-01-01';
+        const period1 = Math.floor((Date.parse(`${minBuyDate}T00:00:00Z`) - 7 * 86400000) / 1000);
+        const period2 = Math.ceil((Date.now() + 7 * 86400000) / 1000);
+        const splitsByTicker = new Map();
+
+        await Promise.all(
+          tickerList.map(async (sym) => {
+            try {
+              const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?period1=${period1}&period2=${period2}&interval=1d&events=splits`;
+              const resp = await fetch(url, {
+                headers: { 'User-Agent': 'Mozilla/5.0' },
+                signal: AbortSignal.timeout(5000),
+              });
+              if (!resp.ok) return;
+              const data = await resp.json();
+              const rawSplits = Object.values(data?.chart?.result?.[0]?.events?.splits || {})
+                .map((s) => ({
+                  iso: Number.isFinite(Number(s.date)) ? new Date(Number(s.date) * 1000).toISOString().slice(0, 10) : '',
+                  numerator: Number(s.numerator || 1),
+                  denominator: Number(s.denominator || 1),
+                }))
+                .filter((s) => s.iso && s.numerator > 0 && s.denominator > 0)
+                .sort((a, b) => a.iso.localeCompare(b.iso));
+              if (rawSplits.length > 0) {
+                splitsByTicker.set(sym, rawSplits);
+              }
+            } catch (_) {}
+          })
+        );
+
+        for (const [, rec] of normalizedPurchases.entries()) {
+          if (rec.source !== 'KIWOOM_API') continue;
+          const splits = splitsByTicker.get(rec.ticker);
+          if (!splits || splits.length === 0) continue;
+          let factor = 1;
+          for (const sp of splits) {
+            if (sp.iso > rec.buy_date) {
+              factor *= sp.numerator / sp.denominator;
+            }
+          }
+          if (Math.abs(factor - 1) > 1e-6 && factor > 0) {
+            rec.qty = Number((rec.qty * factor).toFixed(6));
+            rec.buy_price_usd = Number((rec.buy_price_usd / factor).toFixed(4));
+            rec.buy_price_krw = Math.round(rec.buy_price_krw / factor);
+            const ratioLabel = factor < 1
+              ? `병합 1:${Number((1 / factor).toFixed(2))}`
+              : `분할 ${Number(factor.toFixed(2))}:1`;
+            rec.memo = `키움 체결내역 자동 수집 (${ratioLabel} 보정)`;
+          }
+        }
       }
     } catch (err) {
       warnings.push(`해외주식 매수 체결 내역 조회 경고: ${err.message}`);

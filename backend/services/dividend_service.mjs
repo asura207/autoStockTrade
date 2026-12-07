@@ -345,7 +345,7 @@ export async function syncOverseasDividends({
         const purchaseFetcher = typeof purchaseFetcherOverride === 'function'
           ? purchaseFetcherOverride
           : fetchOverseasPurchaseBasis;
-        const purchaseRes = await purchaseFetcher({ startDate: '2024-01-01', endDate });
+        const purchaseRes = await purchaseFetcher({ startDate: '2021-01-01', endDate });
         const purchaseRows = Array.isArray(purchaseRes?.purchases) ? purchaseRes.purchases : [];
         if (Array.isArray(purchaseRes?.warnings) && purchaseRes.warnings.length > 0) {
           warnings.push(...purchaseRes.warnings);
@@ -353,6 +353,8 @@ export async function syncOverseasDividends({
         if (purchaseRows.length > 0) {
           const persistedPurchases = runTransaction((maybeTxDb) => {
             const txDb = maybeTxDb || db;
+            // 기존 자동수집분(KIWOOM_API / KIWOOM_HOLDING)을 최신 분할·병합 보정 결과로 깨끗이 교체 (MANUAL 수동 입력분은 보존)
+            txDb.prepare("DELETE FROM overseas_stock_purchases WHERE source IN ('KIWOOM_API', 'KIWOOM_HOLDING')").run();
             const upsertPurchaseStmt = txDb.prepare(`
               INSERT INTO overseas_stock_purchases (
                 unique_key, ticker, stock_name, buy_date, qty,
