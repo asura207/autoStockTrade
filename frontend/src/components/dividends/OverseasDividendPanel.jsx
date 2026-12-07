@@ -541,86 +541,132 @@ export default function OverseasDividendPanel() {
         )}
       </div>
 
-      {/* 2. 상단 요약 KPI 카드 (5개 반응형 그리드 — 통화 전환 시 즉시 동적 전환) */}
-      <div className="dividend-kpi-grid">
-        {/* ① 총 매수 원금 (투자금) */}
-        <div className="metric-card">
-          <div className="metric-title">① 총 매수 원금 (투자금)</div>
-          <div className="metric-value" style={{ color: '#e2e8f0' }}>
-            {isUsd ? formatUsd(activeSummary.totalCostUsd, 2) : formatKrw(activeSummary.totalCostKrw)}
+      {/* 2. 상단 요약 KPI 카드 — 탭에 따라 분기 (상세 이력 탭: 기존 연도별 4카드 / 티커별 회수율 탭: 원금·회수율 5카드) */}
+      {activeTab === 'history' ? (
+        <div className="metrics-grid">
+          <div className="metric-card">
+            <div className="metric-title">① {selectedTicker ? `${selectedYear} [${selectedTicker}]` : selectedYear} 누적 세후 배당금</div>
+            <div className="metric-value" style={{ color: isUsd ? '#38bdf8' : '#34d399' }}>
+              {isUsd ? formatUsd(detailSummary.totalNetUsd, 2) : formatKrw(detailSummary.totalNetKrw)}
+            </div>
+            <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+              {isUsd ? `약 ${formatKrw(detailSummary.totalNetKrw)}` : formatUsd(detailSummary.totalNetUsd, 2)}{' '}
+              <span style={{ color: '#64748b' }}>
+                (세전 {isUsd ? formatUsd(detailSummary.totalGrossUsd, 2) : formatKrw(detailSummary.totalGrossKrw)})
+              </span>
+            </div>
           </div>
-          <div className="dividend-kpi-sub">
-            {isUsd ? formatKrw(activeSummary.totalCostKrw) : formatUsd(activeSummary.totalCostUsd, 2)}
-            {activeTab === 'tickers' && (
-              <span style={{ color: '#64748b' }}> · {Number(activeSummary.totalTickerCount || 0)}종목</span>
+
+          <div className="metric-card">
+            <div className="metric-title">② {selectedTicker ? `${selectedYear} [${selectedTicker}]` : selectedYear} 총 배당 지급 건수</div>
+            <div className="metric-value">
+              {Number(detailSummary.totalCount || 0).toLocaleString('ko-KR')}건
+            </div>
+            <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+              배당 입금 발생 월: <strong style={{ color: '#cbd5e1' }}>{Number(detailSummary.activeMonthCount || 0)}개월</strong>
+            </div>
+          </div>
+
+          <div className="metric-card">
+            <div className="metric-title">③ {selectedTicker ? `${selectedYear} [${selectedTicker}]` : selectedYear} 월평균 배당금</div>
+            <div className="metric-value" style={{ color: '#34d399' }}>
+              {isUsd ? formatUsd(detailSummary.avgMonthlyNetUsd, 2) : formatKrw(detailSummary.avgMonthlyNetKrw)}
+            </div>
+            <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+              {isUsd ? `약 ${formatKrw(detailSummary.avgMonthlyNetKrw)} / 월` : `${formatUsd(detailSummary.avgMonthlyNetUsd, 2)} / 월`}{' '}
+              <span style={{ color: '#64748b' }}>(경과 {detailSummary.elapsedMonths || 12}개월 기준)</span>
+            </div>
+          </div>
+
+          <div className="metric-card">
+            <div className="metric-title">④ {selectedTicker ? `${selectedYear} [${selectedTicker}]` : selectedYear} 누적 원천징수세 ({currency})</div>
+            <div className="metric-value" style={{ color: '#f87171' }}>
+              {isUsd ? formatUsd(detailSummary.totalTaxUsd, 2) : formatKrw(detailSummary.totalTaxKrw)}
+            </div>
+            <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+              {isUsd ? `약 ${formatKrw(detailSummary.totalTaxKrw)}` : formatUsd(detailSummary.totalTaxUsd, 2)} · 해외 현지 배당소득세 차감 합계
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="dividend-kpi-grid">
+          {/* ① 총 매수 원금 (투자금) */}
+          <div className="metric-card">
+            <div className="metric-title">① 총 매수 원금 (투자금)</div>
+            <div className="metric-value" style={{ color: '#e2e8f0' }}>
+              {isUsd ? formatUsd(tickerSummary.totalCostUsd, 2) : formatKrw(tickerSummary.totalCostKrw)}
+            </div>
+            <div className="dividend-kpi-sub">
+              {isUsd ? formatKrw(tickerSummary.totalCostKrw) : formatUsd(tickerSummary.totalCostUsd, 2)}
+              <span style={{ color: '#64748b' }}> · {Number(tickerSummary.totalTickerCount || 0)}종목</span>
+            </div>
+          </div>
+
+          {/* ② 누적 배당금 (세전) */}
+          <div className="metric-card">
+            <div className="metric-title">② {kpiScopeLabel} 누적 배당금 (세전)</div>
+            <div className="metric-value" style={{ color: '#f8fafc' }}>
+              {isUsd ? formatUsd(tickerSummary.totalGrossUsd, 2) : formatKrw(tickerSummary.totalGrossKrw)}
+            </div>
+            <div className="dividend-kpi-sub">
+              {isUsd ? formatKrw(tickerSummary.totalGrossKrw) : formatUsd(tickerSummary.totalGrossUsd, 2)}
+            </div>
+          </div>
+
+          {/* ③ 누적 배당금 (세후 · 실수령) */}
+          <div className="metric-card">
+            <div className="metric-title">③ {kpiScopeLabel} 누적 배당금 (세후 · 실수령)</div>
+            <div className="metric-value" style={{ color: isUsd ? '#38bdf8' : '#34d399' }}>
+              {isUsd ? formatUsd(tickerSummary.totalNetUsd, 2) : formatKrw(tickerSummary.totalNetKrw)}
+            </div>
+            <div className="dividend-kpi-sub">
+              <span>{isUsd ? formatKrw(tickerSummary.totalNetKrw) : formatUsd(tickerSummary.totalNetUsd, 2)}</span>
+              <span style={{ color: '#f87171', marginLeft: '6px' }}>
+                (세금 -{isUsd ? formatUsd(tickerSummary.totalTaxUsd, 2) : formatKrw(tickerSummary.totalTaxKrw)})
+              </span>
+            </div>
+          </div>
+
+          {/* ④ 전체 원금 회수율 (세전 / 세후) */}
+          <div className="metric-card">
+            <div className="metric-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+              <span>④ 전체 원금 회수율</span>
+              <span className={`dividend-kpi-cur-badge ${isUsd ? 'usd' : 'krw'}`}>
+                {currency} 기준
+              </span>
+            </div>
+            {netRecoveryPct !== null && netRecoveryPct !== undefined ? (
+              <>
+                <div className="metric-value dividend-kpi-recovery-val" style={{ color: isUsd ? '#38bdf8' : '#34d399' }}>
+                  세후 {formatPct(netRecoveryPct)}
+                </div>
+                <div className="dividend-kpi-sub">
+                  세전 <strong style={{ color: '#e2e8f0' }}>{formatPct(grossRecoveryPct)}</strong>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="metric-value" style={{ color: '#64748b', fontSize: '18px' }}>
+                  원금 미등록
+                </div>
+                <div className="dividend-kpi-sub">매수내역을 등록하면 회수율이 자동 산출됩니다</div>
+              </>
             )}
           </div>
-        </div>
 
-        {/* ② 누적 배당금 (세전) */}
-        <div className="metric-card">
-          <div className="metric-title">② {kpiScopeLabel} 누적 배당금 (세전)</div>
-          <div className="metric-value" style={{ color: '#f8fafc' }}>
-            {isUsd ? formatUsd(activeSummary.totalGrossUsd, 2) : formatKrw(activeSummary.totalGrossKrw)}
-          </div>
-          <div className="dividend-kpi-sub">
-            {isUsd ? formatKrw(activeSummary.totalGrossKrw) : formatUsd(activeSummary.totalGrossUsd, 2)}
-          </div>
-        </div>
-
-        {/* ③ 누적 배당금 (세후 · 실수령) */}
-        <div className="metric-card">
-          <div className="metric-title">③ {kpiScopeLabel} 누적 배당금 (세후 · 실수령)</div>
-          <div className="metric-value" style={{ color: isUsd ? '#38bdf8' : '#34d399' }}>
-            {isUsd ? formatUsd(activeSummary.totalNetUsd, 2) : formatKrw(activeSummary.totalNetKrw)}
-          </div>
-          <div className="dividend-kpi-sub">
-            <span>{isUsd ? formatKrw(activeSummary.totalNetKrw) : formatUsd(activeSummary.totalNetUsd, 2)}</span>
-            <span style={{ color: '#f87171', marginLeft: '6px' }}>
-              (세금 -{isUsd ? formatUsd(activeSummary.totalTaxUsd, 2) : formatKrw(activeSummary.totalTaxKrw)})
-            </span>
+          {/* ⑤ 월평균 배당금 (세전 / 세후) */}
+          <div className="metric-card">
+            <div className="metric-title">⑤ {kpiScopeLabel} 월평균 배당금</div>
+            <div className="metric-value" style={{ color: '#34d399' }}>
+              {isUsd ? formatUsd(tickerSummary.avgMonthlyNetUsd, 2) : formatKrw(tickerSummary.avgMonthlyNetKrw)}
+            </div>
+            <div className="dividend-kpi-sub">
+              세전 {isUsd ? formatUsd(tickerSummary.avgMonthlyGrossUsd, 2) : formatKrw(tickerSummary.avgMonthlyGrossKrw)} / 월
+              <span style={{ color: '#64748b' }}> ({tickerSummary.elapsedMonths || 12}개월)</span>
+            </div>
           </div>
         </div>
-
-        {/* ④ 전체 원금 회수율 (세전 / 세후) */}
-        <div className="metric-card">
-          <div className="metric-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-            <span>④ 전체 원금 회수율</span>
-            <span className={`dividend-kpi-cur-badge ${isUsd ? 'usd' : 'krw'}`}>
-              {currency} 기준
-            </span>
-          </div>
-          {netRecoveryPct !== null && netRecoveryPct !== undefined ? (
-            <>
-              <div className="metric-value dividend-kpi-recovery-val" style={{ color: isUsd ? '#38bdf8' : '#34d399' }}>
-                세후 {formatPct(netRecoveryPct)}
-              </div>
-              <div className="dividend-kpi-sub">
-                세전 <strong style={{ color: '#e2e8f0' }}>{formatPct(grossRecoveryPct)}</strong>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="metric-value" style={{ color: '#64748b', fontSize: '18px' }}>
-                원금 미등록
-              </div>
-              <div className="dividend-kpi-sub">매수내역을 등록하면 회수율이 자동 산출됩니다</div>
-            </>
-          )}
-        </div>
-
-        {/* ⑤ 월평균 배당금 (세전 / 세후) */}
-        <div className="metric-card">
-          <div className="metric-title">⑤ {kpiScopeLabel} 월평균 배당금</div>
-          <div className="metric-value" style={{ color: '#34d399' }}>
-            {isUsd ? formatUsd(activeSummary.avgMonthlyNetUsd, 2) : formatKrw(activeSummary.avgMonthlyNetKrw)}
-          </div>
-          <div className="dividend-kpi-sub">
-            세전 {isUsd ? formatUsd(activeSummary.avgMonthlyGrossUsd, 2) : formatKrw(activeSummary.avgMonthlyGrossKrw)} / 월
-            <span style={{ color: '#64748b' }}> ({activeSummary.elapsedMonths || 12}개월)</span>
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* 3. 중단 — 상단 통화 토글과 100% 동기화된 월별 배당금 선그래프 */}
       <MonthlyDividendChart
