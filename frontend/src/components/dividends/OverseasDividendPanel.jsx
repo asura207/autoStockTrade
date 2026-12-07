@@ -74,8 +74,8 @@ export default function OverseasDividendPanel() {
     }
   });
 
-  // 하단 게시판 뷰 탭 ('tickers': 티커별 배당·회수율 현황[기본] | 'history': 배당 지급 상세 이력)
-  const [activeTab, setActiveTab] = useState('tickers');
+  // 하단 게시판 뷰 탭 ('history': 배당 지급 상세 이력[기본] | 'tickers': 티커별 배당·회수율 현황)
+  const [activeTab, setActiveTab] = useState('history');
 
   const [selectedYear, setSelectedYear] = useState(() => getCurrentKstYear());
   const [availableYears, setAvailableYears] = useState(() => {
@@ -640,22 +640,22 @@ export default function OverseasDividendPanel() {
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'tickers'}
-            className={`dividend-board-tab-btn ${activeTab === 'tickers' ? 'active' : ''}`}
-            onClick={() => setActiveTab('tickers')}
-          >
-            📊 티커별 배당·회수율 현황
-            <span className="dividend-tab-count">{Number(tickerSummary.totalTickerCount || 0)}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
             aria-selected={activeTab === 'history'}
             className={`dividend-board-tab-btn ${activeTab === 'history' ? 'active' : ''}`}
             onClick={() => setActiveTab('history')}
           >
             📋 배당 지급 상세 이력 (50건 페이징)
             <span className="dividend-tab-count">{totalCount}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'tickers'}
+            className={`dividend-board-tab-btn ${activeTab === 'tickers' ? 'active' : ''}`}
+            onClick={() => setActiveTab('tickers')}
+          >
+            📊 티커별 배당·회수율 현황
+            <span className="dividend-tab-count">{Number(tickerSummary.totalTickerCount || 0)}</span>
           </button>
         </div>
 
