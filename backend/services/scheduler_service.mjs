@@ -64,6 +64,7 @@ import { callLocalOllamaNewsAnalyzer, callOpenAICompatibleAnalyzer } from '../co
 import { NotificationService } from '../common/notification_service.mjs';
 import { metricsCollector } from '../common/metrics_collector.mjs';
 import { dashboardEventBus } from '../common/event_bus.mjs';
+import { syncOverseasDividends, isDividendSyncInProgress } from './dividend_service.mjs';
 import {
   evaluateDailyKillSwitch,
   getKillSwitchStatus,
@@ -304,6 +305,7 @@ export class SchedulerService {
     // [Antigravity-Comment] 3순위 순수 퀀트 안전 모드 폴백 시 직전 7초 틱에서 수집한 시세 스냅샷을 재사용
     this.lastCandidateQuotes = [];
     this.isWeeklyRotating = false;
+    this.isWeeklyDividendSyncing = false;
     this.logRotationTimer = null;
     this.lastLogRotationDate = formatLocalYyyymmdd();
     this.newsService = null;
@@ -412,7 +414,7 @@ export class SchedulerService {
     // 7초 주기 자율 트레이딩 엔진
     this.timer = setInterval(() => this.runCycle(), this.intervalMs);
     
-    // 10초 간격으로 30분 Flash / 60분 Pro 슬롯 및 일자 변경 로그 로테이션 체크
+    // 10초 간격으로 30분 Flash / 60분 Pro 슬롯, 일자 변경 로그 로테이션 및 매주 금요일 19:00 해외 배당 자동 동기화 체크
     this.aiScheduleTimer = setInterval(() => {
       if (formatLocalYyyymmdd() !== this.lastLogRotationDate) {
         this.runDailyLogRotation({ silentIfNoop: false });
@@ -421,7 +423,35 @@ export class SchedulerService {
       this.checkAndRunScheduledLlmAnalysis().catch((err) => {
         console.warn('[SchedulerService] 정기 스케줄 분석 점검 오류:', err?.message || err);
       });
+      this.checkWeeklyDividendSync().catch((err) => {
+        console.warn('[SchedulerService] 주간 배당 자동 동기화 점검 오류:', err?.message || err);
+      });
     }, 10000);
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 매주 금요일 19:00 KST(19:00~19:59) 해외 주식 배당·매수원가 자동 동기화 배치 래퍼입니다.
+   */
+  async checkWeeklyDividendSync() {
+    if (this.isWeeklyDividendSyncing || isDividendSyncInProgress()) return;
+    this.isWeeklyDividendSyncing = true;
+    try {
+      await checkAndRunWeeklyDividendSync(async (syncRes) => {
+        console.log(
+          `[SchedulerService] 💵 [매주 금요일 19:00 배당 자동 동기화] 완료 [${syncRes.startDate}~${syncRes.endDate}]: ` +
+          `배당 신규 ${syncRes.insertedCount}건, 갱신 ${syncRes.updatedCount}건, 매수원가 ${syncRes.purchaseSyncedCount || 0}건`
+        );
+        NotificationService.broadcast(
+          `<b>💵 [autoStockTrader] 매주 금요일 19:00 해외 주식 배당 자동 동기화 완료</b>\n` +
+          `• 조회 구간: ${syncRes.startDate} ~ ${syncRes.endDate}\n` +
+          `• 배당 이력: 신규 ${syncRes.insertedCount}건 / 갱신 ${syncRes.updatedCount}건\n` +
+          `• 티커별 매수원가·회수율: ${syncRes.purchaseSyncedCount || 0}건 반영`
+        ).catch(() => {});
+      });
+    } finally {
+      this.isWeeklyDividendSyncing = false;
+    }
   }
 
   /**
@@ -445,6 +475,7 @@ export class SchedulerService {
     this.isRunningCycle = false;
     this.isFlashRunning = false;
     this.isProRunning = false;
+    this.isWeeklyDividendSyncing = false;
     console.log('[SchedulerService] 스케줄러 정지');
   }
 
@@ -4030,6 +4061,93 @@ export async function checkAndRunWeeklyAutoRotation(
     skipTossSync: options.skipTossSync,
     tossBal: options.tossBal,
   });
+
+  if (typeof notifyCallback === 'function') {
+    try {
+      await notifyCallback(result);
+    } catch (_) {}
+  }
+
+  return {
+    executed: true,
+    date: todayKst,
+    result,
+  };
+}
+
+/**
+ * [Antigravity-Comment]
+ * 매주 금요일 19:00 KST(19:00~19:59) 해외 주식 배당 이력 및 티커별 매수원가·회수율 자동 동기화 배치 실행기입니다.
+ * - `Asia/Seoul` 타임존 기준으로 요일(`Fri`), 시각(`19:00~19:59`) 창을 판정합니다.
+ * - `weekly_dividend_sync_enabled`가 `'false'`가 아닌 한 활성화되며, 당일(`last_weekly_dividend_sync_date === YYYY-MM-DD`) 중복 실행을 차단합니다.
+ * - 실행 완료 시 `system_settings.last_weekly_dividend_sync_date`에 당일 KST 날짜를 기록합니다.
+ * @param {Function|null} [notifyCallback=null] - 동기화 완료 후 알림 전송 콜백
+ * @param {object} [options={}] - `{ db, nowDate, syncFn }`
+ * @returns {Promise<{ executed: boolean, reason?: string, date?: string, result?: object }>}
+ */
+export async function checkAndRunWeeklyDividendSync(
+  notifyCallback = null,
+  options = {}
+) {
+  const db = options.db || getDb();
+  if (!db) return { executed: false, reason: 'NO_DB' };
+
+  const nowDate = options.nowDate instanceof Date ? options.nowDate : new Date();
+  const kstParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Seoul',
+    weekday: 'short',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: 'numeric',
+    minute: 'numeric',
+    hour12: false,
+  }).formatToParts(nowDate);
+
+  const partMap = Object.fromEntries(kstParts.map((p) => [p.type, p.value]));
+  const weekday = partMap.weekday;
+  const rawHour = Number(partMap.hour);
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(partMap.minute);
+  const todayKst = `${partMap.year}-${partMap.month}-${partMap.day}`;
+
+  // 매주 금요일 19:00 ~ 19:59 KST 창에서만 실행
+  if (weekday !== 'Fri' || hour !== 19) {
+    return {
+      executed: false,
+      reason: 'OUTSIDE_WINDOW',
+      weekday,
+      hour,
+      minute,
+      date: todayKst,
+    };
+  }
+
+  const enabledRow = db.prepare("SELECT value FROM system_settings WHERE key = 'weekly_dividend_sync_enabled'").get();
+  if (enabledRow && String(enabledRow.value).toLowerCase() === 'false') {
+    return { executed: false, reason: 'DISABLED', date: todayKst };
+  }
+
+  const lastRow = db.prepare("SELECT value FROM system_settings WHERE key = 'last_weekly_dividend_sync_date'").get();
+  if (lastRow && lastRow.value === todayKst) {
+    return { executed: false, reason: 'ALREADY_SYNCED_TODAY', date: todayKst };
+  }
+
+  if (!options.syncFn && isDividendSyncInProgress()) {
+    return { executed: false, reason: 'SYNC_IN_PROGRESS', date: todayKst };
+  }
+
+  const runSync = typeof options.syncFn === 'function' ? options.syncFn : syncOverseasDividends;
+  const result = await runSync();
+
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES ('last_weekly_dividend_sync_date', ?, ?)
+    ON CONFLICT (key) DO UPDATE SET
+      value = EXCLUDED.value,
+      updated_at = EXCLUDED.updated_at
+  `).run(todayKst, nowIso);
 
   if (typeof notifyCallback === 'function') {
     try {
