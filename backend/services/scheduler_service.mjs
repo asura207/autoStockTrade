@@ -1560,6 +1560,11 @@ export class SchedulerService {
         const baseInvest = calculateDynamicPositionSize(bot, bestSignal.score, bestStock, virtualKrw);
         const investAmount = Math.floor(Math.min(virtualKrw, baseInvest) * multiplier);
 
+        // [Antigravity-Comment] 미국 정규장 개장 직후 10분(09:30~09:39 ET) 시가 갭/스프레드 노이즈 방어: 신규 매수만 유예 (매도는 정상 허용)
+        if (stockMarket === 'US' && getUsMarketSessionStatus(new Date()).isOpeningNoiseWindow) {
+          return;
+        }
+
         // [Antigravity-Comment] 가상 거래 최소 주문 금액 10,000원 하한선 적용
         if (investAmount >= 10000) {
           await virtualEngine.executeVirtualBuy({
@@ -2502,10 +2507,12 @@ async function executeDefaultPriorityRealBuy({
 
         const resolvedUs23h = us23hSettings || loadUs23hSettings(db);
         const resolvedUsSession = usSession || resolveUsSessionForTrading(usMarket, resolvedUs23h, nowMs);
-        if (!resolvedUsSession.canBuyUnit) {
+        if (!resolvedUsSession.canBuyUnit || resolvedUsSession.isOpeningNoiseWindow) {
           if (!deferredWaitStatus) {
             deferredWaitStatus = {
-              msg: `[⏳ 미국장 개장대기] ${sellPrefix}[${gate.regime} x${gate.regimeMultiplier}] 매수예정: ${stock.name} 1주 ($${unitPriceUsd}) — ${resolvedUsSession.label || resolvedUsSession.session} (주문 허용 구간 대기)`,
+              msg: resolvedUsSession.isOpeningNoiseWindow
+                ? `[⏳ 미국 개장 노이즈 유예] ${sellPrefix}[${gate.regime} x${gate.regimeMultiplier}] 매수예정: ${stock.name} 1주 ($${unitPriceUsd}) — 개장 직후 10분(09:30~09:40 ET) 경과 후 자동 체결`
+                : `[⏳ 미국장 개장대기] ${sellPrefix}[${gate.regime} x${gate.regimeMultiplier}] 매수예정: ${stock.name} 1주 ($${unitPriceUsd}) — ${resolvedUsSession.label || resolvedUsSession.session} (주문 허용 구간 대기)`,
             };
           }
           continue;
@@ -2791,14 +2798,18 @@ async function executeDefaultPriorityRealBuy({
 
       const resolvedUs23hFrac = us23hSettings || loadUs23hSettings(db);
       const resolvedUsSessionFrac = usSession || resolveUsSessionForTrading(usMarket, resolvedUs23hFrac, nowMs);
-      if (!resolvedUsSessionFrac.canTradeFractional) {
+      if (!resolvedUsSessionFrac.canTradeFractional || resolvedUsSessionFrac.isOpeningNoiseWindow) {
         if (!deferredWaitStatus) {
           deferredWaitStatus = {
-            msg: `[⏳ 소수점 예약대기] ${sellPrefix}[${gate.regime} x${gate.regimeMultiplier}] 매수예정: ${stock.name} $${targetUsd.toFixed(2)} (약 ${targetKrw.toLocaleString()}원) — 미국 정규장 소수점 가능 시간(${usMarket?.nextFractionalTime || '23:30'}) 개장 즉시 자동 체결`,
-            lastStatusMsg: `[⏳ 소수점 예약대기] ${stock.name} $${targetUsd.toFixed(2)} (${usMarket?.nextFractionalTime || '23:30'} 개장 시 자동 주문)`,
+            msg: resolvedUsSessionFrac.isOpeningNoiseWindow
+              ? `[⏳ 미국 개장 노이즈 유예] ${sellPrefix}[${gate.regime} x${gate.regimeMultiplier}] 매수예정: ${stock.name} $${targetUsd.toFixed(2)} (약 ${targetKrw.toLocaleString()}원) — 개장 직후 10분(09:30~09:40 ET) 경과 후 자동 체결`
+              : `[⏳ 소수점 예약대기] ${sellPrefix}[${gate.regime} x${gate.regimeMultiplier}] 매수예정: ${stock.name} $${targetUsd.toFixed(2)} (약 ${targetKrw.toLocaleString()}원) — 미국 정규장 소수점 가능 시간(${usMarket?.nextFractionalTime || '23:30'}) 개장 즉시 자동 체결`,
+            lastStatusMsg: resolvedUsSessionFrac.isOpeningNoiseWindow
+              ? `[⏳ 미국 개장 노이즈 유예] ${stock.name} $${targetUsd.toFixed(2)} (개장 10분 경과 후 자동 주문)`
+              : `[⏳ 소수점 예약대기] ${stock.name} $${targetUsd.toFixed(2)} (${usMarket?.nextFractionalTime || '23:30'} 개장 시 자동 주문)`,
           };
         }
-        // 미국 정규장 소수점 창(09:30~15:00 ET) 외에는 소수점 발주를 안전 스킵하고 하위 우선순위 폴백 계속
+        // 미국 정규장 소수점 창(09:30~15:00 ET) 외 또는 개장 직후 10분 노이즈 구간에는 소수점 발주를 안전 스킵
         continue;
       }
 

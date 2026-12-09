@@ -371,8 +371,8 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       const disparity = envMa > 0 ? ((price - envMa) / envMa) * 100 : 0;
       const lowDisparity = envMa > 0 ? ((low - envMa) / envMa) * 100 : 0;
       const isDeepDip = disparity <= envPct * 0.70 || lowDisparity <= envPct * 0.85;
-      // 급락 당일 음봉에서도 저점 대비 +0.5% 이상 유의미한 아랫꼬리 반등이거나 양봉 전환 시 하락 칼날 탈출로 인정
-      const isTickRebound = price >= low * 1.005 || (price > low && price >= openPrice * 0.998);
+      // 급락 당일 하락 칼날 잡기 방지를 위해 저점 대비 +0.8% 이상 뚜렷한 아랫꼬리 반등 또는 양봉 전환 시에만 인정
+      const isTickRebound = price >= low * 1.008 || (price > low && price >= openPrice);
       const triggered = isDeepDip && isTickRebound && rsi <= maxRsi;
       return {
         shouldBuy: triggered,
@@ -673,9 +673,11 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
       }
 
       case 'JACK_KELLOGG_VWAP': {
-        // 매수 평단가, VWAP 버퍼선, 당일 시가를 모두 하회하면 핵심 지지 붕괴로 판단해 즉시 칼손절
+        // 매수 평단가, VWAP 버퍼선, 당일 시가를 모두 하회하고 최소 -0.8% 이상 실질 이탈 시에만 칼손절 (보합권 -0.01% 휩쏘 방지)
+        // 진입 후 10분 미만 초기 변동성 구간에서는 -1.2% 이하 실질 급락일 때만 발동
         const vwapBuffer = Number(cfg.vwap_stop_buffer ?? 0.995);
-        if (curPrice < avgBuyPrice && curPrice < vwap * vwapBuffer && curPrice < openPrice) {
+        const passedHoldGrace = !Number.isFinite(heldSec) || heldSec >= 600 || rawProfitPct <= -1.2;
+        if (passedHoldGrace && rawProfitPct <= -0.8 && curPrice < avgBuyPrice && curPrice < vwap * vwapBuffer && curPrice < openPrice) {
           const reason = `[잭켈로그 칼손절] VWAP 및 당일 시가 핵심 지지선 동시 이탈 (수익률 ${rawProfitPct.toFixed(2)}%)`;
           return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
         }

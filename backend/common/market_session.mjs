@@ -142,14 +142,21 @@ export function getUsMarketSessionStatus(date = new Date(), options = {}) {
 
   // 정규장: 09:30 ~ 16:00 ET (겨울철 KST 23:30 ~ 06:00)
   // 단, 소수점($10 금액 매수) 실시간 체결은 09:30 ~ 15:00 ET (종료 1시간 전)까지만 허용
+  // 개장 직후 10분(09:30 ~ 09:39 ET)은 시가 갭/호가 스프레드 노이즈 방어를 위해 신규 매수 유예 플래그(isOpeningNoiseWindow) 활성화 (매도는 항상 허용)
   if (totalMin >= 9 * 60 + 30 && totalMin < 16 * 60) {
     const canFractional = totalMin < 15 * 60;
+    const isOpeningNoiseWindow = !options.skipOpeningNoiseFilter && totalMin < 9 * 60 + 40;
     return {
       session: 'US_REGULAR',
-      label: canFractional ? '미국 정규장(온주·소수점)' : '미국 정규장(마감 1시간 전·온주전용)',
+      label: isOpeningNoiseWindow
+        ? '미국 정규장 개장 직후(10분 매수 유예)'
+        : canFractional
+        ? '미국 정규장(온주·소수점)'
+        : '미국 정규장(마감 1시간 전·온주전용)',
       canBuyUnit: true,
       canSellUnit: true,
       canTradeFractional: canFractional,
+      isOpeningNoiseWindow,
       orderType: 'LIMIT',
       isExtended: false,
       sizeMultiplier: 1.0,
