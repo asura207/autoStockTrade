@@ -563,7 +563,7 @@ export class KiwoomClient {
     this.token = null;
     this.tokenExpiresAt = 0;
     this.lastRequestTime = 0;
-    this.minIntervalMs = 250; // 250ms Rate Limit
+    this.minIntervalMs = 380; // 380ms Rate Limit (초당 약 2.6회 — 키움 시세/차트 초당 3회 일시 감축 대응 안전 마진)
     this.priceCache = new Map();
     this.mockPriceOffsets = new Map();
     this.tossClient = null; // 1안: 미국주식 실시간 시세 토스증권 클라이언트 위임
@@ -682,7 +682,7 @@ export class KiwoomClient {
 
   /**
    * [Antigravity-Comment]
-   * 키움 API 초당 호출 제한(4 req/sec = 250ms 간격) 준수를 위한 비동기 대기 함수
+   * 키움 API 초당 호출 제한(초당 3회 일시 감축 대응, 380ms 간격 ≈ 2.6 req/sec) 준수를 위한 비동기 대기 함수
    * - 부수효과: `this.lastRequestTime`을 예약 실행 시각으로 미리 갱신하여 동시 호출 간에도 직렬 간격을 보장합니다.
    */
   async rateLimitWait() {
