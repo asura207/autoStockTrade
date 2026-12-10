@@ -551,6 +551,69 @@ export function normalizeOverseasDividendItems(rawItems = [], fallbackFxRate = 1
  * - 시장 체제(Market Regime) 및 장운영 상태 판독
  * - KRX 호가단위 보정 및 요청 큐(Rate Limiting) 관리
  */
+/**
+ * [Antigravity-Comment]
+ * 키움 투자자별 수급 값 파서 (ka10059/ka10060/ka10063 공통)
+ * - 응답 값은 전부 문자열이며 부호(+/-)와 천 단위 쉼표가 섞여 올 수 있다.
+ * - 투자자 칸의 부호는 순매수/순매도 방향이므로 절대 `Math.abs`를 적용하지 않는다.
+ * - 파싱 불가면 `NaN`을 반환해 호출부가 "데이터 없음"으로 처리하게 한다 (0으로 추정 금지).
+ * @param {string|number|null|undefined} raw 원본 값 (단위: 백만원)
+ * @returns {number} 순매수 금액(백만원) 또는 NaN
+ */
+export function parseInvestorNetAmount(raw) {
+  if (raw === null || raw === undefined) return NaN;
+  const cleaned = String(raw).replace(/,/g, '').trim();
+  if (cleaned === '' || cleaned === '-' || cleaned === '+') return NaN;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : NaN;
+}
+
+/**
+ * [Antigravity-Comment]
+ * ka10059/ka10060 응답 행(`stk_invsr_orgn[_chart]`) 정규화
+ * - `dt`를 YYYYMMDD 8자리로 정규화하고, 날짜 중복을 제거해 최신 행만 남긴다.
+ * - 검산: 순매수(`trde_tp=0`)는 개인+외국인+기관계+기타법인 합이 0이어야 한다.
+ *   백만원 반올림으로 ±5까지는 허용하고, 그 이상이면 경고를 남긴 뒤에도 행은 그대로 쓴다
+ *   (경고만 하고 버리지 않는다 — 부분 데이터라도 streak 계산에 쓸 수 있기 때문).
+ * @param {Array<object>} rawRows 키움 응답 리스트
+ * @returns {Array<object>} 거래일 내림차순 정렬된 정규화 행
+ *   `{ trade_date, close_price, foreign_net_amt, institution_net_amt,
+ *      individual_net_amt, etc_corp_net_amt, foreign_sub_total }`
+ */
+export function normalizeInvestorFlowRows(rawRows = []) {
+  const byDate = new Map();
+  for (const row of Array.isArray(rawRows) ? rawRows : []) {
+    if (!row || typeof row !== 'object') continue;
+    const tradeDate = String(row.dt || '').replace(/[^0-9]/g, '').slice(0, 8);
+    if (!/^\d{8}$/.test(tradeDate)) continue;
+    if (byDate.has(tradeDate)) continue;
+    const foreign = parseInvestorNetAmount(row.frgnr_invsr);
+    const institution = parseInvestorNetAmount(row.orgn);
+    const individual = parseInvestorNetAmount(row.ind_invsr);
+    const etcCorp = parseInvestorNetAmount(row.etc_corp);
+    const subTotal = ['fnnc_invt', 'insrnc', 'invtrt', 'etc_fnnc', 'bank', 'penfnd_etc', 'samo_fund']
+      .map((k) => parseInvestorNetAmount(row[k]))
+      .reduce((acc, v) => acc + (Number.isFinite(v) ? v : 0), 0);
+    // 검산: 개인+외국인+기관계+기타법인 = 0 (±5 백만원 허용)
+    if ([individual, foreign, institution, etcCorp].every(Number.isFinite)) {
+      const gap = individual + foreign + institution + etcCorp;
+      if (Math.abs(gap) > 5) {
+        console.warn(`[Kiwoom] 투자자 수급 합계 검산 경고 (${tradeDate}): 개인+외국인+기관+기타법인=${gap}백만원 (0이어야 함)`);
+      }
+    }
+    byDate.set(tradeDate, {
+      trade_date: tradeDate,
+      close_price: Math.abs(parseInvestorNetAmount(row.cur_prc)) || null,
+      foreign_net_amt: foreign,
+      institution_net_amt: institution,
+      individual_net_amt: individual,
+      etc_corp_net_amt: etcCorp,
+      institution_sub_total_amt: subTotal,
+    });
+  }
+  return [...byDate.values()].sort((a, b) => (a.trade_date < b.trade_date ? 1 : -1));
+}
+
 export class KiwoomClient {
   /**
    * [Antigravity-Comment]
@@ -563,7 +626,7 @@ export class KiwoomClient {
     this.token = null;
     this.tokenExpiresAt = 0;
     this.lastRequestTime = 0;
-    this.minIntervalMs = 250; // 250ms Rate Limit
+    this.minIntervalMs = 380; // 380ms Rate Limit (초당 약 2.6회 — 키움 시세/차트 초당 3회 일시 감축 대응 안전 마진)
     this.priceCache = new Map();
     this.mockPriceOffsets = new Map();
     this.tossClient = null; // 1안: 미국주식 실시간 시세 토스증권 클라이언트 위임
@@ -682,7 +745,7 @@ export class KiwoomClient {
 
   /**
    * [Antigravity-Comment]
-   * 키움 API 초당 호출 제한(4 req/sec = 250ms 간격) 준수를 위한 비동기 대기 함수
+   * 키움 API 초당 호출 제한(초당 3회 일시 감축 대응, 380ms 간격 ≈ 2.6 req/sec) 준수를 위한 비동기 대기 함수
    * - 부수효과: `this.lastRequestTime`을 예약 실행 시각으로 미리 갱신하여 동시 호출 간에도 직렬 간격을 보장합니다.
    */
   async rateLimitWait() {
@@ -1129,6 +1192,138 @@ export class KiwoomClient {
   getUsMeta(stockCode) {
     if (!this.usMetaCache) return null;
     return this.usMetaCache.get(String(stockCode || '').trim().toUpperCase()) || null;
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 종목별 투자자기관별 차트 수급 조회 (키움 REST ka10060)
+   * - bot_02(외인·기관 듀얼 모멘텀)의 `inst_net_buy_streak` 실데이터 공급원.
+   * - `POST https://api.kiwoom.com/api/dostk/chart`, api-id `ka10060`
+   * - 요청: `{ dt: YYYYMMDD, stk_cd, amt_qty_tp: '1'(금액), trde_tp: '0'(순매수), unit_tp: '1000' }`
+   * - 응답: `stk_invsr_orgn_chart` 리스트. `dt` 하루만 넣어도 그날부터 과거로 여러 거래일이 오며,
+   *   더 있으면 응답 `cont-yn: Y` + `next-key` 헤더로 이어받는다 (공식 예제 MAX_PAGES=10, 간격 0.2초).
+   * - 장중 호출 시 오늘 행은 잠정치(당일 누적)다. 확정 여부는 호출부가 `is_finalized`로 따로 판단한다.
+   * - 토큰이 없으면(앱키 미설정) `null`을 반환해 호출부가 "수급 없음 → 진입 차단"으로 처리하게 한다.
+   * - 국내 6자리 숫자 코드만 지원한다. 미국 종목은 키움에 투자자 수급 TR이 없어 `null`이다.
+   * @param {string} stockCode 국내 6자리 종목코드
+   * @param {object} [options={}] `{ asOfDate: 'YYYYMMDD'(기본 오늘 KST), maxPages: 10 }`
+   * @returns {Promise<Array<object>|null>} 거래일 내림차순 정규화 행, 토큰 없으면 null
+   */
+  async fetchInvestorFlowChart(stockCode, options = {}) {
+    const symbol = String(stockCode || '').trim();
+    if (!/^\d{6}$/.test(symbol)) return null;
+    const config = this.loadConfig();
+    const token = await this.getAccessToken();
+    if (!token || !config.app_key) return null;
+
+    const asOfDate = String(options.asOfDate || '').replace(/[^0-9]/g, '').slice(0, 8) || new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date()).replace(/-/g, '');
+    const maxPages = Math.max(1, Math.min(10, Number(options.maxPages) || 10));
+
+    const collected = [];
+    let contYn = '';
+    let nextKey = '';
+    for (let page = 0; page < maxPages; page += 1) {
+      await this.rateLimitWait();
+      let resp;
+      try {
+        resp = await fetch(`${config.base_url}/api/dostk/chart`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json;charset=UTF-8',
+            authorization: `Bearer ${token}`,
+            'api-id': 'ka10060',
+            ...(contYn ? { 'cont-yn': contYn } : {}),
+            ...(nextKey ? { 'next-key': nextKey } : {}),
+          },
+          body: JSON.stringify({ dt: asOfDate, stk_cd: symbol, amt_qty_tp: '1', trde_tp: '0', unit_tp: '1000' }),
+          signal: AbortSignal.timeout(8000),
+        });
+      } catch (e) {
+        console.warn(`[Kiwoom] 투자자 수급 조회 실패 (${symbol}):`, e.message);
+        return collected.length > 0 ? collected : null;
+      }
+      if (!resp.ok) {
+        console.warn(`[Kiwoom] 투자자 수급 조회 HTTP ${resp.status} (${symbol})`);
+        return collected.length > 0 ? collected : null;
+      }
+      const resData = await resp.json().catch(() => null);
+      if (!resData || (resData.return_code !== undefined && Number(resData.return_code) !== 0)) {
+        console.warn(`[Kiwoom] 투자자 수급 조회 오류 (${symbol}):`, resData?.return_msg || `return_code ${resData?.return_code}`);
+        return collected.length > 0 ? collected : null;
+      }
+      const list = Array.isArray(resData.stk_invsr_orgn_chart) ? resData.stk_invsr_orgn_chart : [];
+      collected.push(...normalizeInvestorFlowRows(list));
+      const nextCont = resp.headers.get('cont-yn') || resData?.['cont-yn'] || resData?.cont_yn || 'N';
+      const next = resp.headers.get('next-key') || resData?.['next-key'] || resData?.next_key || '';
+      if (nextCont !== 'Y' || !next) break;
+      contYn = 'Y';
+      nextKey = next;
+    }
+    // 페이지 경계 중복 제거 + 거래일 내림차순
+    const deduped = [...new Map(collected.map((r) => [r.trade_date, r])).values()]
+      .sort((a, b) => (a.trade_date < b.trade_date ? 1 : -1));
+    return deduped;
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 장중 투자자별 매매 랭킹 조회 (키움 REST ka10063)
+   * - `POST https://api.kiwoom.com/api/dostk/mrkcond`, api-id `ka10063`
+   * - 요청에 종목코드가 없다. 투자자 1명(`invsr`: 6=외국인, 7=기관계)을 골라 시장 전체 랭킹을 받는다.
+   * - `smtm_netprps_tp: '1'`(동시순매수 체크)이면 외인·기관이 동시에 순매수 중인 종목만 온다.
+   * - 용도: ka10060 오늘 잠정치가 없을 때의 보조 확인용. 랭킹은 상위 종목만 오르므로
+   *   목록에 없다고 해서 "순매수 아님"이 아니다. 따라서 이 결과만으로 streak를 깎지 않는다.
+   * @param {object} [options={}] `{ investor: '6'|'7', simultaneous: true }`
+   * @returns {Promise<Map<string, number>|null>} 종목코드 → 당일 순매수금액(백만원), 토큰 없으면 null
+   */
+  async fetchIntradayInvestorRanking(options = {}) {
+    const config = this.loadConfig();
+    const token = await this.getAccessToken();
+    if (!token || !config.app_key) return null;
+    const investor = String(options.investor || '6');
+    await this.rateLimitWait();
+    let resp;
+    try {
+      resp = await fetch(`${config.base_url}/api/dostk/mrkcond`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json;charset=UTF-8',
+          authorization: `Bearer ${token}`,
+          'api-id': 'ka10063',
+        },
+        body: JSON.stringify({
+          mrkt_tp: '000',
+          amt_qty_tp: '1',
+          invsr: investor,
+          frgn_all: '0',
+          smtm_netprps_tp: options.simultaneous === false ? '0' : '1',
+          stex_tp: '1',
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch (e) {
+      console.warn('[Kiwoom] 장중 투자자 랭킹 조회 실패:', e.message);
+      return null;
+    }
+    if (!resp.ok) {
+      console.warn(`[Kiwoom] 장중 투자자 랭킹 조회 HTTP ${resp.status}`);
+      return null;
+    }
+    const resData = await resp.json().catch(() => null);
+    if (!resData || (resData.return_code !== undefined && Number(resData.return_code) !== 0)) {
+      console.warn('[Kiwoom] 장중 투자자 랭킹 조회 오류:', resData?.return_msg || `return_code ${resData?.return_code}`);
+      return null;
+    }
+    const list = Array.isArray(resData.opmr_invsr_trde) ? resData.opmr_invsr_trde : [];
+    const byCode = new Map();
+    for (const item of list) {
+      const code = String(item?.stk_cd || '').trim();
+      if (!/^\d{6}$/.test(code)) continue;
+      byCode.set(code, parseInvestorNetAmount(item?.netprps_amt));
+    }
+    return byCode;
   }
 
   /**

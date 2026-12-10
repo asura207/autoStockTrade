@@ -226,8 +226,8 @@ const botTestSpecs = [
   },
   {
     botId: 'bot_08_stoch_vwap_scalp',
-    posStock: { ...baseEnriched, vwap: 100000, current_price: 100500, price: 100500, stochK: 24, stochD: 19, prevStochK: 17, prevStochD: 18, volume_ratio: 1.6, rsi14: 54 },
-    negStock: { ...baseEnriched, vwap: 100000, current_price: 99800, price: 99800, stochK: 24, stochD: 19, prevStochK: 17, prevStochD: 18, volume_ratio: 1.6, rsi14: 54 }, // VWAP 하회
+    posStock: { ...baseEnriched, vwap: 100000, isVwapApproximate: false, current_price: 100500, price: 100500, stochK: 24, stochD: 19, prevStochK: 17, prevStochD: 18, volume_ratio: 1.6, rsi14: 54 },
+    negStock: { ...baseEnriched, vwap: 100000, isVwapApproximate: false, current_price: 99800, price: 99800, stochK: 24, stochD: 19, prevStochK: 17, prevStochD: 18, volume_ratio: 1.6, rsi14: 54 }, // VWAP 하회
     exitQuote: { ...baseEnriched, current_price: 101000, price: 101000, stochK: 83, stochD: 87 }, // Stoch-RSI 과매수 데드크로스
   },
   {
@@ -244,8 +244,8 @@ const botTestSpecs = [
   },
   {
     botId: 'bot_11_jack_kellogg_vwap',
-    posStock: { ...baseEnriched, vwap: 100000, open: 99500, high: 102000, current_price: 101500, price: 101500, change_pct: 2.3, volume_ratio: 2.5, rsi14: 68 },
-    negStock: { ...baseEnriched, vwap: 100000, open: 99500, high: 108000, current_price: 101500, price: 101500, change_pct: 2.3, volume_ratio: 2.5, rsi14: 68 }, // 당일 고가 대비 이격(6.0% > 3.5%) 과다
+    posStock: { ...baseEnriched, vwap: 100000, isVwapApproximate: false, open: 99500, high: 102000, current_price: 101500, price: 101500, change_pct: 2.3, volume_ratio: 2.5, rsi14: 68 },
+    negStock: { ...baseEnriched, vwap: 100000, isVwapApproximate: false, open: 99500, high: 108000, current_price: 101500, price: 101500, change_pct: 2.3, volume_ratio: 2.5, rsi14: 68 }, // 당일 고가 대비 이격(6.0% > 3.5%) 과다
     exitQuote: { ...baseEnriched, current_price: 98800, price: 98800, vwap: 100000, open: 99500 }, // VWAP*0.995 & 시가 동시 이탈 칼손절
   },
 ];
@@ -340,6 +340,7 @@ const scenarios = [
       prevStochK: 65,
       prevStochD: 64,
       vwap: 101200,
+      isVwapApproximate: false,
       ret20d: 6.2,
       inst_net_buy_streak: 4,
       hhmm: 1030,
@@ -385,6 +386,7 @@ const scenarios = [
       prevStochK: 40,
       prevStochD: 46,
       vwap: 100000,
+      isVwapApproximate: false,
       ret20d: 3.1,
       inst_net_buy_streak: 1,
       hhmm: 1100,
@@ -430,6 +432,7 @@ const scenarios = [
       prevStochK: 15,
       prevStochD: 17,
       vwap: 92400,
+      isVwapApproximate: false,
       ret20d: -8.5,
       inst_net_buy_streak: 0,
       hhmm: 1330,
@@ -475,6 +478,7 @@ const scenarios = [
       prevStochK: 50,
       prevStochD: 51,
       vwap: 100700,
+      isVwapApproximate: false,
       ret20d: 1.5,
       inst_net_buy_streak: 1,
       hhmm: 1400,
@@ -520,6 +524,7 @@ const scenarios = [
       prevStochK: 91,
       prevStochD: 92,
       vwap: 114800,
+      isVwapApproximate: false,
       ret20d: 18.0,
       inst_net_buy_streak: 5,
       hhmm: 1430,
@@ -605,8 +610,8 @@ const paramSensitivityCases = [
   { botId: 'bot_01_volatility_breakout', key: 'k_factor', loose: { k_factor: 0.2, vol_surge_ratio: 2.0 }, strict: { k_factor: 3.0, vol_surge_ratio: 2.0 }, quote: { ...shiftQuote, open: 100000, prev_range: 1000, current_price: 100800, price: 100800, volume_ratio: 2.2 } },
   { botId: 'bot_01_volatility_breakout', key: 'vol_surge_ratio', loose: { k_factor: 0.5, vol_surge_ratio: 1.5 }, strict: { k_factor: 0.5, vol_surge_ratio: 5.0 }, quote: { ...shiftQuote, open: 100000, prev_range: 1000, current_price: 100800, price: 100800, volume_ratio: 2.2 } },
   // bot_02
-  { botId: 'bot_02_inst_dual_momentum', key: 'lookback_days', loose: { lookback_days: 10, min_inst_streak: 3 }, strict: { lookback_days: 45, min_inst_streak: 3 }, quote: { ...shiftQuote, current_price: 101000, price: 101000, ma20: 96000, ma60: 95000, change_pct: 1.8, volume_ratio: 2.0, rsi14: 60 } },
-  { botId: 'bot_02_inst_dual_momentum', key: 'min_inst_streak', loose: { lookback_days: 20, min_inst_streak: 2 }, strict: { lookback_days: 20, min_inst_streak: 9 }, quote: { ...shiftQuote, current_price: 101000, price: 101000, ma20: 96000, ma60: 95000, ret20d: 5.0, change_pct: 1.8, volume_ratio: 2.0, rsi14: 60 } },
+  { botId: 'bot_02_inst_dual_momentum', key: 'lookback_days', loose: { lookback_days: 10, min_inst_streak: 3 }, strict: { lookback_days: 45, min_inst_streak: 3 }, quote: { ...shiftQuote, current_price: 101000, price: 101000, ma20: 96000, ma60: 95000, ret20d: 5.0, inst_net_buy_streak: 4, change_pct: 1.8, volume_ratio: 2.0, rsi14: 60 } },
+  { botId: 'bot_02_inst_dual_momentum', key: 'min_inst_streak', loose: { lookback_days: 20, min_inst_streak: 2 }, strict: { lookback_days: 20, min_inst_streak: 9 }, quote: { ...shiftQuote, current_price: 101000, price: 101000, ma20: 96000, ma60: 95000, ret20d: 5.0, inst_net_buy_streak: 4, change_pct: 1.8, volume_ratio: 2.0, rsi14: 60 } },
   // bot_03
   { botId: 'bot_03_bb_rsi_reversion', key: 'bb_period', loose: { bb_period: 50, bb_std: 1.0, rsi_low: 32 }, strict: { bb_period: 10, bb_std: 1.0, rsi_low: 32 }, quote: { ...shiftQuote, low: 94200, open: 94300, current_price: 94800, price: 94800, rsi14: 28, prevRsi14: 27 } },
   { botId: 'bot_03_bb_rsi_reversion', key: 'bb_std', loose: { bb_period: 20, bb_std: 0.5, rsi_low: 32 }, strict: { bb_period: 20, bb_std: 4.0, rsi_low: 32 }, quote: { ...shiftQuote, ma20: 100000, std20: 1000, low: 99300, open: 99400, current_price: 99700, price: 99700, rsi14: 28 } },
@@ -649,6 +654,8 @@ const paramSensitivityCases = [
   // bot_06
   { botId: 'bot_06_envelope_sniper', key: 'ma_period', loose: { ma_period: 50, envelope_pct: -7.0 }, strict: { ma_period: 8, envelope_pct: -7.0 }, quote: { ...shiftQuote, low: 93000, open: 93200, current_price: 94000, price: 94000, rsi14: 30 } },
   { botId: 'bot_06_envelope_sniper', key: 'envelope_pct', loose: { ma_period: 20, envelope_pct: -4.0 }, strict: { ma_period: 20, envelope_pct: -15.0 }, quote: { ...shiftQuote, ma20: 100000, low: 94000, open: 94200, current_price: 95000, price: 95000, rsi14: 30 } },
+  // rsi_max는 이번 수정에서 프리셋·시드에 명시한 키다. 기본값 40에 숨지 않게 민감도를 검사한다.
+  { botId: 'bot_06_envelope_sniper', key: 'rsi_max', loose: { ma_period: 20, envelope_pct: -7.0, rsi_max: 50 }, strict: { ma_period: 20, envelope_pct: -7.0, rsi_max: 20 }, quote: { ...shiftQuote, ma20: 100000, low: 94000, open: 94200, current_price: 95000, price: 95000, rsi14: 30 } },
   // bot_07
   { botId: 'bot_07_ichimoku_cloud', key: 'tenkan', loose: { tenkan: 7, kijun: 20, senkou: 20 }, strict: { tenkan: 45, kijun: 20, senkou: 20 }, quote: (() => {
     const c = buildCustomCandles(60, (i) => {
@@ -688,19 +695,21 @@ const paramSensitivityCases = [
     });
     return { ...enrichStockWithIndicators({ code: '005930', current_price: 98400, vwap: 97800, volume_ratio: 1.6, rsi14: 46 }, c), current_price: 98400, price: 98400, vwap: 97800, volume_ratio: 1.6, rsi14: 46 };
   })() },
-  { botId: 'bot_08_stoch_vwap_scalp', key: 'vwap_margin', loose: { stoch_k: 14, stoch_d: 3, vwap_margin: 0.002 }, strict: { stoch_k: 14, stoch_d: 3, vwap_margin: 0.03 }, quote: { ...shiftQuote, vwap: 100000, current_price: 100500, price: 100500, stochK: 22, stochD: 18, prevStochK: 16, prevStochD: 17, volume_ratio: 1.5, rsi14: 50 } },
+  { botId: 'bot_08_stoch_vwap_scalp', key: 'vwap_margin', loose: { stoch_k: 14, stoch_d: 3, vwap_margin: 0.002 }, strict: { stoch_k: 14, stoch_d: 3, vwap_margin: 0.03 }, quote: { ...shiftQuote, vwap: 100000, isVwapApproximate: false, current_price: 100500, price: 100500, stochK: 22, stochD: 18, prevStochK: 16, prevStochD: 17, volume_ratio: 1.5, rsi14: 50 } },
   // bot_09
   { botId: 'bot_09_keltner_squeeze', key: 'ema_period', loose: { ema_period: 12, atr_mult: 1.2 }, strict: { ema_period: 45, atr_mult: 1.2 }, quote: { ...shiftQuote, wasSqueezed: true, atr: 1000, bbUpper: 99000, macdHistogram: 20, volume_ratio: 1.8, current_price: 100500, price: 100500, rsi14: 60 } },
   { botId: 'bot_09_keltner_squeeze', key: 'atr_mult', loose: { ema_period: 20, atr_mult: 1.0 }, strict: { ema_period: 20, atr_mult: 3.5 }, quote: { ...shiftQuote, wasSqueezed: true, ema20: 100000, atr: 1000, bbUpper: 101200, macdHistogram: 20, volume_ratio: 1.8, current_price: 101800, price: 101800, rsi14: 60 } },
+  // min_vol_ratio는 이번 수정에서 프리셋·시드에 명시한 키다. 기본값 1.15에 숨지 않게 민감도를 검사한다.
+  { botId: 'bot_09_keltner_squeeze', key: 'min_vol_ratio', loose: { ema_period: 20, atr_mult: 1.5, min_vol_ratio: 1.0 }, strict: { ema_period: 20, atr_mult: 1.5, min_vol_ratio: 3.0 }, quote: { ...shiftQuote, wasSqueezed: true, ema20: 100000, atr: 1000, kcUpper: 101500, bbUpper: 101200, macdHistogram: 20, volume_ratio: 1.8, current_price: 101800, price: 101800, rsi14: 60 } },
   // bot_10
   { botId: 'bot_10_ma_pullback_swing', key: 'fast_ma', loose: { fast_ma: 10, slow_ma: 25, pullback_tolerance: 1.0 }, strict: { fast_ma: 45, slow_ma: 25, pullback_tolerance: 1.0 }, quote: { ...shiftQuote, ma5: 99000, open: 97000, current_price: 97500, price: 97500, rsi14: 52 } },
   { botId: 'bot_10_ma_pullback_swing', key: 'slow_ma', loose: { fast_ma: 10, slow_ma: 22, pullback_tolerance: 1.0 }, strict: { fast_ma: 10, slow_ma: 55, pullback_tolerance: 1.0 }, quote: { ...shiftQuote, ma5: 99000, open: 97000, current_price: 97500, price: 97500, rsi14: 52 } },
   { botId: 'bot_10_ma_pullback_swing', key: 'pullback_tolerance', loose: { fast_ma: 20, slow_ma: 60, pullback_tolerance: 1.5 }, strict: { fast_ma: 20, slow_ma: 60, pullback_tolerance: 0.2 }, quote: { ...shiftQuote, ma5: 99500, ma20: 100000, ma60: 95000, open: 100500, current_price: 100900, price: 100900, rsi14: 52 } },
   // bot_11
-  { botId: 'bot_11_jack_kellogg_vwap', key: 'min_vol_ratio', loose: { min_vol_ratio: 1.8, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 0.995, max_rsi: 78 }, strict: { min_vol_ratio: 4.0, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 0.995, max_rsi: 78 }, quote: { ...shiftQuote, vwap: 100000, open: 99500, high: 101500, current_price: 101000, price: 101000, change_pct: 2.0, volume_ratio: 2.4, rsi14: 65 } },
-  { botId: 'bot_11_jack_kellogg_vwap', key: 'max_dist_from_high_pct', loose: { min_vol_ratio: 2.0, max_dist_from_high_pct: 4.0, vwap_stop_buffer: 0.995, max_rsi: 78 }, strict: { min_vol_ratio: 2.0, max_dist_from_high_pct: 0.5, vwap_stop_buffer: 0.995, max_rsi: 78 }, quote: { ...shiftQuote, vwap: 100000, open: 99500, high: 103000, current_price: 101000, price: 101000, change_pct: 2.0, volume_ratio: 2.4, rsi14: 65 } },
-  { botId: 'bot_11_jack_kellogg_vwap', key: 'vwap_stop_buffer', loose: { min_vol_ratio: 2.0, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 0.995, max_rsi: 78 }, strict: { min_vol_ratio: 2.0, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 1.02, max_rsi: 78 }, quote: { ...shiftQuote, vwap: 100000, open: 99500, high: 101500, current_price: 101000, price: 101000, change_pct: 2.0, volume_ratio: 2.4, rsi14: 65 } },
-  { botId: 'bot_11_jack_kellogg_vwap', key: 'max_rsi', loose: { min_vol_ratio: 2.0, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 0.995, max_rsi: 78 }, strict: { min_vol_ratio: 2.0, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 0.995, max_rsi: 60 }, quote: { ...shiftQuote, vwap: 100000, open: 99500, high: 101500, current_price: 101000, price: 101000, change_pct: 2.0, volume_ratio: 2.4, rsi14: 68 } },
+  { botId: 'bot_11_jack_kellogg_vwap', key: 'min_vol_ratio', loose: { min_vol_ratio: 1.8, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 0.995, max_rsi: 78 }, strict: { min_vol_ratio: 4.0, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 0.995, max_rsi: 78 }, quote: { ...shiftQuote, vwap: 100000, isVwapApproximate: false, open: 99500, high: 101500, current_price: 101000, price: 101000, change_pct: 2.0, volume_ratio: 2.4, rsi14: 65 } },
+  { botId: 'bot_11_jack_kellogg_vwap', key: 'max_dist_from_high_pct', loose: { min_vol_ratio: 2.0, max_dist_from_high_pct: 4.0, vwap_stop_buffer: 0.995, max_rsi: 78 }, strict: { min_vol_ratio: 2.0, max_dist_from_high_pct: 0.5, vwap_stop_buffer: 0.995, max_rsi: 78 }, quote: { ...shiftQuote, vwap: 100000, isVwapApproximate: false, open: 99500, high: 103000, current_price: 101000, price: 101000, change_pct: 2.0, volume_ratio: 2.4, rsi14: 65 } },
+  { botId: 'bot_11_jack_kellogg_vwap', key: 'vwap_stop_buffer', loose: { min_vol_ratio: 2.0, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 0.995, max_rsi: 78 }, strict: { min_vol_ratio: 2.0, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 1.02, max_rsi: 78 }, quote: { ...shiftQuote, vwap: 100000, isVwapApproximate: false, open: 99500, high: 101500, current_price: 101000, price: 101000, change_pct: 2.0, volume_ratio: 2.4, rsi14: 65 } },
+  { botId: 'bot_11_jack_kellogg_vwap', key: 'max_rsi', loose: { min_vol_ratio: 2.0, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 0.995, max_rsi: 78 }, strict: { min_vol_ratio: 2.0, max_dist_from_high_pct: 3.5, vwap_stop_buffer: 0.995, max_rsi: 60 }, quote: { ...shiftQuote, vwap: 100000, isVwapApproximate: false, open: 99500, high: 101500, current_price: 101000, price: 101000, change_pct: 2.0, volume_ratio: 2.4, rsi14: 68 } },
 ];
 
 // DEFAULT_BOT_PRESETS의 모든 config_json 키가 테스트 목록에 100% 포함되어 있는지 확인
@@ -710,7 +719,7 @@ for (const [botId, preset] of Object.entries(DEFAULT_BOT_PRESETS)) {
     allPresetKeys.push(`${botId}.${k}`);
   }
 }
-assert.equal(paramSensitivityCases.length, allPresetKeys.length, 'DEFAULT_BOT_PRESETS의 31개 모든 config_json 키가 누락 없이 검사되어야 함');
+assert.equal(paramSensitivityCases.length, allPresetKeys.length, `DEFAULT_BOT_PRESETS의 ${allPresetKeys.length}개 모든 config_json 키가 누락 없이 검사되어야 함`);
 
 const deadConfigs = [];
 for (const tc of paramSensitivityCases) {

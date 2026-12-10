@@ -332,7 +332,7 @@ export const DEFAULT_BOT_PRESETS = {
     stop_loss_pct: -2.0,
     take_profit_pct: 3.0,
     min_volume_krw: 5000000000,
-    config_json: { ma_period: 20, envelope_pct: -7.0 }
+    config_json: { ma_period: 20, envelope_pct: -7.0, rsi_max: 40 }
   },
   bot_07_ichimoku_cloud: {
     stop_loss_pct: -2.8,
@@ -350,7 +350,7 @@ export const DEFAULT_BOT_PRESETS = {
     stop_loss_pct: -2.5,
     take_profit_pct: 6.0,
     min_volume_krw: 5000000000,
-    config_json: { ema_period: 20, atr_mult: 1.5 }
+    config_json: { ema_period: 20, atr_mult: 1.5, min_vol_ratio: 1.15 }
   },
   bot_10_ma_pullback_swing: {
     stop_loss_pct: -2.2,

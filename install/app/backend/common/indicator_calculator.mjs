@@ -489,7 +489,12 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
   const curHigh = safeFinite(safeStock.high || safeStock.highPrice || lastCandle.high, effectivePrice);
   const curLow = safeFinite(safeStock.low || safeStock.lowPrice || lastCandle.low, effectivePrice);
   const todayTypicalPrice = effectivePrice > 0 ? (curHigh + curLow + effectivePrice) / 3 : safeFinite(lastCandle.close, 0);
-  const vwap = safeFinite(safeStock.vwap, todayTypicalPrice || effectivePrice);
+  // VWAP는 브로커/트래커가 명시적으로 준 값만 진짜 VWAP이다.
+  // 없으면 당일 고·저·종가 평균(Typical Price)으로 대체하는데, 이는 VWAP가 아니다.
+  // isVwapApproximate=true로 표시해, VWAP 핵심 봇이 이를 진짜 VWAP로 착각하지 않게 한다.
+  const hasExplicitVwap = safeStock.vwap !== undefined && safeStock.vwap !== null && Number.isFinite(Number(safeStock.vwap)) && Number(safeStock.vwap) > 0;
+  const vwap = hasExplicitVwap ? safeFinite(safeStock.vwap, todayTypicalPrice || effectivePrice) : (todayTypicalPrice || effectivePrice);
+  const isVwapApproximate = !hasExplicitVwap;
 
   // 전일 변동폭(변동성 돌파 기준), SuperTrend 상단 기준선, 20일 수익률 및 ATR% 산출
   const prevCandle = candleList[candleList.length - 2] || candleList[candleList.length - 1] || {};
@@ -508,9 +513,10 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
 
   return {
     ...safeStock,
-    isSyntheticCandles: safeStock.isSyntheticCandles !== undefined
-      ? Boolean(safeStock.isSyntheticCandles)
-      : usedSyntheticCandles,
+    // 합성 캔들을 썼으면 upstream이 false를 넘겨도 합성으로 강제한다.
+    // upstream의 false는 "합성이 아니다"는 확정이 아니라, 플래그를 안 넘긴 경우일 수 있기 때문이다.
+    isSyntheticCandles: Boolean(usedSyntheticCandles || safeStock.isSyntheticCandles),
+    isVwapApproximate,
     candles: Array.isArray(safeStock.candles) && safeStock.candles.length >= 20 ? safeStock.candles : candleList,
     current_price: effectivePrice,
     price: effectivePrice,
@@ -547,6 +553,8 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
     kijun: safeFinite(kijun, effectivePrice),
     cloudTop: safeFinite(cloudTop, effectivePrice),
     cloudBottom: safeFinite(cloudBottom, effectivePrice),
+    senkouSpanA: safeFinite(senkouSpanA, effectivePrice),
+    senkouSpanB: safeFinite(senkouSpanB, effectivePrice),
     stochK: safeFinite(stochRsi.stochK, 50),
     stochD: safeFinite(stochRsi.stochD, 50),
     prevStochK: safeFinite(stochRsi.prevStochK, 50),

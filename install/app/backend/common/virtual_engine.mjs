@@ -14,6 +14,7 @@
 import { adjustKRXTickSize, TOP_KR_STOCKS } from './kiwoom_client.mjs';
 import { enrichStockWithIndicators, generateSyntheticCandles } from './indicator_calculator.mjs';
 import { evaluatePureQuantAlgorithm, evaluatePureQuantExit, calculateDynamicPositionSize, computeMarketBreadth } from './quant_algorithms.mjs';
+import { getInvestorStreakAsOf } from '../services/investor_flow_service.mjs';
 import {
   KR_BROKERAGE_FEE_RATE,
   KR_SECURITIES_TAX_RATE,
@@ -888,7 +889,16 @@ export class VirtualPaperTradingEngine {
           const dayBreadth = computeMarketBreadth(dayEnriched.map((d) => d.enriched));
           let bestCandidate = null;
           for (const { enriched, date } of dayEnriched) {
-            const sig = evaluatePureQuantAlgorithm(bot, enriched, { marketBreadth: dayBreadth });
+            // 백테스트 날짜 기준 수급 streak 주입 (백필된 investor_daily_flows가 있을 때만).
+            // 데이터가 없으면 필드가 비어 있어 bot_02는 차단된다 (추정 금지).
+            try {
+              const streakAsOf = getInvestorStreakAsOf(enriched.code, date);
+              if (streakAsOf !== null && streakAsOf !== undefined) enriched.inst_net_buy_streak = streakAsOf;
+            } catch (e) { /* 수급 조회 실패는 백테스트를 멈추지 않는다 */ }
+            // 일봉 리플레이에서는 장중 틱 VWAP이 없어 Typical Price 근사값을 쓴다.
+            // allowApproximateVwap=true로 명시해 통과시키되, 이 백테스트 결과는
+            // 장중 VWAP 스캘프(bot_08/11) 검증이 아니라는 점을 알아야 한다.
+            const sig = evaluatePureQuantAlgorithm(bot, enriched, { marketBreadth: dayBreadth, allowApproximateVwap: true });
             if (sig.shouldBuy && (!bestCandidate || sig.score > bestCandidate.sig.score)) {
               bestCandidate = { enriched, sig, date };
             }
@@ -1111,7 +1121,15 @@ export class VirtualPaperTradingEngine {
         const dayBreadth = computeMarketBreadth(dayEnriched.map((d) => d.enriched));
         let bestCandidate = null;
         for (const { enriched, market } of dayEnriched) {
-          const sig = evaluatePureQuantAlgorithm(simBot, enriched, { marketBreadth: dayBreadth });
+          // Walk-Forward 리플레이 날짜(refDate) 기준 수급 streak 주입 (백필 데이터가 있을 때만).
+          try {
+            const streakAsOf = getInvestorStreakAsOf(enriched.code, refDate);
+            if (streakAsOf !== null && streakAsOf !== undefined) enriched.inst_net_buy_streak = streakAsOf;
+          } catch (e) { /* 수급 조회 실패는 백테스트를 멈추지 않는다 */ }
+          // 일봉 리플레이에서는 장중 틱 VWAP이 없어 Typical Price 근사값을 쓴다.
+          // allowApproximateVwap=true로 명시해 통과시키되, 이 백테스트 결과는
+          // 장중 VWAP 스캘프(bot_08/11) 검증이 아니라는 점을 알아야 한다.
+          const sig = evaluatePureQuantAlgorithm(simBot, enriched, { marketBreadth: dayBreadth, allowApproximateVwap: true });
           if (sig.shouldBuy && (!bestCandidate || sig.score > bestCandidate.sig.score)) {
             bestCandidate = { enriched, sig, market };
           }

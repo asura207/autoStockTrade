@@ -20,6 +20,7 @@ import { getDb } from '../db/index.mjs';
 import { KiwoomClient, TOP_KR_STOCKS, TOP_US_STOCKS, ALL_CANDIDATE_STOCKS } from '../common/kiwoom_client.mjs';
 import { TossClient } from '../common/toss_client.mjs';
 import { enrichStockWithIndicators, generateSyntheticCandles } from '../common/indicator_calculator.mjs';
+import { getEffectiveInvestorStreak } from './investor_flow_service.mjs';
 
 // [Antigravity-Comment] 프로세스 전역에서 공유되는 키움·토스 싱글턴 클라이언트 인스턴스
 export const kiwoomClient = new KiwoomClient(PROJECT_ROOT);
@@ -484,6 +485,30 @@ export class MarketService {
     });
 
     const explicitNowMs = Number(options?.nowMs ?? pInfo?.nowMs);
+    const nowMsForFlow = Number.isFinite(explicitNowMs) ? explicitNowMs : Date.now();
+
+    // [Antigravity-Comment] bot_02 수급 streak 주입 (국내 종목만, DB/메모리 캐시만 읽음 — API 호출 없음)
+    // - 데이터가 없으면 필드를 채우지 않아 quant_algorithms가 진입을 차단한다 (추정 금지).
+    // - 미국 종목은 키움에 투자자 수급 TR이 없어 필드가 비어 있고, bot_02는 미국에서 차단된다.
+    let investorFlowFields = {};
+    if (!isUs) {
+      try {
+        const flow = getEffectiveInvestorStreak(code, { nowMs: nowMsForFlow });
+        if (flow) {
+          investorFlowFields = {
+            inst_net_buy_streak: flow.effectiveStreak,
+            inst_net_buy_streak_finalized: flow.finalizedStreak,
+            is_investor_flow_provisional: Boolean(flow.provisional),
+            foreign_net_buy_amt: flow.foreignTodayAmt,
+            institution_net_buy_amt: flow.institutionTodayAmt,
+            investor_flow_date: flow.lastFlowDate,
+          };
+        }
+      } catch (e) {
+        console.warn(`[MarketService] 수급 streak 조회 실패 (${code}):`, e?.message || e);
+      }
+    }
+
     const useLiveSessionProgress = Number.isFinite(explicitNowMs)
       || (process.env.AUTOSTOCK_TEST_MODE !== '1' && !pInfo?.isMock && !Array.isArray(pInfo?.candles));
     const sessionProgress = pInfo?.sessionProgress !== undefined
@@ -516,6 +541,7 @@ export class MarketService {
         currentPriceUsd: pInfo?.currentPriceUsd,
         exchangeRate: usdRate,
         candles,
+        ...investorFlowFields,
       },
       candles
     );

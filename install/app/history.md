@@ -21,6 +21,27 @@
 
 ## 🚀 버전별 상세 변경 내역 (Changelog)
 
+### [0.0.16] - 2026-12-10
+- **커밋 성격**: `fix / feat`
+- **커밋 메시지**: `fix(quant): block entries on missing data instead of estimating; feat(investor): wire Kiwoom ka10060/ka10063 supply flow to bot_02 with 60-day backfill and intraday provisional streak (v0.0.16)`
+- **주요 내용**: 11대 퀀트 봇 전수 검사에서 발견한 "데이터 누락 시 추정값으로 조건을 통과시키는" 오류를 전수 수정하고, bot_02의 실수급 데이터 연동을 완료했다. 누락 데이터는 추정하지 않고 진입을 차단하는 것이 원칙이다. 키움 ka10060으로 국내 17종목의 일별 외인·기관 순매수를 받아 `investor_daily_flows`에 저장하고 bot_02 streak를 주입한다. 장 마감 후 16:10 일일 동기화, 시작 시 60일 백필, 장중에는 확정 streak 2인 종목만 15분마다 ka10060 오늘 행(잠정치) + ka10063 동시순매수 랭킹으로 확인한다.
+- **세부 변경사항**:
+  - **알고리즘 안전성 (`backend/common/quant_algorithms.mjs`, `backend/common/indicator_calculator.mjs`)**:
+    - MA60 누락 시 `가격 × 0.98` 추정 제거 → `NaN`으로 차단, 이전 변동폭 추정(`가격 × 1.5%`, 당일 변동폭) 제거, ADX 누락 시 25 추정 제거, `calcExtendedSMA` 패딩 제거(캔들 부족 시 `null`).
+    - bot_02 프록시 streak 전면 제거: `inst_net_buy_streak`·20일 수익률·MA60이 없으면 차단.
+    - bot_03 표준편차 임의 추정 제거, bot_04 MACD 히스토그램 0/-1 기본값 제거, bot_05 ADX/ATR 누락 차단, bot_06 약한 반등 경로 제거(`low × 1.008` 이상만 허용), bot_07 이평선 폴백 제거 + 약세 구름 차단, bot_08/11 근사 VWAP 차단, bot_09 `wasSqueezed ?? true`·히스토그램 기본값 제거, bot_10 볼륨 게이트 추가 및 미지 전략 타입 차단.
+    - VWAP 근사 플래그(`isVwapApproximate`) 도입: 첫 틱 Typical Price 폴백을 VWAP 핵심 봇이 쓰지 못하게 차단하고, 일봉 리플레이에서만 명시적으로 허용.
+    - 트레일링 스톱 주석을 실제 동작(40% / 순 +1.0%)에 맞게 수정.
+  - **프리셋·시드 동기화 (`backend/db/index.mjs`, `backend/services/bot_service.mjs`)**: bot_04 `vol_mult` 2.0 → 3.0, bot_05 `min_adx` 20 → 25, bot_06 TP 4.0% → 3.0% + `rsi_max: 40` 추가, bot_09 `atr_mult` 1.2 → 1.5 + `min_vol_ratio: 1.15` 추가. 기존 DB는 시드 보존 규칙 때문에 설정 복원이 필요하다.
+  - **수급 연동 (`backend/common/kiwoom_client.mjs`, `backend/services/investor_flow_service.mjs`, `backend/services/market_service.mjs`, `backend/services/scheduler_service.mjs`, `backend/common/virtual_engine.mjs`)**:
+    - ka10060(종목별투자자기관별차트)으로 일별 외인·기관 순매수 조회, ka10063(장중 동시순매수 랭킹)은 보조 확인용. streak는 확정일 기준 외인·기관 양매수 연속일이며, 장중 잠정치 양매수 시 +1.
+    - `investor_daily_flows` 테이블 신설(확정 플래그 포함, 확정 행은 잠정치로 덮지 않음). 백테스트는 리플레이 날짜 기준 streak 조회.
+    - 미국 종목은 키움에 수급 TR이 없어 bot_02 차단 유지.
+  - **테스트**: `npm test` 131/131 통과(신규 `tests/investor_flow.test.mjs` 14개 포함), QA 스크립트 100%, pre-trade 9/9 통과.
+  - **미검증 사항**: 실제 키움 호출은 로컬에 `broker_config.json`이 없어 검증하지 못했다. 키가 있는 서버에서 첫 동기화·백필 및 장중 오늘 행 잠정치 동작을 확인해야 한다.
+
+---
+
 ### [0.0.15] - 2026-12-01
 - **커밋 성격**: `sec / fix / chore`
 - **커밋 메시지**: `sec: 입장코드 scrypt 해시·설정 키 화이트리스트·가상매매 실전차단·실체결가 검증 및 합성지표 매수 차단 (v0.0.15)`

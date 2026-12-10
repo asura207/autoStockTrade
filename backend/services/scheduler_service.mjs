@@ -60,6 +60,14 @@ import {
 } from '../common/market_session.mjs';
 import { enrichStockWithIndicators } from '../common/indicator_calculator.mjs';
 import { AiService, llmDecisionService, evaluateRegimeGateForNewEntry } from './ai_service.mjs';
+import {
+  syncInvestorFlows,
+  refreshIntradayProvisional,
+  getKstParts,
+  isKrRegularSession,
+  INTRADAY_REFRESH_INTERVAL_MS,
+  BACKFILL_TARGET_TRADING_DAYS,
+} from './investor_flow_service.mjs';
 import { callLocalOllamaNewsAnalyzer, callOpenAICompatibleAnalyzer } from '../common/llm_decision_service.mjs';
 import { NotificationService } from '../common/notification_service.mjs';
 import { metricsCollector } from '../common/metrics_collector.mjs';
@@ -306,6 +314,11 @@ export class SchedulerService {
     this.lastCandidateQuotes = [];
     this.isWeeklyRotating = false;
     this.isWeeklyDividendSyncing = false;
+    // [Antigravity-Comment] 외인·기관 수급 동기화 상태 (ka10060/ka10063)
+    this.isInvestorFlowSyncing = false;
+    this.lastInvestorFlowSyncDate = '';
+    this.lastIntradayInvestorRefreshMs = 0;
+    this.investorBackfillTriggered = false;
     this.logRotationTimer = null;
     this.lastLogRotationDate = formatLocalYyyymmdd();
     this.newsService = null;
@@ -427,6 +440,122 @@ export class SchedulerService {
         console.warn('[SchedulerService] 주간 배당 자동 동기화 점검 오류:', err?.message || err);
       });
     }, 10000);
+
+    // 시작 시 수급 DB가 비어 있으면 60일 백필을 백그라운드로 시작 (서버 기동은 막지 않는다)
+    this.triggerInvestorFlowBackfillIfNeeded();
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * bot_02의 `min_inst_streak` 설정값을 DB에서 읽는다. 없으면 기본값 3을 쓴다.
+   * - 장중 잠정치 갱신 대상(확정 streak == minStreak - 1)을 정하는 데 쓴다.
+   */
+  getBot02MinStreak() {
+    try {
+      const db = getDb();
+      if (!db) return 3;
+      const row = db.prepare("SELECT config_json FROM bots WHERE bot_id = 'bot_02_inst_dual_momentum'").get();
+      const cfg = row?.config_json ? JSON.parse(row.config_json) : {};
+      const v = Number(cfg.min_inst_streak);
+      return Number.isFinite(v) && v >= 1 ? Math.floor(v) : 3;
+    } catch (e) {
+      return 3;
+    }
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 수급 DB(`investor_daily_flows`)가 비어 있으면 60일 백필을 백그라운드로 시작한다.
+   * - 서버 기동을 막지 않기 위해 동기화 자체는 await하지 않고, 완료/실패를 로그로만 남긴다.
+   * - 토큰이 없으면(앱키 미설정) syncInvestorFlows가 NO_CLIENT로 즉시 반환하고, bot_02는 차단 상태로 남는다.
+   */
+  triggerInvestorFlowBackfillIfNeeded() {
+    if (this.investorBackfillTriggered || this.isInvestorFlowSyncing) return;
+    this.investorBackfillTriggered = true;
+    try {
+      const db = getDb();
+      if (!db) return;
+      const row = db.prepare('SELECT COUNT(*) AS c FROM investor_daily_flows').get();
+      if (row && Number(row.c) > 0) return;
+      this.isInvestorFlowSyncing = true;
+      console.log('[InvestorFlow] 수급 DB 비어 있음 — 60일 백필 시작 (백그라운드, 국내 17종목)');
+      syncInvestorFlows({
+        codes: TOP_KR_STOCKS.map((s) => s.code),
+        kiwoomClient,
+        backfillDays: BACKFILL_TARGET_TRADING_DAYS,
+      })
+        .then((res) => {
+          console.log(`[InvestorFlow] 60일 백필 완료: 동기화 ${res.synced}종목, 실패 ${res.failed}종목, 저장 ${res.rowsSaved}행`);
+        })
+        .catch((err) => {
+          console.warn('[InvestorFlow] 60일 백필 오류:', err?.message || err);
+        })
+        .finally(() => {
+          this.isInvestorFlowSyncing = false;
+        });
+    } catch (e) {
+      console.warn('[InvestorFlow] 백필 시작 점검 오류:', e?.message || e);
+      this.isInvestorFlowSyncing = false;
+    }
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 외인·기관 수급 동기화 점검 (7초 runCycle에서 호출, 백그라운드 실행이라 틱을 막지 않는다)
+   * 1) 평일 16:10~16:59 KST: 장 마감 후 일일 동기화 (하루 1회, 오늘 확정 수급 반영)
+   * 2) 국내 정규장 중 15분마다: 확정 streak가 `min_inst_streak - 1`인 종목만 장중 잠정치 갱신
+   * @param {object} [options={}] `{ nowMs, dbOverride }`
+   * @returns {Promise<{ triggered: boolean, kind?: string }>}
+   */
+  async checkAndRunInvestorFlowSync(options = {}) {
+    const nowMs = options.nowMs ?? Date.now();
+    const { weekday, hour, minute, dateStr } = getKstParts(nowMs);
+    const mins = hour * 60 + minute;
+    // 1) 장 마감 후 일일 동기화
+    if (weekday !== 'Sat' && weekday !== 'Sun' && mins >= 16 * 60 + 10 && mins < 17 * 60) {
+      if (this.lastInvestorFlowSyncDate !== dateStr && !this.isInvestorFlowSyncing) {
+        this.lastInvestorFlowSyncDate = dateStr;
+        this.isInvestorFlowSyncing = true;
+        syncInvestorFlows({
+          codes: TOP_KR_STOCKS.map((s) => s.code),
+          kiwoomClient,
+          nowMs,
+          dbOverride: options.dbOverride,
+        })
+          .then((res) => {
+            console.log(`[InvestorFlow] 일일 수급 동기화 완료 (${dateStr}): 동기화 ${res.synced}종목, 실패 ${res.failed}종목, 저장 ${res.rowsSaved}행`);
+          })
+          .catch((err) => {
+            console.warn('[InvestorFlow] 일일 수급 동기화 오류:', err?.message || err);
+            this.lastInvestorFlowSyncDate = '';
+          })
+          .finally(() => {
+            this.isInvestorFlowSyncing = false;
+          });
+        return { triggered: true, kind: 'daily' };
+      }
+    }
+    // 2) 장중 잠정치 갱신 (15분 간격)
+    if (isKrRegularSession(nowMs) && nowMs - this.lastIntradayInvestorRefreshMs >= INTRADAY_REFRESH_INTERVAL_MS) {
+      this.lastIntradayInvestorRefreshMs = nowMs;
+      refreshIntradayProvisional({
+        codes: TOP_KR_STOCKS.map((s) => s.code),
+        kiwoomClient,
+        nowMs,
+        minStreak: this.getBot02MinStreak(),
+        dbOverride: options.dbOverride,
+      })
+        .then((res) => {
+          if (res.refreshed > 0) {
+            console.log(`[InvestorFlow] 장중 잠정치 갱신 완료: ${res.refreshed}종목 (대상 외 ${res.skipped}종목 스킵)`);
+          }
+        })
+        .catch((err) => {
+          console.warn('[InvestorFlow] 장중 잠정치 갱신 오류:', err?.message || err);
+        });
+      return { triggered: true, kind: 'intraday' };
+    }
+    return { triggered: false };
   }
 
   /**
@@ -1344,6 +1473,11 @@ export class SchedulerService {
           this.isWeeklyRotating = false;
         }
       }
+
+      // 외인·기관 수급 동기화 체크 (장 마감 후 일일 동기화 + 장중 잠정치 갱신, 백그라운드 실행이라 틱을 막지 않음)
+      this.checkAndRunInvestorFlowSync().catch((err) => {
+        console.warn('[SchedulerService] 수급 동기화 체크 오류:', err?.message || err);
+      });
 
       // ===========================================================================
       // [TRACK B] 실전 거래 (사용자가 선택한 1~3개 봇 중 실전 가동 ON인 봇만 실행)

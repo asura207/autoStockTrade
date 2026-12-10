@@ -997,6 +997,20 @@ CREATE TABLE IF NOT EXISTS ohlcv_candles (
 );
 CREATE INDEX IF NOT EXISTS idx_ohlcv_symbol_tf ON ohlcv_candles (symbol, timeframe, candle_date DESC);
 
+CREATE TABLE IF NOT EXISTS investor_daily_flows (
+  symbol TEXT NOT NULL,
+  trade_date TEXT NOT NULL,
+  foreign_net_amt REAL,
+  institution_net_amt REAL,
+  individual_net_amt REAL,
+  etc_corp_net_amt REAL,
+  is_finalized INTEGER NOT NULL DEFAULT 1,
+  source TEXT NOT NULL DEFAULT 'ka10060',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (symbol, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_investor_flows_symbol_date ON investor_daily_flows (symbol, trade_date DESC);
+
 CREATE TABLE IF NOT EXISTS risk_guard_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   event_type TEXT NOT NULL,
@@ -1396,6 +1410,20 @@ CREATE TABLE IF NOT EXISTS ohlcv_candles (
   PRIMARY KEY (symbol, timeframe, candle_date)
 );
 CREATE INDEX IF NOT EXISTS idx_ohlcv_symbol_tf ON ohlcv_candles (symbol, timeframe, candle_date DESC);
+
+CREATE TABLE IF NOT EXISTS investor_daily_flows (
+  symbol TEXT NOT NULL,
+  trade_date TEXT NOT NULL,
+  foreign_net_amt NUMERIC,
+  institution_net_amt NUMERIC,
+  individual_net_amt NUMERIC,
+  etc_corp_net_amt NUMERIC,
+  is_finalized INTEGER NOT NULL DEFAULT 1,
+  source TEXT NOT NULL DEFAULT 'ka10060',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (symbol, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_investor_flows_symbol_date ON investor_daily_flows (symbol, trade_date DESC);
 
 CREATE TABLE IF NOT EXISTS risk_guard_logs (
   id SERIAL PRIMARY KEY,
@@ -1825,10 +1853,10 @@ export function migrateAndSeedTenBots(database = dbInstance) {
       name: 'MACD 골든크로스 거래량 폭발',
       nickname: 'MACD-SURGE #4',
       strategy_type: 'MACD_VOLUME',
-      description: 'MACD(12,26,9) 시그널 상향 돌파 및 평균 거래량 200% 폭발 시 진입',
+      description: 'MACD(12,26,9) 시그널 상향 돌파 및 평균 거래량 300% 폭발 시 진입',
       stop_loss_pct: -2.5, take_profit_pct: 5.5,
       is_real_selected: 0, is_real_running: 0, real_allocation_ratio: 0, real_allocated_capital: 0, real_available_krw: 0,
-      config_json: JSON.stringify({ fast: 12, slow: 26, signal: 9, vol_mult: 2.0 })
+      config_json: JSON.stringify({ fast: 12, slow: 26, signal: 9, vol_mult: 3.0 })
     },
     {
       bot_id: 'bot_05_supertrend_atr',
@@ -1838,7 +1866,7 @@ export function migrateAndSeedTenBots(database = dbInstance) {
       description: 'ATR(10)*3 변동성 채널 상향 돌파 및 ADX 강세 추세 확인 시 진입',
       stop_loss_pct: -3.0, take_profit_pct: 8.0,
       is_real_selected: 0, is_real_running: 0, real_allocation_ratio: 0, real_allocated_capital: 0, real_available_krw: 0,
-      config_json: JSON.stringify({ atr_period: 10, multiplier: 3.0, min_adx: 20 })
+      config_json: JSON.stringify({ atr_period: 10, multiplier: 3.0, min_adx: 25 })
     },
     {
       bot_id: 'bot_06_envelope_sniper',
@@ -1846,9 +1874,9 @@ export function migrateAndSeedTenBots(database = dbInstance) {
       nickname: 'ENV-SNIPER #6',
       strategy_type: 'ENVELOPE_REVERSAL',
       description: '20일 이평선 대비 -7% 엔벨로프 하단선 터치 후 즉각 기술적 반등 노림',
-      stop_loss_pct: -2.0, take_profit_pct: 4.0,
+      stop_loss_pct: -2.0, take_profit_pct: 3.0,
       is_real_selected: 0, is_real_running: 0, real_allocation_ratio: 0, real_allocated_capital: 0, real_available_krw: 0,
-      config_json: JSON.stringify({ ma_period: 20, envelope_pct: -7.0 })
+      config_json: JSON.stringify({ ma_period: 20, envelope_pct: -7.0, rsi_max: 40 })
     },
     {
       bot_id: 'bot_07_ichimoku_cloud',
@@ -1878,7 +1906,7 @@ export function migrateAndSeedTenBots(database = dbInstance) {
       description: '볼린저밴드가 켈트너 채널 내 수축 후 에너지 응축 상단 돌파 시 매수',
       stop_loss_pct: -2.5, take_profit_pct: 6.0,
       is_real_selected: 0, is_real_running: 0, real_allocation_ratio: 0, real_allocated_capital: 0, real_available_krw: 0,
-      config_json: JSON.stringify({ ema_period: 20, atr_mult: 1.2 })
+      config_json: JSON.stringify({ ema_period: 20, atr_mult: 1.5, min_vol_ratio: 1.15 })
     },
     {
       bot_id: 'bot_10_ma_pullback_swing',

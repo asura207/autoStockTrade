@@ -172,6 +172,7 @@ test('2. Strategy Entry-Exit Symmetry: VOL_BREAK 장마감 차단, JACK_KELLOGG 
   const jkTooTight = evaluatePureQuantAlgorithm(bot11, {
     ...baseQuote,
     current_price: 70050,
+    isVwapApproximate: false,
     vwap: 70000,
     open: 70000,
     high: 70100,
@@ -184,6 +185,7 @@ test('2. Strategy Entry-Exit Symmetry: VOL_BREAK 장마감 차단, JACK_KELLOGG 
   const jkValid = evaluatePureQuantAlgorithm(bot11, {
     ...baseQuote,
     current_price: 70300,
+    isVwapApproximate: false,
     vwap: 70000,
     open: 70000,
     high: 70400,
@@ -207,9 +209,12 @@ test('2. Strategy Entry-Exit Symmetry: VOL_BREAK 장마감 차단, JACK_KELLOGG 
   );
   assert.equal(jkProfitHold.shouldExit, false);
 
+  // 칼손절은 진입 후 10분 유예(held >= 600s) 뒤에만 발동한다. -1.0%로는
+  // 유예 중에는 발동하지 않으므로, 테스트는 유예가 끝난 포지션으로 검증한다.
+  // (유예 중 -1.2% 이하 급락만 즉시 발동하는 휩쏘 방지 규칙과 정합)
   const jkLossCut = evaluatePureQuantExit(
     bot11,
-    { ...maturePos, avg_buy_price: 70000 },
+    { ...maturePos, avg_buy_price: 70000, created_at: new Date(nowMs - 660000).toISOString() },
     { ...baseQuote, current_price: 69300, vwap: 70000, open: 69800 },
     { fastCycleEnabled: false, nowMs }
   );
