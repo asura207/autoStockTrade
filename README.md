@@ -1,7 +1,7 @@
 # 🇰🇷 키움증권(시세조회) ⨉ 토스증권(주문체결) 기반 다중 전략 국내주식 자동매매 & 가상매매 AI 퀀트 시스템
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Version](https://img.shields.io/badge/Version-v0.0.16-orange.svg)](history.md)
+[![Version](https://img.shields.io/badge/Version-v0.0.17-orange.svg)](history.md)
 [![Changelog](https://img.shields.io/badge/Changelog-history.md-blueviolet.svg)](history.md)
 [![Node.js](https://img.shields.io/badge/Node.js-v20%2B-green.svg)](https://nodejs.org/)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
@@ -190,7 +190,7 @@ node scripts/build_installer.mjs
 
 ---
 
-## 2.1 알고리즘 안전성 수정 내역 (2026-12-10, 다음 릴리스 반영 예정)
+## 2.1 알고리즘 안전성 수정 내역 (2026-12-10, v0.0.16 · v0.0.17 반영)
 
 11대 봇 전수 검사에서 발견한 오류를 수정했다. 공통 원칙은 하나다. **데이터가 없으면 추정값으로 통과시키지 않고 진입을 차단한다.**
 
@@ -204,7 +204,7 @@ node scripts/build_installer.mjs
 | 봇 | 수정 전 문제 | 수정 후 |
 | :--- | :--- | :--- |
 | `bot_01` VOL-BREAK | 전일 변동폭이 없으면 당일 고저폭·현재가×1.5%로 추정 | 명시값이 없으면 직전 캔들로 계산하고, 그것도 없으면 차단 |
-| `bot_02` INST-DUAL | 수급 streak 프록시 추정, 20일 수익률을 당일 등락률×2.5로 추정, 60일선을 현재가×0.98로 추정 | streak·수익률·60일선 중 하나라도 없으면 차단. 60일선은 캔들 60봉 미만이면 차단 |
+| `bot_02` INST-DUAL | 수급 streak 프록시 추정, 20일 수익률을 당일 등락률×2.5로 추정, 60일선을 현재가×0.98로 추정 | streak·수익률·60일선 중 하나라도 없으면 차단. 60일선은 캔들 60봉 미만이면 차단. v0.0.17에서 20일 수익률은 캔들 20봉 이상이면 캔들로 직접 계산해 진입 복원 |
 | `bot_03` BB-RSI | 표준편차가 없으면 이평선×1.8%로 추정 | 명시 std20이 없으면 캔들로 계산하고, 캔들도 없으면 차단. `bbLower` 명시값은 그대로 사용 |
 | `bot_04` MACD-SURGE | 직전 히스토그램이 없으면 -1로 추정해 양전환으로 만듦 | 히스토그램·직전 히스토그램이 없으면 차단 |
 | `bot_05` SUPER-ATR | ADX가 없으면 기본값 25가 최소 기준 25와 같아 정확히 통과 | ADX가 없으면 차단. ATR/ADX 데이터가 없으면 차단 |
@@ -252,8 +252,18 @@ node scripts/build_installer.mjs
 - **한계:** 미국 15종목은 키움에 투자자 수급 TR이 없어 연동이 안 되고, bot_02는 미국에서 차단된 채로 남는다. 국내 ETF 2종목(381170, 379810)은 TR은 돌아가지만 ETF 수급의 의미가 일반 종목과 달라 해석에 주의해야 한다. **실제 키움 호출은 이 환경에서 검증하지 못했다.** 로컬 복사본에 `config/broker_config.json`이 없어 토큰 발급이 안 된다. 키가 있는 서버에서 첫 동기화·백필 결과를 확인해야 하고, 장중 ka10060 오늘 행이 잠정치로 오는지도 실측으로 확인해야 한다.
 - 변경 파일: `backend/common/kiwoom_client.mjs`, `backend/db/index.mjs`, `backend/services/investor_flow_service.mjs`(신규), `backend/services/market_service.mjs`, `backend/common/virtual_engine.mjs`, `backend/services/scheduler_service.mjs`, `tests/investor_flow.test.mjs`(신규, 14개 테스트)
 
+### 후속 수정 (v0.0.17, `bc3ab4a`, 2026-12-10)
+
+v0.0.16(65fdd9c)을 외부 검토(Gemini)가 재검토해 발견한 `Number(null) === 0` 우회 구멍을 메운 후속 수정이다. 코드 자체는 bc3ab4a로 이미 main에 반영됐고, 이 릴리스는 그 내용을 문서로 반영하고 버전 정책을 복원한다. 파라미터 변경이나 새 기능은 없다.
+
+- **null 가드 강화:** `finiteOr()`와 신규 `parseStrictFinite()`가 `null`·`undefined`·빈 문자열을 fallback·NaN으로 처리한다. 전에는 `Number(null)`이 0이 돼서 없는 데이터가 0으로 둔갑해 진입 조건을 통과할 수 있었다. 적용 지점은 bot_02 streak·20일 수익률, bot_04 MACD 히스토그램, bot_09 볼린저 상단, VWAP, 이치모쿠 Span A/B, 볼린저 표준편차 등이다. 단, bot_02는 `ret20d`가 없어도 캔들 20개 이상이면 캔들로 20일 수익률을 직접 계산해 진입을 허용하도록 복원했다.
+- **수급 서비스:** `loadInvestorFlows()`에 `beforeDate`를 추가해 90일 초과 과거의 as-of streak 조회가 가능해졌다(백테스트 as-of 버그). ka10060 오늘 행에 실제 금액이 들어오면 ka10063 stale 메모리 캐시를 무효화하고, ka10063 랭킹 음수는 무시하며, SQL NULL 금액은 0이 아닌 null로 유지한다.
+- **스케줄러:** 일일 동기화 전 종목 실패 시 날짜 잠금을 풀어 16:10~16:59 내 5분 쿨다운 후 재시도한다. 장중 잠정치 갱신은 동기화 중 중복 실행하지 않는다.
+- **테스트:** `tests/investor_flow.test.mjs`에 IF-15/16/17 신설, investor_flow 테스트 17/17 통과, 전체 `npm test` **134/134 통과**(v0.0.16의 131개 + 신규 3개).
+- 변경 파일: `backend/common/quant_algorithms.mjs`, `backend/services/investor_flow_service.mjs`, `backend/services/scheduler_service.mjs`, `tests/investor_flow.test.mjs`
+
 - 변경 파일: `backend/common/quant_algorithms.mjs`, `backend/common/indicator_calculator.mjs`, `backend/common/virtual_engine.mjs`, `backend/db/index.mjs`, `backend/services/bot_service.mjs`, `scripts/qa_quant_algorithms.mjs`, `tests/trading_regression.test.mjs`
-- 버전은 이번 수정에서 올리지 않았다. 다음 커밋 때 프로젝트 규칙(커밋 1건당 패치 1 증가)에 따라 `v0.0.16`으로 올리고 `history.md`에 항목을 추가해야 한다.
+- v0.0.16 수정분은 커밋 65fdd9c로, bc3ab4a 후속 수정분은 이 커밋(v0.0.17)으로 각각 `history.md`에 항목을 추가했다. bc3ab4a 자체는 버전 bump 없이 v0.0.16을 유지했기 때문에, 이 커밋에서 프로젝트 규칙(커밋 1건당 패치 1 증가)에 따라 v0.0.17로 올렸다.
 
 ---
 

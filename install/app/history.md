@@ -21,6 +21,27 @@
 
 ## 🚀 버전별 상세 변경 내역 (Changelog)
 
+### [0.0.17] - 2026-12-10
+- **커밋 성격**: `fix / docs`
+- **커밋 메시지**: `fix(quant,investor): harden null missing-data guards, stale ka10063 cache invalidation, >90d as-of query, and daily sync retry` (bc3ab4a, 2026-12-10) — 코드 자체는 bc3ab4a로 이미 main에 반영됐고, 이 릴리스는 그 내용을 README·history.md에 문서로 반영하고 버전 정책(커밋 1건당 패치 1 증가)을 복원하기 위해 v0.0.17로 올린다.
+- **주요 내용**: v0.0.16(65fdd9c)을 외부 검토(Gemini)가 재검토해 발견한 `Number(null) === 0` 우회 구멍을 메운 후속 수정이다. v0.0.16의 "데이터 없으면 차단" 방향은 유지하면서, 없는 데이터가 0으로 둔갑해 진입 조건을 통과하던 경로와 수급·스케줄러의 후속 결함을 수정했다. 파라미터 변경이나 새 기능은 없다.
+- **세부 변경사항**:
+  - **null 가드 강화 (`backend/common/quant_algorithms.mjs`)**:
+    - `finiteOr()`와 신규 `parseStrictFinite()`가 `null`·`undefined`·빈 문자열을 fallback·NaN으로 처리한다. 전에는 `Number(null)`이 0이 돼서 없는 데이터가 0으로 둔갑해 진입 조건을 통과할 수 있었다.
+    - 적용 지점: bot_02 수급 streak·20일 수익률, bot_04 MACD 히스토그램(직전 포함), bot_09 볼린저 상단, VWAP(스캘프·Kellogg 둘 다 0 이하 차단), 이치모쿠 Span A/B, 볼린저 표준편차 등.
+    - 단, bot_02는 차단만 강화한 것이 아니다. `ret20d`가 없어도 **캔들 20개 이상이면 캔들로 20일 수익률을 직접 계산**해 진입을 허용하도록 복원했다.
+  - **수급 서비스 (`backend/services/investor_flow_service.mjs`)**:
+    - `loadInvestorFlows()`에 `beforeDate` 추가: `getInvestorStreakAsOf()`가 최신 90건만 가져오던 것을 고쳐, **90일 넘게 쌓인 DB에서도 과거 날짜 기준 streak를 제대로 조회**한다. 백테스트 as-of 버그 수정이다.
+    - ka10060 오늘 행에 실제 금액이 들어오면 이전 ka10063 메모리 캐시를 덮어쓰지 않고 **무효화**한다. 순매도 전환이 와도 옛날 "양매수" 잠정치가 남아있는 것을 막는다.
+    - ka10063 랭킹이 음수면 무시하고, SQL NULL 금액은 0이 아니라 null로 유지한다. `provisional`이 아닐 때 `provisionalSource`도 null로 정리했다.
+  - **스케줄러 (`backend/services/scheduler_service.mjs`)**:
+    - 일일 동기화가 전 종목 실패하면 날짜 잠금을 풀어서, **16:10~16:59 안에 5분 쿨다운 후 재시도**할 수 있게 했다. 전에는 실패해도 그날은 다시 돌지 않았다.
+    - 장중 잠정치 갱신은 백필·일일 동기화 진행 중에는 중복 실행하지 않는다.
+  - **테스트**: `tests/investor_flow.test.mjs`에 IF-15/16/17 신설(IF-15: ka10063 음수 무시 + ka10060 순매도 전환 시 stale 캐시 무효화, IF-16: SQL NULL 유지 + 100일치 데이터에서 95일 전 as-of 조회, IF-17: bot_04/09/02의 null 가드 + 캔들 20개로 bot_02 진입). `tests/investor_flow.test.mjs` 17/17 통과, 전체 `npm test` **134/134 통과**(v0.0.16의 131개 + 신규 3개).
+  - **미검증 사항**: v0.0.16과 동일하게, 실제 키움 호출은 로컬에 `broker_config.json`이 없어 검증하지 못했다. 키가 있는 서버에서 첫 동기화·백필 및 장중 오늘 행 잠정치 동작을 확인해야 한다.
+
+---
+
 ### [0.0.16] - 2026-12-10
 - **커밋 성격**: `fix / feat`
 - **커밋 메시지**: `fix(quant): block entries on missing data instead of estimating; feat(investor): wire Kiwoom ka10060/ka10063 supply flow to bot_02 with 60-day backfill and intraday provisional streak (v0.0.16)`
