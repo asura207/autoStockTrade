@@ -29,6 +29,7 @@ import {
  * - 반환값: 유한 숫자 또는 `fallback`
  */
 function finiteOr(val, fallback) {
+  if (val === null || val === undefined || val === '') return fallback;
   const num = Number(val);
   return Number.isFinite(num) ? num : fallback;
 }
@@ -271,15 +272,14 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       // FIX: 실제 외인·기관 순매수 데이터가 없으면 진입 차단한다.
       // 예전에는 양봉·거래량으로 streak를 추정해 최소 3일로 만들어서,
       // 수급 조건이 사실상 없는 단순 모멘텀 봇이 됐다.
-      // 현재 코드베이스 어디에서도 inst_net_buy_streak를 공급하지 않으므로,
-      // 이 봇은 실데이터 연동이 될 때까지 진입하지 않는다. 그게 의도된 안전 동작이다.
-      const instStreakRaw = stock.inst_net_buy_streak;
-      if (instStreakRaw === undefined || instStreakRaw === null || !Number.isFinite(Number(instStreakRaw))) {
+      // 실데이터는 investor_flow_service -> market_service/virtual_engine을 통해 주입되며,
+      // 데이터 미수집/미국 종목 등 값이 없으면 안전하게 진입을 차단한다.
+      const instStreak = finiteOr(stock.inst_net_buy_streak, NaN);
+      if (!Number.isFinite(instStreak)) {
         return { shouldBuy: false, score: 0, reason: '[INST-DUAL] 외인·기관 순매수 데이터 없음 진입 차단 (프록시 추정 사용 안 함)' };
       }
-      const instStreak = Number(instStreakRaw);
       // 20일 수익률도 당일 등락률*2.5로 추정하지 않는다. 명시값이 없으면 캔들로 계산하고, 캔들도 부족하면 차단한다.
-      let retLookback = Number.isFinite(Number(stock.ret20d)) ? Number(stock.ret20d) : NaN;
+      let retLookback = finiteOr(stock.ret20d, NaN);
       let maLookback = ma20;
       if (lookbackDays !== 20) {
         if (!closes || closes.length < lookbackDays) {
@@ -292,6 +292,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
         if (maLookback === null) {
           return { shouldBuy: false, score: 0, reason: `[INST-DUAL] ${lookbackDays}일 이동평균 계산용 캔들 부족 진입 차단` };
         }
+      } else if (!Number.isFinite(retLookback) && closes && closes.length >= 20) {
+        const refClose = closes[closes.length - 20];
+        if (refClose > 0) retLookback = ((price - refClose) / refClose) * 100;
       }
       if (!Number.isFinite(retLookback)) {
         return { shouldBuy: false, score: 0, reason: '[INST-DUAL] 20일 수익률 데이터 없음 진입 차단' };
@@ -325,14 +328,16 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
         }
       }
       let bbStdDev;
+      const explicitStd20 = finiteOr(stock.std20, NaN);
+      const explicitBbLower = finiteOr(stock.bbLower, NaN);
       if (useCustomPeriod) {
         bbStdDev = calcStdDev(closes, Math.min(bbPeriod, closes.length), bbMa);
-      } else if (Number.isFinite(Number(stock.std20)) && Number(stock.std20) > 0) {
-        bbStdDev = Number(stock.std20);
+      } else if (Number.isFinite(explicitStd20) && explicitStd20 > 0) {
+        bbStdDev = explicitStd20;
       } else if (closes && closes.length >= 3) {
         bbStdDev = calcStdDev(closes, Math.min(20, closes.length), bbMa);
-      } else if (Number.isFinite(Number(stock.bbLower))) {
-        bbStdDev = (bbMa - Number(stock.bbLower)) / bbStd;
+      } else if (Number.isFinite(explicitBbLower) && explicitBbLower > 0) {
+        bbStdDev = (bbMa - explicitBbLower) / bbStd;
       } else {
         return { shouldBuy: false, score: 0, reason: '[BB-RSI] 볼린저 표준편차 데이터 없음 진입 차단' };
       }
@@ -355,8 +360,8 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       const slowP = Math.max(fastP + 1, Math.floor(finiteOr(cfg.slow, 26)));
       const sigP = Math.max(2, Math.floor(finiteOr(cfg.signal, 9)));
       const volMult = finiteOr(cfg.vol_mult, 3.0);
-      let hist = Number.isFinite(Number(stock.macdHistogram)) ? Number(stock.macdHistogram) : NaN;
-      let prevHist = Number.isFinite(Number(stock.prevMacdHistogram)) ? Number(stock.prevMacdHistogram) : NaN;
+      let hist = finiteOr(stock.macdHistogram, NaN);
+      let prevHist = finiteOr(stock.prevMacdHistogram, NaN);
       let macdLine = finiteOr(stock.macdLine, 0);
       let signalLine = finiteOr(stock.signalLine, 0);
       // 커스텀 (fast, slow, signal) 파라미터가 지정된 경우 종가 시계열로 동적 재계산
@@ -491,9 +496,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       }
       // FIX: 선행스팬 A/B가 있으면 양운인지 확인한다. 음운(SpanA < SpanB) 위로
       // 올라온 것만으로는 중기 추세 돌파로 보지 않는다.
-      const spanA = Number.isFinite(customSpanA) ? customSpanA : stock.senkouSpanA;
-      const spanB = Number.isFinite(customSpanB) ? customSpanB : stock.senkouSpanB;
-      if (Number.isFinite(Number(spanA)) && Number.isFinite(Number(spanB)) && Number(spanA) < Number(spanB)) {
+      const spanA = Number.isFinite(customSpanA) ? customSpanA : finiteOr(stock.senkouSpanA, NaN);
+      const spanB = Number.isFinite(customSpanB) ? customSpanB : finiteOr(stock.senkouSpanB, NaN);
+      if (Number.isFinite(spanA) && Number.isFinite(spanB) && spanA < spanB) {
         return { shouldBuy: false, score: 0, reason: '[ICHIMOKU] 음운 구름대 진입 차단' };
       }
       const isTKCross = tenkan >= kijun;
@@ -513,7 +518,8 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       if (vwapBlocked) {
         return { shouldBuy: false, score: 0, reason: '[VWAP-SCALP] 진짜 VWAP 없음(근사값) 진입 차단 - 장중 누적 VWAP 확정 후 재평가' };
       }
-      if (stock.vwap === undefined || stock.vwap === null) {
+      const explicitVwapScalp = finiteOr(stock.vwap, NaN);
+      if (!Number.isFinite(explicitVwapScalp) || explicitVwapScalp <= 0) {
         return { shouldBuy: false, score: 0, reason: '[VWAP-SCALP] VWAP 데이터 없음 진입 차단' };
       }
       // FIX: Stoch-RSI가 없으면 기본값 50으로 두지 않는다. 없으면 차단한다.
@@ -552,7 +558,8 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       if (stock.wasSqueezed === undefined || stock.wasSqueezed === null) {
         return { shouldBuy: false, score: 0, reason: '[KELTNER] 스퀴즈 판정 데이터 없음 진입 차단' };
       }
-      if (stock.macdHistogram === undefined || stock.macdHistogram === null || !Number.isFinite(Number(stock.macdHistogram))) {
+      const hist = finiteOr(stock.macdHistogram, NaN);
+      if (!Number.isFinite(hist)) {
         return { shouldBuy: false, score: 0, reason: '[KELTNER] MACD 히스토그램 데이터 없음 진입 차단' };
       }
       const emaPeriod = Math.max(3, Math.floor(finiteOr(cfg.ema_period, 20)));
@@ -565,8 +572,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
         : finiteOr(stock.kcUpper, kcEma + atr * atrMult);
       // FIX: 볼린저 상단이 없으면 MA20+ATR*1.6으로 추정하지 않는다. 캔들로 계산하거나 차단한다.
       let bbUpper;
-      if (Number.isFinite(Number(stock.bbUpper))) {
-        bbUpper = Number(stock.bbUpper);
+      const explicitBbUpper = finiteOr(stock.bbUpper, NaN);
+      if (Number.isFinite(explicitBbUpper) && explicitBbUpper > 0) {
+        bbUpper = explicitBbUpper;
       } else if (closes && closes.length >= 3) {
         const bbMaTmp = calcSMA(closes, 20);
         bbUpper = bbMaTmp + calcStdDev(closes, 20, bbMaTmp) * 2.0;
@@ -574,7 +582,6 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
         return { shouldBuy: false, score: 0, reason: '[KELTNER] 볼린저 상단 데이터 없음 진입 차단' };
       }
       const wasSqueezed = Boolean(stock.wasSqueezed);
-      const hist = Number(stock.macdHistogram);
 
       // 직전 봉 스퀴즈 응축 상태에서 켈트너·볼린저 상단을 양(+)의 MACD 모멘텀과 함께 동시 돌파
       const isBreakout = price > kcUpper && price >= bbUpper * 0.998;
@@ -592,7 +599,8 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       if (vwapBlocked) {
         return { shouldBuy: false, score: 0, reason: '[KELLOGG-VWAP] 진짜 VWAP 없음(근사값) 진입 차단 - 장중 누적 VWAP 확정 후 재평가' };
       }
-      if (stock.vwap === undefined || stock.vwap === null) {
+      const explicitVwapJk = finiteOr(stock.vwap, NaN);
+      if (!Number.isFinite(explicitVwapJk) || explicitVwapJk <= 0) {
         return { shouldBuy: false, score: 0, reason: '[KELLOGG-VWAP] VWAP 데이터 없음 진입 차단' };
       }
       const minVolRatio = finiteOr(cfg.min_vol_ratio, 2.0);

@@ -317,6 +317,7 @@ export class SchedulerService {
     // [Antigravity-Comment] 외인·기관 수급 동기화 상태 (ka10060/ka10063)
     this.isInvestorFlowSyncing = false;
     this.lastInvestorFlowSyncDate = '';
+    this.lastInvestorFlowDailyAttemptMs = 0;
     this.lastIntradayInvestorRefreshMs = 0;
     this.investorBackfillTriggered = false;
     this.logRotationTimer = null;
@@ -511,10 +512,13 @@ export class SchedulerService {
     const nowMs = options.nowMs ?? Date.now();
     const { weekday, hour, minute, dateStr } = getKstParts(nowMs);
     const mins = hour * 60 + minute;
-    // 1) 장 마감 후 일일 동기화
+    // 1) 장 마감 후 일일 동기화 (전 종목 실패 시 5분 쿨다운 후 16:10~16:59 내 재시도 허용)
+    const DAILY_SYNC_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
     if (weekday !== 'Sat' && weekday !== 'Sun' && mins >= 16 * 60 + 10 && mins < 17 * 60) {
-      if (this.lastInvestorFlowSyncDate !== dateStr && !this.isInvestorFlowSyncing) {
+      const canRetryDaily = nowMs - this.lastInvestorFlowDailyAttemptMs >= DAILY_SYNC_RETRY_COOLDOWN_MS;
+      if (this.lastInvestorFlowSyncDate !== dateStr && !this.isInvestorFlowSyncing && canRetryDaily) {
         this.lastInvestorFlowSyncDate = dateStr;
+        this.lastInvestorFlowDailyAttemptMs = nowMs;
         this.isInvestorFlowSyncing = true;
         syncInvestorFlows({
           codes: TOP_KR_STOCKS.map((s) => s.code),
@@ -524,6 +528,10 @@ export class SchedulerService {
         })
           .then((res) => {
             console.log(`[InvestorFlow] 일일 수급 동기화 완료 (${dateStr}): 동기화 ${res.synced}종목, 실패 ${res.failed}종목, 저장 ${res.rowsSaved}행`);
+            if (res.synced === 0 && res.reason !== 'NO_CLIENT') {
+              // 일시 장애 등으로 전 종목 동기화 실패 시 5분 뒤 재시도 가능하도록 날짜 잠금 해제
+              this.lastInvestorFlowSyncDate = '';
+            }
           })
           .catch((err) => {
             console.warn('[InvestorFlow] 일일 수급 동기화 오류:', err?.message || err);
@@ -535,8 +543,8 @@ export class SchedulerService {
         return { triggered: true, kind: 'daily' };
       }
     }
-    // 2) 장중 잠정치 갱신 (15분 간격)
-    if (isKrRegularSession(nowMs) && nowMs - this.lastIntradayInvestorRefreshMs >= INTRADAY_REFRESH_INTERVAL_MS) {
+    // 2) 장중 잠정치 갱신 (15분 간격, 백필/일일 동기화 진행 중 중복 실행 방지)
+    if (isKrRegularSession(nowMs) && !this.isInvestorFlowSyncing && nowMs - this.lastIntradayInvestorRefreshMs >= INTRADAY_REFRESH_INTERVAL_MS) {
       this.lastIntradayInvestorRefreshMs = nowMs;
       refreshIntradayProvisional({
         codes: TOP_KR_STOCKS.map((s) => s.code),

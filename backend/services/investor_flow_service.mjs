@@ -157,10 +157,17 @@ export function saveInvestorFlows(symbol, rows = [], options = {}) {
   return saved;
 }
 
+/** null/undefined/빈 문자열을 0으로 오인하지 않는 엄격한 숫자 파서 */
+function parseStrictFinite(val) {
+  if (val === null || val === undefined || val === '') return NaN;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : NaN;
+}
+
 /**
  * 종목의 수급 행을 거래일 내림차순으로 조회한다.
  * @param {string} symbol 종목코드
- * @param {object} [options={}] `{ limit: 90, dbOverride }`
+ * @param {object} [options={}] `{ limit: 90, beforeDate, dbOverride }`
  * @returns {Array<object>} `{ trade_date, foreign_net_amt, institution_net_amt, individual_net_amt, etc_corp_net_amt, is_finalized }`
  */
 export function loadInvestorFlows(symbol, options = {}) {
@@ -169,7 +176,17 @@ export function loadInvestorFlows(symbol, options = {}) {
   const db = options.dbOverride || getDb();
   if (!db) return [];
   const limit = Math.max(1, Math.min(365, Number(options.limit) || 90));
+  const beforeDate = options.beforeDate ? normalizeTradeDate(options.beforeDate) : '';
   try {
+    if (beforeDate) {
+      return db.prepare(`
+        SELECT trade_date, foreign_net_amt, institution_net_amt, individual_net_amt, etc_corp_net_amt, is_finalized
+        FROM investor_daily_flows
+        WHERE symbol = ? AND trade_date < ?
+        ORDER BY trade_date DESC
+        LIMIT ?
+      `).all(code, beforeDate, limit);
+    }
     return db.prepare(`
       SELECT trade_date, foreign_net_amt, institution_net_amt, individual_net_amt, etc_corp_net_amt, is_finalized
       FROM investor_daily_flows
@@ -202,8 +219,8 @@ export function computeStreakFromRows(rowsDesc, upToDateExclusive) {
     const tradeDate = normalizeTradeDate(row?.trade_date);
     if (!tradeDate || tradeDate >= upTo) continue;
     seen = true;
-    const foreign = Number(row?.foreign_net_amt);
-    const institution = Number(row?.institution_net_amt);
+    const foreign = parseStrictFinite(row?.foreign_net_amt);
+    const institution = parseStrictFinite(row?.institution_net_amt);
     if (!Number.isFinite(foreign) || !Number.isFinite(institution)) break;
     if (foreign > 0 && institution > 0) {
       streak += 1;
@@ -232,7 +249,7 @@ export function computeFinalizedStreak(rowsDesc, upToDateExclusive) {
 export function getInvestorStreakAsOf(symbol, asOfDate, options = {}) {
   const asOf = normalizeTradeDate(asOfDate);
   if (!asOf) return null;
-  const rows = loadInvestorFlows(symbol, { limit: 90, dbOverride: options.dbOverride });
+  const rows = loadInvestorFlows(symbol, { limit: 90, beforeDate: asOf, dbOverride: options.dbOverride });
   return computeStreakFromRows(rows, asOf);
 }
 
@@ -258,11 +275,13 @@ export function getEffectiveInvestorStreak(symbol, options = {}) {
   const todayFinalized = Number(todayRow?.is_finalized) === 1;
   const cached = provisionalCache.get(code);
   const cacheValid = cached && cached.date === todayKst;
-  const todayBothBuyFromRow = todayRow
-    && Number(todayRow.foreign_net_amt) > 0
-    && Number(todayRow.institution_net_amt) > 0;
+  const foreignToday = parseStrictFinite(todayRow?.foreign_net_amt);
+  const institutionToday = parseStrictFinite(todayRow?.institution_net_amt);
+  const hasTodayAmounts = Number.isFinite(foreignToday) && Number.isFinite(institutionToday);
+  const todayBothBuyFromRow = hasTodayAmounts && foreignToday > 0 && institutionToday > 0;
   // 오늘이 이미 확정됐으면 잠정치 +1을 하지 않는다 (확정 streak에 이미 포함됨).
-  const todayBothBuy = !todayFinalized && Boolean(todayBothBuyFromRow || (cacheValid && cached.bothBuy));
+  // ka10060 오늘 행에 실제 금액이 존재하면(순매도 전환 포함) 이를 우선하며, 이전 ka10063 캐시로 덮어쓰지 않는다.
+  const todayBothBuy = !todayFinalized && (hasTodayAmounts ? todayBothBuyFromRow : Boolean(cacheValid && cached.bothBuy));
   const provisional = todayBothBuy;
   const lastFinalizedRow = rows.find((r) => Number(r?.is_finalized) === 1);
   return {
@@ -270,9 +289,9 @@ export function getEffectiveInvestorStreak(symbol, options = {}) {
     finalizedStreak,
     effectiveStreak: finalizedStreak + (todayBothBuy ? 1 : 0),
     provisional,
-    provisionalSource: todayBothBuyFromRow ? 'ka10060' : (cacheValid && cached.bothBuy ? cached.source : null),
-    foreignTodayAmt: Number.isFinite(Number(todayRow?.foreign_net_amt)) ? Number(todayRow.foreign_net_amt) : null,
-    institutionTodayAmt: Number.isFinite(Number(todayRow?.institution_net_amt)) ? Number(todayRow.institution_net_amt) : null,
+    provisionalSource: provisional ? (todayBothBuyFromRow ? 'ka10060' : (cacheValid && cached.bothBuy ? cached.source : null)) : null,
+    foreignTodayAmt: Number.isFinite(foreignToday) ? foreignToday : null,
+    institutionTodayAmt: Number.isFinite(institutionToday) ? institutionToday : null,
     lastFinalizedDate: lastFinalizedRow ? normalizeTradeDate(lastFinalizedRow.trade_date) : null,
     lastFlowDate: normalizeTradeDate(rows[0]?.trade_date),
   };
@@ -364,6 +383,13 @@ export async function refreshIntradayProvisional(options = {}) {
       const rows = await client.fetchInvestorFlowChart(code, { asOfDate: todayKst, maxPages: 1 });
       if (rows && rows.length > 0) {
         saveInvestorFlows(code, rows, { nowMs, dbOverride: options.dbOverride });
+        // ka10060 오늘 행에 실제 수급 금액이 들어왔으면 stale ka10063 메모리 캐시를 제거한다.
+        const todayInResp = rows.find((r) => normalizeTradeDate(r?.trade_date) === todayKst);
+        if (todayInResp
+          && Number.isFinite(parseStrictFinite(todayInResp.foreign_net_amt))
+          && Number.isFinite(parseStrictFinite(todayInResp.institution_net_amt))) {
+          provisionalCache.delete(code);
+        }
         refreshed += 1;
       }
     } catch (e) {
@@ -376,13 +402,14 @@ export async function refreshIntradayProvisional(options = {}) {
       const ranking = await client.fetchIntradayInvestorRanking({ investor: '6', simultaneous: true });
       if (ranking) {
         for (const code of candidates) {
-          if (!ranking.has(code)) continue;
+          const rankAmt = ranking.get(code);
+          if (!Number.isFinite(rankAmt) || rankAmt <= 0) continue;
           const rows = loadInvestorFlows(code, { limit: 5, dbOverride: options.dbOverride });
           const todayRow = rows.find((r) => normalizeTradeDate(r?.trade_date) === todayKst);
-          const hasTodayRow = todayRow
-            && Number(todayRow.foreign_net_amt) > 0
-            && Number(todayRow.institution_net_amt) > 0;
-          if (!hasTodayRow) {
+          const hasTodayAmounts = todayRow
+            && Number.isFinite(parseStrictFinite(todayRow.foreign_net_amt))
+            && Number.isFinite(parseStrictFinite(todayRow.institution_net_amt));
+          if (!hasTodayAmounts) {
             provisionalCache.set(code, { date: todayKst, bothBuy: true, source: 'ka10063', fetchedAtMs: nowMs });
           }
         }

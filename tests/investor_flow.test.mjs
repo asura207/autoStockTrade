@@ -178,6 +178,7 @@ test('IF-7. getEffectiveInvestorStreak: 16:30 이후 오늘 확정 행은 잠정
   assert.equal(eff.finalizedStreak, 3);
   assert.equal(eff.effectiveStreak, 3);
   assert.equal(eff.provisional, false);
+  assert.equal(eff.provisionalSource, null);
 });
 
 test('IF-8. getInvestorStreakAsOf: 백테스트 날짜 기준 streak (백필 데이터)', () => {
@@ -384,4 +385,118 @@ test('IF-14. refreshIntradayProvisional: 확정 2인 종목만 갱신, 장외면
   });
   assert.equal(res2.reason, 'OUTSIDE_SESSION');
   assert.deepEqual(fetchCalls, []);
+});
+
+test('IF-15. refreshIntradayProvisional: ka10063 음수 무시 & ka10060 순매도 전환 시 stale 캐시 무효화', async () => {
+  resetFlows();
+  saveInvestorFlows('005930', [
+    flowRow('20261209', 100, 200),
+    flowRow('20261208', 100, 200),
+  ], { nowMs: THU_1000_KST, dbOverride: db });
+  saveInvestorFlows('000660', [
+    flowRow('20261209', 100, 200),
+    flowRow('20261208', 100, 200),
+  ], { nowMs: THU_1000_KST, dbOverride: db });
+
+  // 1차: ka10060 오늘 행 없음 + ka10063에서 005930은 양수(+), 000660은 음수(-)
+  await refreshIntradayProvisional({
+    codes: ['005930', '000660'],
+    kiwoomClient: {
+      fetchInvestorFlowChart: async () => [flowRow('20261209', 100, 200)],
+      fetchIntradayInvestorRanking: async () => new Map([['005930', 5000], ['000660', -300]]),
+    },
+    nowMs: THU_1000_KST,
+    minStreak: 3,
+    dbOverride: db,
+  });
+  const eff1 = getEffectiveInvestorStreak('005930', { nowMs: THU_1000_KST, dbOverride: db });
+  assert.equal(eff1.effectiveStreak, 3);
+  assert.equal(eff1.provisional, true);
+  assert.equal(eff1.provisionalSource, 'ka10063');
+
+  const effNegRank = getEffectiveInvestorStreak('000660', { nowMs: THU_1000_KST, dbOverride: db });
+  assert.equal(effNegRank.effectiveStreak, 2);
+  assert.equal(effNegRank.provisional, false);
+
+  // 2차: 15분 뒤 ka10060 오늘 행이 도착했는데 외국인이 순매도(-500)로 전환 -> stale ka10063 캐시 무효화
+  await refreshIntradayProvisional({
+    codes: ['005930'],
+    kiwoomClient: {
+      fetchInvestorFlowChart: async () => [flowRow('20261210', -500, 200), flowRow('20261209', 100, 200)],
+      fetchIntradayInvestorRanking: async () => new Map([['005930', 5000]]),
+    },
+    nowMs: THU_1000_KST + 15 * 60 * 1000,
+    minStreak: 3,
+    dbOverride: db,
+  });
+  const eff2 = getEffectiveInvestorStreak('005930', { nowMs: THU_1000_KST + 15 * 60 * 1000, dbOverride: db });
+  assert.equal(eff2.finalizedStreak, 2);
+  assert.equal(eff2.effectiveStreak, 2);
+  assert.equal(eff2.provisional, false);
+  assert.equal(eff2.provisionalSource, null);
+});
+
+test('IF-16. SQL NULL 금액은 0이 아닌 null 유지 & 90일 초과 DB에서도 과거 백테스트 as-of 정상 조회', () => {
+  resetFlows();
+  // 오늘 행의 foreign_net_amt가 NULL(NaN으로 저장)
+  saveInvestorFlows('005930', [
+    { trade_date: '20261210', foreign_net_amt: NaN, institution_net_amt: 200, individual_net_amt: 0, etc_corp_net_amt: 0 },
+    flowRow('20261209', 100, 200),
+  ], { nowMs: THU_1000_KST, dbOverride: db });
+  const eff = getEffectiveInvestorStreak('005930', { nowMs: THU_1000_KST, dbOverride: db });
+  assert.equal(eff.foreignTodayAmt, null);
+  assert.equal(eff.institutionTodayAmt, 200);
+  assert.equal(eff.effectiveStreak, 1);
+
+  // 100개 거래일 적재 후 95일 전 날짜 기준 as-of 조회
+  resetFlows();
+  const manyRows = [];
+  const start = Date.UTC(2026, 0, 1);
+  for (let i = 0; i < 100; i += 1) {
+    const d = new Date(start + i * 24 * 60 * 60 * 1000);
+    const ymd = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
+    manyRows.push(flowRow(ymd, 100, 200));
+  }
+  saveInvestorFlows('005930', manyRows, { nowMs: THU_1000_KST, dbOverride: db });
+  // 5번째 날짜(20260105) 기준 직전 4일(0101~0104) 연속 양매수 = 4
+  assert.equal(getInvestorStreakAsOf('005930', '20260105', { dbOverride: db }), 4);
+});
+
+test('IF-17. quant_algorithms null 결측치 가드: Number(null)===0 우회 차단 검증', () => {
+  const bot04 = db.prepare("SELECT * FROM bots WHERE bot_id = 'bot_04_macd_volume_surge'").get();
+  const bot09 = db.prepare("SELECT * FROM bots WHERE bot_id = 'bot_09_keltner_squeeze'").get();
+  const bot02 = db.prepare("SELECT * FROM bots WHERE bot_id = 'bot_02_inst_dual_momentum'").get();
+
+  // bot_04: prevMacdHistogram === null 이면 0으로 간주해 골든크로스 통과하면 안 됨
+  const resMacd = evaluatePureQuantAlgorithm(bot04, {
+    code: '005930', current_price: 105000, price: 105000, ma20: 100000, rsi14: 60, volume_ratio: 4.0,
+    macdLine: 500, signalLine: 300, macdHistogram: 200, prevMacdHistogram: null,
+  });
+  assert.equal(resMacd.shouldBuy, false);
+  assert.match(resMacd.reason, /데이터 없음/);
+
+  // bot_09: bbUpper === null 이면 0으로 간주해 상단 돌파 통과하면 안 됨
+  const resKeltner = evaluatePureQuantAlgorithm(bot09, {
+    code: '005930', current_price: 105000, price: 105000, ema20: 100000, atr: 1000, kcUpper: 101500,
+    bbUpper: null, wasSqueezed: true, macdHistogram: 100, volume_ratio: 2.0, rsi14: 60,
+  });
+  assert.equal(resKeltner.shouldBuy, false);
+  assert.match(resKeltner.reason, /볼린저 상단 데이터 없음/);
+
+  // bot_02: ret20d === null 이고 캔들도 없으면 차단, 캔들 20개 이상이면 캔들로 계산해 통과
+  const resDualBlocked = evaluatePureQuantAlgorithm(bot02, {
+    code: '005930', current_price: 105000, price: 105000, ma20: 100000, ma60: 98000,
+    ret20d: null, inst_net_buy_streak: 3, rsi14: 60,
+  });
+  assert.equal(resDualBlocked.shouldBuy, false);
+  assert.match(resDualBlocked.reason, /20일 수익률 데이터 없음/);
+
+  const candles20 = Array.from({ length: 20 }, (_, i) => ({
+    open: 98000 + i * 300, high: 99000 + i * 300, low: 97000 + i * 300, close: 98000 + i * 350, volume: 100000,
+  }));
+  const resDualFromCandles = evaluatePureQuantAlgorithm(bot02, {
+    code: '005930', current_price: 105000, price: 105000, ma20: 100000, ma60: 98000,
+    ret20d: undefined, candles: candles20, inst_net_buy_streak: 3, rsi14: 60,
+  });
+  assert.equal(resDualFromCandles.shouldBuy, true);
 });
