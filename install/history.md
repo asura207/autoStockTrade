@@ -21,6 +21,18 @@
 
 ## 🚀 버전별 상세 변경 내역 (Changelog)
 
+### [0.0.20] - 2026-12-11
+- **커밋 성격**: `refactor`
+- **커밋 메시지**: `refactor(trade,ai,llm): modularize trade_service, llm_decision_service, and ai_service into cohesive submodules with Facade compatibility (v0.0.20)`
+- **주요 내용**: 2단계 대형 소스파일 3종(`trade_service.mjs`, `llm_decision_service.mjs`, `ai_service.mjs`) 모듈 분리 리팩터링을 완료하고 기존 import 경로 100% 하위호환(Facade 패턴)을 유지했다.
+- **세부 변경사항**:
+  - **매매 서비스 분리 (`backend/services/trade_service.mjs`: 2,090줄 → 272줄)**: `backend/services/trade/` 하위 4개 모듈(`protected_order_gateway.mjs`, `manual_trade_executor.mjs`, `stats_aggregator.mjs`, `hybrid_evaluator.mjs`)로 분리.
+  - **LLM 판단 서비스 분리 (`backend/common/llm_decision_service.mjs`: 2,873줄 → 1,455줄)**: `backend/common/llm/` 하위 4개 모듈(`regime_normalizer.mjs`, `external_analyzers.mjs`, `circuit_breaker.mjs`, `market_analysis_runner.mjs`)로 분리.
+  - **AI 서비스 분리 (`backend/services/ai_service.mjs`: 2,963줄 → 1,009줄)**: `backend/services/ai/` 하위 5개 모듈(`constants.mjs`, `fact_collector.mjs`, `briefing_generator.mjs`, `ai_real_buy_executor.mjs`, `regime_gate.mjs`)로 분리.
+  - **검증**: `npm run build`(`/install` 동기화) 및 `npm test` **140/140 PASS** + QA 3종 전수 통과.
+
+---
+
 ### [0.0.19] - 2026-12-11
 - **커밋 성격**: `refactor`
 - **커밋 메시지**: `refactor(core): modularize db, kiwoom_client, and scheduler_service into cohesive submodules with Facade compatibility (v0.0.19)`
