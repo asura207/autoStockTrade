@@ -229,6 +229,7 @@ export class SchedulerService {
    */
   start() {
     if (this.timer || this.aiScheduleTimer) return;
+    this._stopped = false;
     console.log('[SchedulerService] 듀얼 트랙 스케줄러 시작 (7초 거래주기, ⚡30분 Gemini Flash 시황 & 🏛️60분 Gemini Pro 심층분석)');
 
     // 자정(00:00) 로그 일별 분할(yyyyMMdd) 및 7일 경과 로그 정리 스케줄 시작
@@ -347,8 +348,8 @@ export class SchedulerService {
         return;
       }
       const allCodes = TOP_KR_STOCKS.map((s) => s.code);
-      const existingRows = db.prepare('SELECT DISTINCT stock_code FROM investor_daily_flows').all();
-      const existingSet = new Set(existingRows.map((r) => String(r.stock_code)));
+      const existingRows = db.prepare('SELECT DISTINCT symbol FROM investor_daily_flows').all();
+      const existingSet = new Set(existingRows.map((r) => String(r.symbol)));
       const missingCodes = allCodes.filter((c) => !existingSet.has(c));
       if (missingCodes.length === 0) return;
 
@@ -557,7 +558,7 @@ export class SchedulerService {
    * 7) `finally`에서 틱 소요시간/연속 실패 메트릭 기록(5회 이상 연속 실패 시 경보) 및 락 해제
    */
   async runCycle() {
-    if (this.isRunningCycle || this.isTickRunning) return;
+    if (this._stopped || this.isRunningCycle || this.isTickRunning) return;
     this.isRunningCycle = true;
     this.isTickRunning = true;
     const tickStartedAt = Date.now();

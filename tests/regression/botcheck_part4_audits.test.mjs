@@ -515,7 +515,7 @@ test('10th Audit P0-1, P0-2, P0-3, P1-1..P1-5, P2-1..P2-3: 원장 단가/수량/
     tradeId: openedP01.tradeId,
     sellOrderNo: 'SELL_NVDA_P01',
     sellPrice: 200606,
-    sellQty: 0.010979,
+    sellQty: Number(afterFxTickPos.qty),
     sellAmount: 2202,
     feeAndTax: 10,
     profitKrw: 2202 - Number(afterFxTickPos.buy_amount) - 10,
@@ -917,16 +917,20 @@ test('Audit v0.0.15 regressions: ACCOUNT_MODE=VIRTUAL guard, synthetic indicator
     }
   }
 
-  // 2) enrichStockWithIndicators marks short/missing candles as isSyntheticCandles and evaluatePureQuantAlgorithm blocks them
-  const syntheticEnriched = enrichStockWithIndicators(
+  // 2) enrichStockWithIndicators marks short/missing candles as hasInsufficientData (no silent synthetic fallback) and evaluatePureQuantAlgorithm blocks them
+  const insufficientEnriched = enrichStockWithIndicators(
     { code: '005930', name: '삼성전자', market: 'KR', current_price: 70000, change_rate: 3.5 },
     []
   );
-  assert.equal(syntheticEnriched.isSyntheticCandles, true);
+  assert.equal(insufficientEnriched.hasInsufficientData, true);
+  assert.equal(insufficientEnriched.ma20, null);
+  const explicitSynthetic = { ...insufficientEnriched, isSyntheticCandles: true };
 
   for (const botId of ['bot_01_volatility_breakout', 'bot_06_envelope_sniper', 'bot_09_keltner_squeeze']) {
     const botRow = db.prepare('SELECT * FROM bots WHERE bot_id = ?').get(botId);
-    const resSynthetic = evaluatePureQuantAlgorithm(botRow, syntheticEnriched);
+    const resInsufficient = evaluatePureQuantAlgorithm(botRow, insufficientEnriched);
+    assert.equal(resInsufficient.shouldBuy, false, `${botId} must block insufficient candles`);
+    const resSynthetic = evaluatePureQuantAlgorithm(botRow, explicitSynthetic);
     assert.equal(resSynthetic.shouldBuy, false, `${botId} must block synthetic candles`);
     assert.ok(String(resSynthetic.reason || '').includes('합성 지표'));
 

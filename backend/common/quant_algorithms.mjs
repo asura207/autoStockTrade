@@ -128,9 +128,13 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
     return { shouldBuy: false, score: 0, reason: '필수 기술적 보조지표 누락 진입 차단' };
   }
 
+  if (stock.hasInsufficientData === true && !hasRealCandles) {
+    return { shouldBuy: false, score: 0, reason: '필수 기술적 보조지표 부족(hasInsufficientData) 진입 차단' };
+  }
   const cfg = parseBotConfig(bot);
   const changePct = finiteOr(stock.change_pct ?? stock.changeRate ?? stock.changePercent, 0);
-  const volumeRatio = finiteOr(stock.volume_ratio || stock.volumeRatio, 1.0);
+  const rawVolRatio = stock.volume_ratio ?? stock.volumeRatio;
+  const volumeRatio = rawVolRatio !== undefined && rawVolRatio !== null ? finiteOr(rawVolRatio, NaN) : NaN;
   // 시가가 누락된 경우 현재가와 등락률로 당일 시가를 역산해 근사
   const openPrice = finiteOr(stock.open || stock.openPrice, price * (1 - changePct / 100));
   const high = finiteOr(stock.high || stock.highPrice, price);
@@ -141,14 +145,14 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
   const highs = candles ? candles.map((c) => Number(c.high)).filter((v) => Number.isFinite(v) && v > 0) : null;
   const lows = candles ? candles.map((c) => Number(c.low)).filter((v) => Number.isFinite(v) && v > 0) : null;
 
-  const ma5 = finiteOr(stock.ma5, price);
-  const ma20 = finiteOr(stock.ma20, price);
+  const ma5 = stock.ma5 !== undefined && stock.ma5 !== null ? finiteOr(stock.ma5, NaN) : NaN;
+  const ma20 = stock.ma20 !== undefined && stock.ma20 !== null ? finiteOr(stock.ma20, NaN) : NaN;
   // MA60이 없으면 현재가*0.98로 추정하지 않는다. 없으면 NaN으로 두고,
   // 60일선을 쓰는 봇(bot_02, bot_10)은 NaN 비교로 자동 차단되거나 명시적으로 차단한다.
   const ma60 = stock.ma60 !== undefined && stock.ma60 !== null ? finiteOr(stock.ma60, NaN) : NaN;
-  const ema20 = finiteOr(stock.ema20, ma20);
-  const rsi = finiteOr(stock.rsi14, 50);
-  const prevRsi = finiteOr(stock.prevRsi14, rsi);
+  const ema20 = stock.ema20 !== undefined && stock.ema20 !== null ? finiteOr(stock.ema20, NaN) : ma20;
+  const rsi = stock.rsi14 !== undefined && stock.rsi14 !== null ? finiteOr(stock.rsi14, NaN) : NaN;
+  const prevRsi = stock.prevRsi14 !== undefined && stock.prevRsi14 !== null ? finiteOr(stock.prevRsi14, NaN) : rsi;
   // 전일 변동폭: 명시값이 없으면 직전 캔들(캔들이 있을 때만)로 계산한다.
   // 당일 고저폭이나 현재가*1.5%로 추정하지 않는다. 둘 다 없으면 NaN이고 bot_01이 차단한다.
   const prevRangeFromCandles = candles && candles.length >= 2
@@ -161,7 +165,7 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
   const atr = Math.max(0, finiteOr(stock.atr, Number.isFinite(prevRange) ? prevRange : 0));
   // ADX가 없으면 25(기준값과 동일)로 추정하지 않는다. 없으면 NaN이고 bot_05가 차단한다.
   const adx = stock.adx !== undefined && stock.adx !== null ? finiteOr(stock.adx, NaN) : NaN;
-  const vwap = finiteOr(stock.vwap, price);
+  const vwap = stock.vwap !== undefined && stock.vwap !== null ? finiteOr(stock.vwap, NaN) : NaN;
 
   // 공통 최소 거래대금(min_volume_krw) 유동성 필터 (국내 KRW 및 미국 USD 환산 공통 지원)
   const minVolumeKrw = finiteOr(bot?.min_volume_krw ?? cfg.min_volume_krw, 0);

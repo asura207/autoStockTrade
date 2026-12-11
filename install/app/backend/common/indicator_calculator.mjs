@@ -42,14 +42,14 @@ function safeFinite(val, fallback = 0) {
  * - 반환값: 최근 `period`개 유효 숫자의 평균값 (빈 배열이거나 유효 값이 없으면 `0`)
  */
 export function calcSMA(values, period) {
-  if (!Array.isArray(values) || values.length === 0) return 0;
+  if (!Array.isArray(values) || values.length === 0) return null;
   // 기간은 최소 1 이상의 정수로 정규화하여 음수/소수점/NaN 입력을 방어
   const p = Math.max(1, Math.floor(safeFinite(period, values.length)));
   // 배열 길이가 기간보다 짧으면 가용한 전체 데이터를 사용해 초기 구간에서도 0 반환을 방지
   const slice = (values.length < p ? values : values.slice(-p))
     .map((v) => Number(v))
     .filter((v) => Number.isFinite(v));
-  if (slice.length === 0) return 0;
+  if (slice.length === 0) return null;
   return slice.reduce((acc, v) => acc + v, 0) / slice.length;
 }
 
@@ -63,9 +63,9 @@ export function calcSMA(values, period) {
  * - 반환값: 시계열 전체를 순회해 산출한 최종 EMA 값 (유효 데이터가 없으면 `0`)
  */
 export function calcEMA(values, period) {
-  if (!Array.isArray(values) || values.length === 0) return 0;
+  if (!Array.isArray(values) || values.length === 0) return null;
   const clean = values.map((v) => Number(v)).filter((v) => Number.isFinite(v));
-  if (clean.length === 0) return 0;
+  if (clean.length === 0) return null;
   const p = Math.max(1, Math.floor(safeFinite(period, 1)));
   // 표준 EMA 평활 계수: k = 2 / (N + 1)
   const k = 2 / (p + 1);
@@ -74,7 +74,7 @@ export function calcEMA(values, period) {
   for (let i = 1; i < clean.length; i++) {
     ema = clean[i] * k + ema * (1 - k);
   }
-  return Number.isFinite(ema) ? ema : 0;
+  return Number.isFinite(ema) ? ema : null;
 }
 
 /**
@@ -134,9 +134,9 @@ export function calcStdDev(values, period, meanVal = null) {
  * - 반환값: 0~100 범위의 RSI 값 (데이터가 2개 미만이거나 변동이 전혀 없으면 중립값 `50`, 손실이 0이면 `100`)
  */
 export function calcWilderRSI(closes, period = 14) {
-  if (!Array.isArray(closes) || closes.length < 2) return 50;
+  if (!Array.isArray(closes) || closes.length < 2) return null;
   const clean = closes.map((v) => Number(v)).filter((v) => Number.isFinite(v));
-  if (clean.length < 2) return 50;
+  if (clean.length < 2) return null;
   const p = Math.max(1, Math.floor(safeFinite(period, 14)));
   // 데이터 길이가 기간(p) 이하인 초기 구간은 가용한 전체 등락폭의 단순 평균으로 근사 계산
   if (clean.length <= p) {
@@ -197,7 +197,7 @@ export function calcMACD(closes, fast = 12, slow = 26, signal = 9) {
   const s = Math.max(f + 1, Math.floor(safeFinite(slow, 26)));
   const sig = Math.max(1, Math.floor(safeFinite(signal, 9)));
   if (!Array.isArray(closes) || closes.length < 2) {
-    return { macdLine: 0, signalLine: 0, histogram: 0, prevHistogram: 0 };
+    return { macdLine: null, signalLine: null, histogram: null, prevHistogram: null };
   }
   const fastSeries = calcEMASeries(closes, f);
   const slowSeries = calcEMASeries(closes, s);
@@ -226,9 +226,7 @@ export function calcMACD(closes, fast = 12, slow = 26, signal = 9) {
  */
 export function calcATRAndADX(candles, atrPeriod = 10, adxPeriod = 14) {
   if (!Array.isArray(candles) || candles.length < 2) {
-    const last = candles?.[candles.length - 1] || {};
-    const fallbackTr = Math.max(1, safeFinite(last.high, 0) - safeFinite(last.low, 0));
-    return { atr: fallbackTr, adx: 25, plusDI: 20, minusDI: 20 };
+    return { atr: null, adx: null, plusDI: null, minusDI: null };
   }
 
   const trList = [];
@@ -303,16 +301,17 @@ export function calcStochRSI(closes, rsiPeriod = 14, stochPeriod = 14, kSmooth =
   const kS = Math.max(1, Math.floor(safeFinite(kSmooth, 3)));
   const dS = Math.max(1, Math.floor(safeFinite(dSmooth, 3)));
   if (!Array.isArray(closes) || closes.length < 4) {
-    return { stochK: 50, stochD: 50, prevStochK: 50, prevStochD: 50 };
+    return { stochK: null, stochD: null, prevStochK: null, prevStochD: null };
   }
   // 종가 배열 길이가 짧을 때는 유효 기간(effRP, effSP 등)을 동적으로 축소해 계산 실패를 방지
   const effRP = Math.min(rP, Math.max(2, closes.length - 2));
   const rsiSeries = [];
   for (let i = effRP + 1; i <= closes.length; i++) {
-    rsiSeries.push(calcWilderRSI(closes.slice(0, i), effRP));
+    const r = calcWilderRSI(closes.slice(0, i), effRP);
+    if (Number.isFinite(r)) rsiSeries.push(r);
   }
   if (rsiSeries.length === 0) {
-    return { stochK: 50, stochD: 50, prevStochK: 50, prevStochD: 50 };
+    return { stochK: null, stochD: null, prevStochK: null, prevStochD: null };
   }
   const effSP = Math.min(sP, rsiSeries.length);
   const rawK = [];
@@ -422,22 +421,88 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
   const price = Number.isFinite(rawPrice) && rawPrice > 0 ? rawPrice : 0;
   const changePct = safeFinite(safeStock.change_pct ?? safeStock.changeRate ?? safeStock.changePercent, 0);
 
-  // 캔들이 부족할 경우 Synthetic Candles로 자동 보강하여 지표 무결성 확보
+  // 캔들이 20봉 미만이면 합성 캔들로 자동 대체하지 않고 데이터 부족(fail-closed) 상태로 반환
   const validInputCandles = Array.isArray(candles)
     ? candles.filter((c) => c && Number.isFinite(Number(c.close)) && Number(c.close) > 0)
     : [];
-  const usedSyntheticCandles = validInputCandles.length < 20;
-  const candleList = !usedSyntheticCandles
-    ? validInputCandles.map((c) => {
-        const cl = Number(c.close);
-        const op = Number.isFinite(Number(c.open)) && Number(c.open) > 0 ? Number(c.open) : cl;
-        // 고가는 시가/종가 이상, 저가는 시가/종가 이하가 되도록 OHLC 정합성 보정
-        const hi = Number.isFinite(Number(c.high)) && Number(c.high) > 0 ? Math.max(Number(c.high), op, cl) : Math.max(op, cl);
-        const lo = Number.isFinite(Number(c.low)) && Number(c.low) > 0 ? Math.min(Number(c.low), op, cl) : Math.min(op, cl);
-        const vol = Number.isFinite(Number(c.volume)) && Number(c.volume) > 0 ? Number(c.volume) : 1;
-        return { ...c, open: op, high: hi, low: lo, close: cl, volume: vol };
-      })
-    : generateSyntheticCandles(price > 0 ? price : 10000, changePct, 60);
+  const hasExplicitVwapEarly = safeStock.vwap !== undefined && safeStock.vwap !== null && Number.isFinite(Number(safeStock.vwap)) && Number(safeStock.vwap) > 0;
+  if (validInputCandles.length < 20) {
+    const missing = [
+      'candles_lt_20', 'ma5', 'ma20', 'ma60', 'ema20', 'std20', 'bbUpper', 'bbLower',
+      'kcUpper', 'kcLower', 'rsi14', 'prevRsi14', 'macdLine', 'signalLine',
+      'macdHistogram', 'prevMacdHistogram', 'atr', 'atr_pct', 'adx', 'plusDI', 'minusDI',
+      'supertrendUpper', 'tenkan', 'kijun', 'cloudTop', 'cloudBottom',
+      'senkouSpanA', 'senkouSpanB', 'stochK', 'stochD', 'prevStochK', 'prevStochD',
+      'volume_ratio', 'prev_range', 'ret20d',
+    ];
+    if (!hasExplicitVwapEarly) missing.push('vwap');
+    const curVol = safeFinite(safeStock.volume, 0);
+    return {
+      ...safeStock,
+      isSyntheticCandles: Boolean(safeStock.isSyntheticCandles),
+      isVwapApproximate: !hasExplicitVwapEarly,
+      candleCount: validInputCandles.length,
+      missingIndicators: missing,
+      hasInsufficientData: true,
+      candles: validInputCandles,
+      current_price: price,
+      price,
+      change_pct: changePct,
+      volume: curVol,
+      volumeKrw: safeFinite(
+        safeStock.volumeKrw ?? safeStock.trading_value_krw ?? safeStock.tradingValueKrw,
+        Math.round(price * curVol)
+      ),
+      ma5: null,
+      ma20: null,
+      ma60: null,
+      ema20: null,
+      std20: null,
+      bbUpper: null,
+      bbLower: null,
+      kcUpper: null,
+      kcLower: null,
+      wasSqueezed: false,
+      rsi14: null,
+      prevRsi14: null,
+      macdLine: null,
+      signalLine: null,
+      macdHistogram: null,
+      prevMacdHistogram: null,
+      atr: null,
+      atr_pct: null,
+      atrPct: null,
+      adx: null,
+      plusDI: null,
+      minusDI: null,
+      supertrendUpper: null,
+      tenkan: null,
+      kijun: null,
+      cloudTop: null,
+      cloudBottom: null,
+      senkouSpanA: null,
+      senkouSpanB: null,
+      stochK: null,
+      stochD: null,
+      prevStochK: null,
+      prevStochD: null,
+      volume_ratio: Number.isFinite(Number(safeStock.volume_ratio)) && Number(safeStock.volume_ratio) > 0 ? Number(safeStock.volume_ratio) : null,
+      vwap: hasExplicitVwapEarly ? Number(safeStock.vwap) : null,
+      prev_range: Number.isFinite(Number(safeStock.prev_range)) && Number(safeStock.prev_range) > 0 ? Number(safeStock.prev_range) : null,
+      ret20d: null,
+    };
+  }
+
+  const usedSyntheticCandles = Boolean(safeStock.isSyntheticCandles);
+  const candleList = validInputCandles.map((c) => {
+    const cl = Number(c.close);
+    const op = Number.isFinite(Number(c.open)) && Number(c.open) > 0 ? Number(c.open) : cl;
+    // 고가는 시가/종가 이상, 저가는 시가/종가 이하가 되도록 OHLC 정합성 보정
+    const hi = Number.isFinite(Number(c.high)) && Number(c.high) > 0 ? Math.max(Number(c.high), op, cl) : Math.max(op, cl);
+    const lo = Number.isFinite(Number(c.low)) && Number(c.low) > 0 ? Math.min(Number(c.low), op, cl) : Math.min(op, cl);
+    const vol = Number.isFinite(Number(c.volume)) && Number(c.volume) > 0 ? Number(c.volume) : 1;
+    return { ...c, open: op, high: hi, low: lo, close: cl, volume: vol };
+  });
 
   const closes = candleList.map((c) => c.close);
   const highs = candleList.map((c) => c.high);
@@ -567,38 +632,38 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
     ma5: ma5 !== null && Number.isFinite(ma5) ? ma5 : null,
     ma20: ma20 !== null && Number.isFinite(ma20) ? ma20 : null,
     ma60: ma60 !== null && Number.isFinite(ma60) ? ma60 : null,
-    ema20: safeFinite(ema20, effectivePrice),
-    std20: safeFinite(std20, 0),
+    ema20: Number.isFinite(ema20) ? ema20 : null,
+    std20: Number.isFinite(std20) ? std20 : null,
     bbUpper: bbUpper !== null && Number.isFinite(bbUpper) ? bbUpper : null,
     bbLower: bbLower !== null && Number.isFinite(bbLower) ? bbLower : null,
-    kcUpper: safeFinite(kcUpper, effectivePrice),
-    kcLower: safeFinite(kcLower, effectivePrice),
+    kcUpper: Number.isFinite(kcUpper) ? kcUpper : null,
+    kcLower: Number.isFinite(kcLower) ? kcLower : null,
     wasSqueezed,
-    rsi14: safeFinite(rsi14, 50),
-    prevRsi14: safeFinite(prevRsi14, 50),
-    macdLine: safeFinite(macd.macdLine, 0),
-    signalLine: safeFinite(macd.signalLine, 0),
-    macdHistogram: safeFinite(macd.histogram, 0),
-    prevMacdHistogram: safeFinite(macd.prevHistogram, 0),
-    atr: safeFinite(atr, 1),
-    atr_pct: atrPct,
-    atrPct,
-    adx: safeFinite(adx, 20),
-    plusDI: safeFinite(plusDI, 20),
-    minusDI: safeFinite(minusDI, 20),
-    supertrendUpper: supertrendUpper !== null && Number.isFinite(supertrendUpper) ? supertrendUpper : effectivePrice,
-    tenkan: safeFinite(tenkan, effectivePrice),
-    kijun: safeFinite(kijun, effectivePrice),
-    cloudTop: safeFinite(cloudTop, effectivePrice),
-    cloudBottom: safeFinite(cloudBottom, effectivePrice),
-    senkouSpanA: safeFinite(senkouSpanA, effectivePrice),
-    senkouSpanB: safeFinite(senkouSpanB, effectivePrice),
-    stochK: safeFinite(stochRsi.stochK, 50),
-    stochD: safeFinite(stochRsi.stochD, 50),
-    prevStochK: safeFinite(stochRsi.prevStochK, 50),
-    prevStochD: safeFinite(stochRsi.prevStochD, 50),
+    rsi14: Number.isFinite(rsi14) ? rsi14 : null,
+    prevRsi14: Number.isFinite(prevRsi14) ? prevRsi14 : null,
+    macdLine: Number.isFinite(macd.macdLine) ? macd.macdLine : null,
+    signalLine: Number.isFinite(macd.signalLine) ? macd.signalLine : null,
+    macdHistogram: Number.isFinite(macd.histogram) ? macd.histogram : null,
+    prevMacdHistogram: Number.isFinite(macd.prevHistogram) ? macd.prevHistogram : null,
+    atr: Number.isFinite(atr) ? atr : null,
+    atr_pct: Number.isFinite(atrPct) ? atrPct : null,
+    atrPct: Number.isFinite(atrPct) ? atrPct : null,
+    adx: Number.isFinite(adx) ? adx : null,
+    plusDI: Number.isFinite(plusDI) ? plusDI : null,
+    minusDI: Number.isFinite(minusDI) ? minusDI : null,
+    supertrendUpper: supertrendUpper !== null && Number.isFinite(supertrendUpper) ? supertrendUpper : null,
+    tenkan: Number.isFinite(tenkan) ? tenkan : null,
+    kijun: Number.isFinite(kijun) ? kijun : null,
+    cloudTop: Number.isFinite(cloudTop) ? cloudTop : null,
+    cloudBottom: Number.isFinite(cloudBottom) ? cloudBottom : null,
+    senkouSpanA: Number.isFinite(senkouSpanA) ? senkouSpanA : null,
+    senkouSpanB: Number.isFinite(senkouSpanB) ? senkouSpanB : null,
+    stochK: Number.isFinite(stochRsi.stochK) ? stochRsi.stochK : null,
+    stochD: Number.isFinite(stochRsi.stochD) ? stochRsi.stochD : null,
+    prevStochK: Number.isFinite(stochRsi.prevStochK) ? stochRsi.prevStochK : null,
+    prevStochD: Number.isFinite(stochRsi.prevStochD) ? stochRsi.prevStochD : null,
     volume_ratio: Number.isFinite(existingVolRatio) && existingVolRatio > 0 ? existingVolRatio : volumeRatio,
-    vwap,
+    vwap: hasExplicitVwap ? Number(safeStock.vwap) : (todayTypicalPrice > 0 ? todayTypicalPrice : null),
     prev_range: Number.isFinite(existingPrevRange) && existingPrevRange > 0 ? existingPrevRange : prevRange,
     ret20d
   };

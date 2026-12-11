@@ -216,3 +216,208 @@ test('6. 스케줄러 start/stop 및 주간 로테이션·배당 윈도우 경�
   });
   assert.equal(divCatch.executed, true);
 });
+
+test('7. [0-1] FastReplay 회귀: 매수 시그널 발생 시 candleMap 미정의 오류 없이 정상 완주', async () => {
+  const { VirtualPaperTradingEngine } = await import('../backend/common/virtual_engine.mjs');
+  // 95봉 현실적 파동 + 거래량 급증 돌파 캔들 주입 (최소 1개 이상 매수 시그널 유도하여 line 912 경로 실검증)
+  const makeTrendCandles = (base) => {
+    const arr = [];
+    let p = base;
+    for (let i = 0; i < 95; i++) {
+      const isSurge = i >= 65 && i % 4 === 0;
+      const delta = isSurge ? 0.032 : (i % 3 === 0 ? -0.012 : 0.008);
+      const open = Math.round(p);
+      p = Math.max(1000, Math.round(p * (1 + delta)));
+      const high = Math.max(open, p) + Math.round(p * 0.008);
+      const low = Math.min(open, p) - Math.round(p * 0.006);
+      arr.push({
+        date: `2026${String(Math.floor(i / 28) + 8).padStart(2, '0')}${String((i % 28) + 1).padStart(2, '0')}`,
+        open,
+        high,
+        low,
+        close: p,
+        volume: isSurge ? 18000000 : 2500000,
+      });
+    }
+    return arr;
+  };
+  const mockKiwoom = {
+    getDailyCandles: async () => makeTrendCandles(50000),
+  };
+  const engine = new VirtualPaperTradingEngine(getDb, mockKiwoom);
+  const res = await engine.runFastReplayTest(10000000);
+  assert.ok(res && Array.isArray(res.leaderboard) && res.leaderboard.length === 11);
+  const totalTrades = res.leaderboard.reduce((s, r) => s + Number(r.totalTrades || 0), 0);
+  assert.ok(totalTrades >= 1, `최소 1건 이상 매수·청산이 발생해야 합니다 (실제=${totalTrades})`);
+});
+
+test('8. [0-3 & 1-10] POST /api/system/settings 가드 정상값 DB 저장 + importBackup 가드 우회(-100) 차단', async () => {
+  resetAuthSessionStateForTest();
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES ('gate_passcode', ?, ?)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+  `).run(hashGatePasscode('guard-save-pass'), nowIso);
+
+  const router = new Router({ newsService: null });
+  const server = http.createServer((req, res) => router.handleRequest(req, res));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const loginResp = await fetch(`${baseUrl}/api/auth/gate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'guard-save-pass' }),
+    });
+    assert.equal(loginResp.status, 200);
+    const cookieHeader = (loginResp.headers.get('set-cookie') || '').split(';')[0];
+
+    const saveResp = await fetch(`${baseUrl}/api/system/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({
+        settings: {
+          guard_daily_loss_limit_pct: -4.5,
+          guard_normal_exit_cooldown_min: 15,
+          guard_stoploss_ban_same_day: true,
+          guard_auto_reset_next_day: false,
+          guard_us_extended_limit_timeout_sec: 45,
+        },
+      }),
+    });
+    assert.equal(saveResp.status, 200);
+    assert.equal(db.prepare("SELECT value FROM system_settings WHERE key = 'guard_daily_loss_limit_pct'").get()?.value, '-4.5');
+    assert.equal(db.prepare("SELECT value FROM system_settings WHERE key = 'guard_normal_exit_cooldown_min'").get()?.value, '15');
+    assert.equal(db.prepare("SELECT value FROM system_settings WHERE key = 'guard_stoploss_ban_same_day'").get()?.value, 'true');
+    assert.equal(db.prepare("SELECT value FROM system_settings WHERE key = 'guard_auto_reset_next_day'").get()?.value, 'false');
+    assert.equal(db.prepare("SELECT value FROM system_settings WHERE key = 'guard_us_extended_limit_timeout_sec'").get()?.value, '45');
+
+    // [1-10] importBackup 가드 무력화(-100) 거부
+    const badBackupResp = await fetch(`${baseUrl}/api/backup/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({
+        system_settings: [{ key: 'guard_daily_loss_limit_pct', value: '-100' }],
+        bots: [],
+      }),
+    });
+    assert.equal(badBackupResp.status, 400);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('9. [1-1 & 1-4] 지표 fail-open 제거(null 차단) 및 슬리피지 이탈 가드 검증', async () => {
+  const {
+    calcSMA, calcEMA, calcWilderRSI, calcMACD, calcATRAndADX, calcStochRSI,
+  } = await import('../backend/common/indicator_calculator.mjs');
+  const { evaluatePureQuantAlgorithm } = await import('../backend/common/quant_algorithms.mjs');
+  const { validateOrderPriceDeviation } = await import('../backend/common/pre_trade_guard.mjs');
+
+  assert.equal(calcSMA([], 20), null);
+  assert.equal(calcEMA([], 20), null);
+  assert.equal(calcWilderRSI([70000], 14), null);
+  assert.equal(calcMACD([70000]).macdLine, null);
+  assert.equal(calcATRAndADX([]).adx, null);
+  assert.equal(calcStochRSI([1, 2, 3]).stochK, null);
+
+  const enrichedEmpty = enrichStockWithIndicators({ code: '005930', current_price: 70000 }, []);
+  assert.equal(enrichedEmpty.hasInsufficientData, true);
+  assert.equal(enrichedEmpty.ma20, null);
+  assert.equal(enrichedEmpty.rsi14, null);
+  const bot = getDb().prepare("SELECT * FROM bots WHERE bot_id = 'bot_01_volatility_breakout'").get();
+  const sig = evaluatePureQuantAlgorithm(bot, enrichedEmpty);
+  assert.equal(sig.shouldBuy, false);
+
+  // [1-4] 슬리피지 이탈 가드
+  const mktFail = validateOrderPriceDeviation({ side: 'BUY', orderType: 'MARKET', referencePrice: 100000, executionPrice: 105000, maxMarketDeviationPct: 3.0 });
+  assert.equal(mktFail.allowed, false);
+  assert.equal(mktFail.code, 'MARKET_SLIPPAGE_EXCEEDED');
+
+  const limFail = validateOrderPriceDeviation({ side: 'BUY', orderType: 'LIMIT', referencePrice: 100000, limitPrice: 100000, executionPrice: 101500, maxLimitDeviationPct: 0.5 });
+  assert.equal(limFail.allowed, false);
+  assert.equal(limFail.code, 'LIMIT_EXECUTION_SLIPPAGE');
+});
+
+test('10. [1-5] KiwoomClient requestKiwoomTr 공용 헬퍼가 ka10001/ka10060/ka10063에서 실제 호출됨', async () => {
+  const { KiwoomClient } = await import('../backend/common/kiwoom_client.mjs');
+  const client = new KiwoomClient();
+  const calledApis = [];
+  client.loadConfig = () => ({ app_key: 'k', app_secret: 's', base_url: 'https://mock.kiwoom', is_mock: false });
+  client.getAccessToken = async () => 'mock-token';
+  client.requestKiwoomTr = async (endpoint, apiId) => {
+    calledApis.push(apiId);
+    if (apiId === 'ka10001') {
+      return { resp: { ok: true, headers: new Headers() }, data: { cur_prc: '75000', open_pric: '74000', high_pric: '76000', low_pric: '73500', trde_qty: '1000000', flu_rt: '1.2', stk_nm: '삼성전자' }, returnCode: 0, isMock: false };
+    }
+    if (apiId === 'ka10060') {
+      return { resp: { ok: true, headers: new Headers() }, data: { stk_invsr_orgn_chart: [{ dt: '20261211', frgnr_invsr: '100', orgn: '200' }] }, returnCode: 0, isMock: false };
+    }
+    if (apiId === 'ka10063') {
+      return { resp: { ok: true, headers: new Headers() }, data: { opmr_invsr_trde: [{ stk_cd: '005930', netprps_amt: '500' }] }, returnCode: 0, isMock: false };
+    }
+    return { resp: { ok: false, headers: new Headers() }, data: {}, returnCode: -1, isMock: false };
+  };
+
+  const p = await client.getCurrentPrice('005930');
+  assert.equal(p.currentPrice, 75000);
+  const f = await client.fetchInvestorFlowChart('005930', { maxPages: 1 });
+  assert.ok(Array.isArray(f) && f.length === 1);
+  const r = await client.fetchIntradayInvestorRanking();
+  assert.equal(r.get('005930'), 500);
+  assert.deepEqual(calledApis, ['ka10001', 'ka10060', 'ka10063']);
+});
+
+test('11. [1-11] pg_sync.mjs 복합키 백업(ohlcv_candles, investor_daily_flows) 정상 동기화', async () => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { syncPgToSqliteBackup } = await import('../backend/db/pg_sync.mjs');
+
+  const tmpDbPath = path.join(os.tmpdir(), `pg_sync_composite_${Date.now()}.db`);
+  try {
+    const res = await syncPgToSqliteBackup({
+      sqlitePath: tmpDbPath,
+      pgQueryFn: async (sql, table) => {
+        if (table === 'ohlcv_candles') {
+          return [{
+            symbol: '005930', timeframe: '1d', candle_date: '2026-12-11',
+            open: 74000, high: 75500, low: 73500, close: 75000, volume: 12000000,
+            updated_at: '2026-12-11T06:00:00.000Z',
+          }];
+        }
+        if (table === 'investor_daily_flows') {
+          return [{
+            symbol: '005930', trade_date: '2026-12-11',
+            foreign_net_amt: 1000, institution_net_amt: 2000,
+            individual_net_amt: -3000, etc_corp_net_amt: 0,
+            is_finalized: 1, source: 'ka10060', updated_at: '2026-12-11T06:00:00.000Z',
+          }];
+        }
+        return [];
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.syncedCounts.ohlcv_candles, 1);
+    assert.equal(res.syncedCounts.investor_daily_flows, 1);
+
+    const checkDb = new DatabaseSync(tmpDbPath);
+    try {
+      const cRow = checkDb.prepare("SELECT close FROM ohlcv_candles WHERE symbol = '005930' AND timeframe = '1d' AND candle_date = '2026-12-11'").get();
+      const fRow = checkDb.prepare("SELECT foreign_net_amt FROM investor_daily_flows WHERE symbol = '005930' AND trade_date = '2026-12-11'").get();
+      assert.equal(Number(cRow?.close), 75000);
+      assert.equal(Number(fRow?.foreign_net_amt), 1000);
+    } finally {
+      checkDb.close();
+    }
+  } finally {
+    try { fs.rmSync(tmpDbPath, { force: true }); } catch (_) {}
+    try { fs.rmSync(`${tmpDbPath}-wal`, { force: true }); } catch (_) {}
+    try { fs.rmSync(`${tmpDbPath}-shm`, { force: true }); } catch (_) {}
+  }
+});

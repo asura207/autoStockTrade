@@ -467,7 +467,7 @@ test('6. Real Routing & Micro Account: 900원($1 미만) 차단/안내, 2,000원
   tossClient.getMinFractionalOrderBudgetKrw = async () => 1345;
   pythonBridge.executeOrder = async (req) => {
     executedCalls.push(req);
-    return { success: true, orderId: `MOCK_ORD_${executedCalls.length}` };
+    return { success: true, orderId: `MOCK_ORD_${executedCalls.length}`, filledQty: Number(req.quantity || req.qty || 0.004483), executionPrice: 300000 };
   };
 
   try {
@@ -1043,7 +1043,7 @@ test('12. 실전 봇 대기 상태(real_status_msg) 실시간 갱신: 레짐 방
   try {
     tossClient.getMinFractionalOrderBudgetKrw = async () => 1345;
     tossClient.getExchangeRate = async () => 1345;
-    pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_STATUS_TEST' });
+    pythonBridge.executeOrder = async (req) => ({ success: true, orderId: 'TORD_STATUS_TEST', filledQty: req?.qty || 0.006725, executionPrice: 200000 });
 
     // 11-1) BEARISH_DEFENSE 약세장 + 진입 시그널 없음 -> 기존 '선출' 및 만료 예약대기 문구가 실시간 대기 사유로 갱신
     db.prepare(`

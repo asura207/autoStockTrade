@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -258,6 +259,41 @@ for (const d of cleanDirs) {
     fs.writeFileSync(path.join(d, '.gitkeep'), '', 'utf8');
   }
 }
+
+// 최종 무결성 검증: 루트 backend/ vs install/app/backend/ 파일 수·해시·버전 대조
+function collectFileHashes(baseDir, excludePatterns = []) {
+  const result = new Map();
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (excludePatterns.some((p) => (p instanceof RegExp ? p.test(entry.name) : entry.name === p))) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else {
+        const rel = path.relative(baseDir, full);
+        const hash = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+        result.set(rel, hash);
+      }
+    }
+  }
+  walk(baseDir);
+  return result;
+}
+const rootBackendHashes = collectFileHashes(path.join(PROJECT_ROOT, 'backend'), ['__pycache__', '.git', /\.pyc$/, 'node_modules']);
+const installBackendHashes = collectFileHashes(path.join(INSTALL_DIR, 'app', 'backend'), ['__pycache__', '.git', /\.pyc$/, 'node_modules']);
+if (rootBackendHashes.size !== installBackendHashes.size) {
+  throw new Error(`[build_installer] backend 파일 수 불일치: root=${rootBackendHashes.size}, install=${installBackendHashes.size}`);
+}
+for (const [rel, hash] of rootBackendHashes.entries()) {
+  if (installBackendHashes.get(rel) !== hash) {
+    throw new Error(`[build_installer] backend 파일 해시 불일치: ${rel}`);
+  }
+}
+const rootVer = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'version.json'), 'utf8')).version;
+const instVer = JSON.parse(fs.readFileSync(path.join(INSTALL_DIR, 'app', 'version.json'), 'utf8')).version;
+if (rootVer !== instVer) {
+  throw new Error(`[build_installer] version.json 불일치: root=${rootVer}, install=${instVer}`);
+}
+console.log(`\n✅ 무결성 검증 통과: backend ${rootBackendHashes.size}개 파일 SHA-256 일치, 버전 v${rootVer} 동기화 확인`);
 
 // 최종 무결성 검증 및 리포트
 console.log('\n========================================================');

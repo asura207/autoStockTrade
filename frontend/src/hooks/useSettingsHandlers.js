@@ -1,6 +1,9 @@
 import { api } from "../services/api";
 
 export function useSettingsHandlers({
+  bots,
+  botRatios,
+  setBots,
   budgetSettings,
   setModalInfo,
   setPurchasePriority,
@@ -242,6 +245,15 @@ export function useSettingsHandlers({
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
+
+    if (!String(file.name || '').toLowerCase().endsWith('.json')) {
+      setModalInfo({ title: '파일 형식 오류', message: '백업 복원은 .json 파일만 업로드할 수 있습니다.', type: 'error' });
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setModalInfo({ title: '파일 크기 초과', message: '백업 파일 크기는 최대 10MB까지 지원합니다.', type: 'error' });
+      return;
+    }
 
     try {
       const reader = new FileReader();

@@ -68,6 +68,9 @@ const ALLOWED_SYSTEM_SETTING_KEYS = new Set([
   'guard_normal_exit_cooldown_min',
   'guard_max_consecutive_errors',
   'guard_auto_reset_next_day',
+  'guard_us_extended_limit_timeout_sec',
+  'guard_us_extended_hours_enabled',
+  'guard_us_day_market_enabled',
 ]);
 
 /**
@@ -258,52 +261,70 @@ export class SettingsController {
 
       // guard_* 키는 saveGuardSettings와 동일한 범위 검증을 강제 (가드 우회 차단)
       const guardPatch = {};
-      const guardKeyMap = {
-        guard_max_single_order_krw: 'maxSingleOrderKrw',
-        guard_max_daily_real_orders: 'maxDailyRealOrders',
-        guard_daily_loss_limit_pct: 'dailyLossLimitPct',
-        guard_max_consecutive_errors: 'maxConsecutiveErrors',
-        guard_stoploss_cooldown_min: 'stopLossCooldownMin',
-        guard_us_extended_limit_timeout_sec: 'usExtendedLimitTimeoutSec',
-        guard_us_extended_hours_enabled: 'usExtendedHoursEnabled',
-        guard_us_day_market_enabled: 'usDayMarketEnabled',
-      };
+      const GUARD_CORE_KEYS = new Set([
+        'guard_max_single_order_krw',
+        'guard_max_daily_real_orders',
+        'guard_daily_loss_limit_pct',
+        'guard_max_consecutive_errors',
+        'guard_stoploss_cooldown_min',
+        'guard_normal_exit_cooldown_min',
+        'guard_stoploss_ban_same_day',
+        'guard_auto_reset_next_day',
+      ]);
+      const GUARD_BOOL_KEYS = new Set([
+        'guard_stoploss_ban_same_day',
+        'guard_auto_reset_next_day',
+        'guard_us_extended_hours_enabled',
+        'guard_us_day_market_enabled',
+      ]);
       for (const [k, v] of Object.entries(body.settings)) {
-        if (k in guardKeyMap) {
-          if (k === 'guard_us_extended_hours_enabled' || k === 'guard_us_day_market_enabled') {
-            guardPatch[guardKeyMap[k]] = String(v).toLowerCase() === 'true' || v === true;
-          } else {
-            const num = Number(v);
-            if (!Number.isFinite(num)) {
-              return sendError(res, 400, `가드 설정(${k})은 유한한 숫자여야 합니다.`);
-            }
-            if (k === 'guard_max_single_order_krw' && (num < 10000 || num > 1000000000)) {
-              return sendError(res, 400, 'guard_max_single_order_krw 범위(10,000~1,000,000,000)를 벗어났습니다.');
-            }
-            if (k === 'guard_max_daily_real_orders' && (num < 1 || num > 500)) {
-              return sendError(res, 400, 'guard_max_daily_real_orders 범위(1~500)를 벗어났습니다.');
-            }
-            if (k === 'guard_daily_loss_limit_pct' && (num > -0.5 || num < -50)) {
-              return sendError(res, 400, 'guard_daily_loss_limit_pct 범위(-50 ~ -0.5)를 벗어났습니다.');
-            }
-            if (k === 'guard_max_consecutive_errors' && (num < 1 || num > 20)) {
-              return sendError(res, 400, 'guard_max_consecutive_errors 범위(1~20)를 벗어났습니다.');
-            }
-            if (k === 'guard_stoploss_cooldown_min' && (num < 1 || num > 1440)) {
-              return sendError(res, 400, 'guard_stoploss_cooldown_min 범위(1~1440)를 벗어났습니다.');
-            }
-            if (k === 'guard_us_extended_limit_timeout_sec' && (num < 5 || num > 240)) {
-              return sendError(res, 400, 'guard_us_extended_limit_timeout_sec 범위(5~240)를 벗어났습니다.');
-            }
-            guardPatch[guardKeyMap[k]] = num;
+        if (GUARD_BOOL_KEYS.has(k)) {
+          const s = String(v).toLowerCase();
+          if (v !== true && v !== false && s !== 'true' && s !== 'false') {
+            return sendError(res, 400, `가드 설정(${k})은 true 또는 false여야 합니다.`);
           }
+          if (GUARD_CORE_KEYS.has(k)) {
+            guardPatch[k] = v === true || s === 'true';
+          }
+          continue;
+        }
+        if (GUARD_CORE_KEYS.has(k) || k === 'guard_us_extended_limit_timeout_sec') {
+          const num = Number(v);
+          if (!Number.isFinite(num)) {
+            return sendError(res, 400, `가드 설정(${k})은 유한한 숫자여야 합니다.`);
+          }
+          if (k === 'guard_max_single_order_krw' && (num < 10000 || num > 1000000000)) {
+            return sendError(res, 400, 'guard_max_single_order_krw 범위(10,000~1,000,000,000)를 벗어났습니다.');
+          }
+          if (k === 'guard_max_daily_real_orders' && (num < 1 || num > 500)) {
+            return sendError(res, 400, 'guard_max_daily_real_orders 범위(1~500)를 벗어났습니다.');
+          }
+          if (k === 'guard_daily_loss_limit_pct' && (num > -0.5 || num < -50)) {
+            return sendError(res, 400, 'guard_daily_loss_limit_pct 범위(-50 ~ -0.5)를 벗어났습니다.');
+          }
+          if (k === 'guard_max_consecutive_errors' && (num < 1 || num > 20)) {
+            return sendError(res, 400, 'guard_max_consecutive_errors 범위(1~20)를 벗어났습니다.');
+          }
+          if (k === 'guard_stoploss_cooldown_min' && (num < 1 || num > 1440)) {
+            return sendError(res, 400, 'guard_stoploss_cooldown_min 범위(1~1440)를 벗어났습니다.');
+          }
+          if (k === 'guard_normal_exit_cooldown_min' && (num < 0 || num > 240)) {
+            return sendError(res, 400, 'guard_normal_exit_cooldown_min 범위(0~240)를 벗어났습니다.');
+          }
+          if (k === 'guard_us_extended_limit_timeout_sec' && (num < 5 || num > 240)) {
+            return sendError(res, 400, 'guard_us_extended_limit_timeout_sec 범위(5~240)를 벗어났습니다.');
+          }
+          if (GUARD_CORE_KEYS.has(k)) {
+            guardPatch[k] = num;
+          }
+          continue;
         }
         if (k === 'daily_loss_limit_pct') {
           const num = Number(v);
           if (!Number.isFinite(num) || num > -0.5 || num < -50) {
             return sendError(res, 400, 'daily_loss_limit_pct 범위(-50 ~ -0.5)를 벗어났습니다.');
           }
-          guardPatch.dailyLossLimitPct = num;
+          guardPatch.guard_daily_loss_limit_pct = num;
         }
         if (k === 'total_capital' || k === 'real_total_budget') {
           const num = Number(v);
@@ -314,7 +335,7 @@ export class SettingsController {
       }
 
       if (Object.keys(guardPatch).length > 0) {
-        saveGuardSettings(db, guardPatch, nowIso);
+        saveGuardSettings(guardPatch, db);
       }
 
       const stmt = db.prepare(`
@@ -323,7 +344,7 @@ export class SettingsController {
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
       `);
       for (const [k, v] of Object.entries(body.settings)) {
-        if (k in guardKeyMap || k === 'daily_loss_limit_pct') continue;
+        if (GUARD_CORE_KEYS.has(k) || k === 'daily_loss_limit_pct') continue;
         if (k === 'gate_passcode') {
           const hashed = hashGatePasscode(String(v).trim());
           stmt.run(k, hashed, nowIso);
@@ -611,8 +632,73 @@ export class SettingsController {
   static async importBackup(req, res) {
     const db = getDb();
     const data = await parseJsonBody(req);
-    if (!data || !data.bots || !data.system_settings) {
+    if (!data || !Array.isArray(data.bots) || !Array.isArray(data.system_settings)) {
       return sendError(res, 400, '올바른 백업 JSON 형식이 아닙니다.');
+    }
+
+    // [1-10] 백업 복원 사전 검증: 가드 우회 값(-100 등), 비정상 TP/SL, 손상된 config_json 차단
+    for (const s of data.system_settings) {
+      if (!s || !s.key || s.key === 'gate_passcode' || !ALLOWED_SYSTEM_SETTING_KEYS.has(s.key)) continue;
+      const k = s.key;
+      const v = s.value;
+      if (k === 'guard_daily_loss_limit_pct' || k === 'daily_loss_limit_pct') {
+        const num = Number(v);
+        if (!Number.isFinite(num) || num > -0.5 || num < -50) {
+          return sendError(res, 400, `백업 내 ${k}(${v})가 허용 범위(-50 ~ -0.5)를 벗어났습니다.`);
+        }
+      } else if (k === 'guard_max_single_order_krw') {
+        const num = Number(v);
+        if (!Number.isFinite(num) || num < 10000 || num > 1000000000) {
+          return sendError(res, 400, `백업 내 ${k}(${v})가 허용 범위를 벗어났습니다.`);
+        }
+      } else if (k === 'guard_max_daily_real_orders') {
+        const num = Number(v);
+        if (!Number.isFinite(num) || num < 1 || num > 500) {
+          return sendError(res, 400, `백업 내 ${k}(${v})가 허용 범위를 벗어났습니다.`);
+        }
+      } else if (k === 'guard_max_consecutive_errors') {
+        const num = Number(v);
+        if (!Number.isFinite(num) || num < 1 || num > 20) {
+          return sendError(res, 400, `백업 내 ${k}(${v})가 허용 범위를 벗어났습니다.`);
+        }
+      } else if (k === 'guard_stoploss_cooldown_min') {
+        const num = Number(v);
+        if (!Number.isFinite(num) || num < 1 || num > 1440) {
+          return sendError(res, 400, `백업 내 ${k}(${v})가 허용 범위를 벗어났습니다.`);
+        }
+      } else if (k === 'guard_normal_exit_cooldown_min') {
+        const num = Number(v);
+        if (!Number.isFinite(num) || num < 0 || num > 240) {
+          return sendError(res, 400, `백업 내 ${k}(${v})가 허용 범위를 벗어났습니다.`);
+        }
+      }
+    }
+    for (const b of data.bots) {
+      if (!b || !b.bot_id) {
+        return sendError(res, 400, '백업 내 bot_id가 누락된 항목이 있습니다.');
+      }
+      if (b.stop_loss_pct !== undefined && b.stop_loss_pct !== null) {
+        const sl = Number(b.stop_loss_pct);
+        if (!Number.isFinite(sl) || sl < -30 || sl > -0.5) {
+          return sendError(res, 400, `백업 내 봇(${b.bot_id}) stop_loss_pct(${sl})가 허용 범위(-30 ~ -0.5)를 벗어났습니다.`);
+        }
+      }
+      if (b.take_profit_pct !== undefined && b.take_profit_pct !== null) {
+        const tp = Number(b.take_profit_pct);
+        if (!Number.isFinite(tp) || tp < 0.5 || tp > 100) {
+          return sendError(res, 400, `백업 내 봇(${b.bot_id}) take_profit_pct(${tp})가 허용 범위(0.5 ~ 100)를 벗어났습니다.`);
+        }
+      }
+      if (b.config_json !== undefined && b.config_json !== null && typeof b.config_json === 'string') {
+        try {
+          const parsedCfg = JSON.parse(b.config_json);
+          if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) {
+            return sendError(res, 400, `백업 내 봇(${b.bot_id}) config_json 형식이 올바르지 않습니다.`);
+          }
+        } catch (_) {
+          return sendError(res, 400, `백업 내 봇(${b.bot_id}) config_json 파싱에 실패했습니다.`);
+        }
+      }
     }
 
     // 복원 전 자동 스냅샷 백업 저장 (복구 사고 방지)
@@ -631,11 +717,6 @@ export class SettingsController {
     } catch (_) {}
 
     const stmtSet = db.prepare('INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at');
-    for (const s of data.system_settings || []) {
-      if (!s || !s.key || s.key === 'gate_passcode' || !ALLOWED_SYSTEM_SETTING_KEYS.has(s.key)) continue;
-      stmtSet.run(s.key, s.value, s.updated_at || new Date().toISOString());
-    }
-
     const stmtBot = db.prepare(`
       INSERT INTO bots (bot_id, name, nickname, strategy_type, trade_mode, description,
                         allocation_ratio, allocated_capital, virtual_krw, is_running,
@@ -647,12 +728,32 @@ export class SettingsController {
         take_profit_pct = EXCLUDED.take_profit_pct,
         config_json = COALESCE(EXCLUDED.config_json, bots.config_json)
     `);
-    for (const b of data.bots || []) {
-      stmtBot.run(
-        b.bot_id, b.name, b.nickname, b.strategy_type, b.trade_mode, b.description,
-        b.allocation_ratio, b.allocated_capital, b.virtual_krw, b.is_running,
-        b.min_volume_krw, b.stop_loss_pct, b.take_profit_pct, b.config_json, b.last_status_msg, b.updated_at
-      );
+
+    const applyRestore = () => {
+      for (const s of data.system_settings) {
+        if (!s || !s.key || s.key === 'gate_passcode' || !ALLOWED_SYSTEM_SETTING_KEYS.has(s.key)) continue;
+        stmtSet.run(s.key, s.value, s.updated_at || new Date().toISOString());
+      }
+      for (const b of data.bots) {
+        stmtBot.run(
+          b.bot_id, b.name, b.nickname, b.strategy_type, b.trade_mode, b.description,
+          b.allocation_ratio, b.allocated_capital, b.virtual_krw, b.is_running,
+          b.min_volume_krw, b.stop_loss_pct, b.take_profit_pct, b.config_json, b.last_status_msg, b.updated_at
+        );
+      }
+    };
+
+    if (typeof db.transaction === 'function') {
+      db.transaction(applyRestore)();
+    } else {
+      db.exec('BEGIN');
+      try {
+        applyRestore();
+        db.exec('COMMIT');
+      } catch (txErr) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+        throw txErr;
+      }
     }
 
     return sendJson(res, 200, {

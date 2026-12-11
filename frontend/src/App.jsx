@@ -135,7 +135,7 @@ export default function App() {
   const [accountBalance, setAccountBalance] = useState(null);
   const [budgetSettings, setBudgetSettings] = useState({
     virtualTotalBudget: 10000000,
-    realTotalBudget: 10000000,
+    realTotalBudget: 0,
     tossAvailableCash: 0,
     tossTotalAssetAmount: 0,
     bots: [],
@@ -1211,6 +1211,9 @@ export default function App() {
     handleUserRefreshLeaderboard,
     handleImportBackup,
   } = useSettingsHandlers({
+    bots,
+    botRatios,
+    setBots,
     budgetSettings,
     setModalInfo,
     setPurchasePriority,
@@ -1237,8 +1240,8 @@ export default function App() {
     setAiQuota,
     setLatestAnalysis,
     setAiDecisions,
-    setAiNewsSummary,
-    setIsNewsStreaming,
+    setAiNewsText,
+    setIsAiNewsStreaming,
     setRiskGuardStatus,
     fetchRiskGuardStatus,
     fetchBots,

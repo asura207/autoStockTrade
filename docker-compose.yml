@@ -7,7 +7,7 @@ services:
       - TZ=Asia/Seoul
       - POSTGRES_DB=${LOCAL_PG_DATABASE:-stock}
       - POSTGRES_USER=${LOCAL_PG_USER:-stock_trader}
-      - POSTGRES_PASSWORD=${LOCAL_PG_PASSWORD:-autostock_pg_pass}
+      - POSTGRES_PASSWORD=${LOCAL_PG_PASSWORD:?LOCAL_PG_PASSWORD must be set in .env}
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -41,8 +41,8 @@ services:
       - LOCAL_PG_PORT=5432
       - LOCAL_PG_DATABASE=${LOCAL_PG_DATABASE:-stock}
       - LOCAL_PG_USER=${LOCAL_PG_USER:-stock_trader}
-      - LOCAL_PG_PASSWORD=${LOCAL_PG_PASSWORD:-autostock_pg_pass}
-      - GATE_PASSCODE=${GATE_PASSCODE:-coin}
+      - LOCAL_PG_PASSWORD=${LOCAL_PG_PASSWORD:?LOCAL_PG_PASSWORD must be set in .env}
+      - GATE_PASSCODE=${GATE_PASSCODE:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - USE_LOCAL_OLLAMA_NEWS=${USE_LOCAL_OLLAMA_NEWS:-}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}
@@ -90,7 +90,7 @@ services:
       - LOCAL_PG_PORT=5432
       - LOCAL_PG_DATABASE=${LOCAL_PG_DATABASE:-stock}
       - LOCAL_PG_USER=${LOCAL_PG_USER:-stock_trader}
-      - LOCAL_PG_PASSWORD=${LOCAL_PG_PASSWORD:-autostock_pg_pass}
+      - LOCAL_PG_PASSWORD=${LOCAL_PG_PASSWORD:?LOCAL_PG_PASSWORD must be set in .env}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - USE_LOCAL_OLLAMA_NEWS=${USE_LOCAL_OLLAMA_NEWS:-true}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}

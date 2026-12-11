@@ -135,13 +135,13 @@ const BACKUP_TABLES_SPEC = [
   },
   {
     table: 'ohlcv_candles',
-    conflictKey: 'id',
-    selectSql: 'SELECT * FROM ohlcv_candles ORDER BY id DESC LIMIT 10000',
+    conflictKey: ['symbol', 'timeframe', 'candle_date'],
+    selectSql: 'SELECT * FROM ohlcv_candles ORDER BY candle_date DESC LIMIT 10000',
   },
   {
     table: 'investor_daily_flows',
-    conflictKey: 'id',
-    selectSql: 'SELECT * FROM investor_daily_flows ORDER BY id DESC LIMIT 5000',
+    conflictKey: ['symbol', 'trade_date'],
+    selectSql: 'SELECT * FROM investor_daily_flows ORDER BY trade_date DESC LIMIT 5000',
   },
 ];
 
@@ -271,18 +271,21 @@ export async function syncPgToSqliteBackup({
       const sqliteCols = new Set(
         sqliteDb.prepare(`PRAGMA table_info('${spec.table}')`).all().map((c) => c.name)
       );
+      const conflictCols = Array.isArray(spec.conflictKey) ? spec.conflictKey : [spec.conflictKey];
+      const conflictColSet = new Set(conflictCols);
       const validCols = Object.keys(rows[0]).filter((c) => sqliteCols.has(c));
-      if (validCols.length === 0 || !validCols.includes(spec.conflictKey)) {
+      if (validCols.length === 0 || !conflictCols.every((c) => validCols.includes(c))) {
         syncedCounts[spec.table] = 0;
         continue;
       }
 
       const colList = validCols.join(', ');
       const placeholders = validCols.map(() => '?').join(', ');
-      const updateCols = validCols.filter((c) => c !== spec.conflictKey);
+      const updateCols = validCols.filter((c) => !conflictColSet.has(c));
+      const conflictExpr = conflictCols.join(', ');
       const updateClause = updateCols.length > 0
-        ? `ON CONFLICT (${spec.conflictKey}) DO UPDATE SET ${updateCols.map((c) => `${c} = EXCLUDED.${c}`).join(', ')}`
-        : `ON CONFLICT (${spec.conflictKey}) DO NOTHING`;
+        ? `ON CONFLICT (${conflictExpr}) DO UPDATE SET ${updateCols.map((c) => `${c} = EXCLUDED.${c}`).join(', ')}`
+        : `ON CONFLICT (${conflictExpr}) DO NOTHING`;
 
       const upsertStmt = sqliteDb.prepare(
         `INSERT INTO ${spec.table} (${colList}) VALUES (${placeholders}) ${updateClause}`
@@ -302,9 +305,11 @@ export async function syncPgToSqliteBackup({
             : row;
           const params = validCols.map((c) => serializeSqliteValue(normalizedRow[c]));
           upsertStmt.run(...params);
-          const keyVal = serializeSqliteValue(normalizedRow[spec.conflictKey]);
-          if (keyVal !== null && keyVal !== undefined) {
-            activeKeys.push(keyVal);
+          if (conflictCols.length === 1) {
+            const keyVal = serializeSqliteValue(normalizedRow[conflictCols[0]]);
+            if (keyVal !== null && keyVal !== undefined) {
+              activeKeys.push(keyVal);
+            }
           }
         }
         if (spec.mirrorDeletes && activeKeys.length > 0) {

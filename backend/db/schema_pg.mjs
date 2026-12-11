@@ -282,6 +282,21 @@ CREATE TABLE IF NOT EXISTS risk_guard_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_risk_guard_logs_created ON risk_guard_logs (id DESC);
 
+CREATE TABLE IF NOT EXISTS ledger_audit_logs (
+  id SERIAL PRIMARY KEY,
+  trade_id INTEGER,
+  stock_code TEXT,
+  audit_type TEXT NOT NULL,
+  detail TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_audit_logs_created ON ledger_audit_logs (id DESC);
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  applied_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS symbol_cooldowns (
   stock_code TEXT PRIMARY KEY,
   reason TEXT,

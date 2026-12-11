@@ -177,7 +177,7 @@ test('QA-4. US_FRACTIONAL closed-market does NOT block KR_UNIT fallback & compou
   tossClient.getMinFractionalOrderBudgetKrw = async () => 1345;
   pythonBridge.executeOrder = async (req) => {
     calls.push(req);
-    return { success: true, orderId: `ORD_${calls.length}` };
+    return { success: true, orderId: `ORD_${calls.length}`, filledQty: Number(req.quantity || req.qty || 1), executionPrice: 110000 };
   };
 
   try {

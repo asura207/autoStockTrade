@@ -94,6 +94,21 @@ updatePackageJson(frontLockPath);
 updatePackageJson(installPkgPath);
 updatePackageJson(installLockPath);
 
+// 5. backend/config/version.mjs 폴백 문자열 동기화
+const backendVersionMjsPath = path.join(ROOT_DIR, 'backend', 'config', 'version.mjs');
+if (fs.existsSync(backendVersionMjsPath)) {
+  try {
+    const rawMjs = fs.readFileSync(backendVersionMjsPath, 'utf-8');
+    const updatedMjs = rawMjs.replace(/return\s+['"]\d+\.\d+\.\d+['"];/, `return '${targetVersion}';`);
+    if (updatedMjs !== rawMjs) {
+      fs.writeFileSync(backendVersionMjsPath, updatedMjs, 'utf-8');
+      console.log(`✅ [OK] ${path.relative(ROOT_DIR, backendVersionMjsPath)} fallback -> ${targetVersion}`);
+    }
+  } catch (e) {
+    console.error(`❌ [Error] ${backendVersionMjsPath}:`, e.message);
+  }
+}
+
 // 5. README.md 버전 배지 동기화
 const readmePath = path.join(ROOT_DIR, 'README.md');
 if (fs.existsSync(readmePath)) {

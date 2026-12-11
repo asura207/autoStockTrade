@@ -230,6 +230,9 @@ export function closeTradeAndPosition(db, {
           throw new Error(`유효하지 않은 매도 수량(sellQty=${numSellQty}, posQty=${posQty})`);
         }
         const remainingQty = Number((posQty - numSellQty).toFixed(6));
+        if (remainingQty > 1e-6 && !allowPartial) {
+          throw new Error(`부분 청산 미허용(allowPartial=false) 상태에서 잔량(${remainingQty})이 남는 매도 수량(sellQty=${numSellQty}, posQty=${posQty})은 거부됩니다.`);
+        }
         if (remainingQty > 1e-6 && allowPartial) {
           const soldRatio = numSellQty / posQty;
           const soldBuyAmt = Math.round(Number(posSnapshot.buy_amount || 0) * soldRatio);

@@ -16,7 +16,7 @@ const __dirname = path.dirname(__filename);
  * [Antigravity-Comment]
  * 역할: 프로젝트 루트, backend 상위 또는 실행 CWD 순으로 `version.json`을 탐색해 버전 문자열을 반환한다.
  * 매개변수: 없음.
- * 반환값: {string} `version.json`의 `version` 필드 값. 탐색 실패 또는 JSON 파싱 오류 시 기본 폴백 버전 `'0.0.7'` 반환.
+ * 반환값: {string} `version.json`의 `version` 필드 값. 탐색 실패 또는 JSON 파싱 오류 시 패키지 폴백 버전 반환.
  */
 export function getAppVersion() {
   try {
@@ -40,7 +40,7 @@ export function getAppVersion() {
   } catch (err) {
     // Ignore and fallback
   }
-  return '0.0.21';
+  return '0.0.22';
 }
 
 // [Antigravity-Comment] 모듈 로드 시점에 1회 산출해 캐시하는 애플리케이션 버전 상수

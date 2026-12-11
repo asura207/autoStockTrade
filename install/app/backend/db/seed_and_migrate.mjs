@@ -153,11 +153,32 @@ export function migrateAndSeedTenBots(database) {
     `ALTER TABLE trades ADD COLUMN sell_reason TEXT`,
     `ALTER TABLE order_intents ADD COLUMN reason TEXT`,
     `ALTER TABLE overseas_dividends ADD COLUMN gross_amount_krw INTEGER DEFAULT 0`,
-    `ALTER TABLE overseas_dividends ADD COLUMN tax_amount_krw INTEGER DEFAULT 0`
+    `ALTER TABLE overseas_dividends ADD COLUMN tax_amount_krw INTEGER DEFAULT 0`,
+    `ALTER TABLE ai_market_briefings ADD COLUMN related_news TEXT`,
+    `ALTER TABLE ai_market_briefings ADD COLUMN model_type TEXT DEFAULT 'pro'`,
+    `ALTER TABLE ai_market_briefings ADD COLUMN analysis_type TEXT DEFAULT 'BRIEFING'`
   ];
   for (const sql of positionAlterColumns) {
     try { database.exec(sql); } catch (_) {}
   }
+
+  // 스키마 마이그레이션 버전 기록 (SQLite / PG 공통)
+  try {
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL
+      )
+    `);
+    database.prepare(`
+      INSERT INTO schema_migrations (version, applied_at)
+      VALUES (2, ?)
+      ON CONFLICT (version) DO NOTHING
+    `).run(new Date().toISOString());
+    if (database.dbType !== 'postgres') {
+      try { database.exec('PRAGMA user_version = 2;'); } catch (_) {}
+    }
+  } catch (_) {}
 
   // 기존 overseas_dividends 세전/세금 원화 환산액 백필 (gross_amount_krw / tax_amount_krw)
   try {

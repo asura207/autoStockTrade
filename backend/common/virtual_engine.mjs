@@ -686,6 +686,7 @@ export class VirtualPaperTradingEngine {
     const allBots = db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all();
 
     // 1. 종목별 실제 최근 95영업일(사전 65봉 지표 워밍업 + 최근 30영업일 백테스팅) KRX 일봉 시계열 조회
+    // 65봉 미만이면 합성 캔들로 자동 대체하지 않고 DB ohlcv_candles 확인 후 여전히 부족하면 해당 종목 제외 (fail-closed)
     const stockSeriesMap = new Map();
     for (let sIdx = 0; sIdx < TOP_KR_STOCKS.length; sIdx++) {
       const stk = TOP_KR_STOCKS[sIdx];
@@ -696,11 +697,33 @@ export class VirtualPaperTradingEngine {
         } catch (_) {}
       }
       if (!Array.isArray(candles) || candles.length < 65) {
-        const basePrice = Number(stk.basePrice || 75000);
-        const drift = ((sIdx % 5) - 1.2) * 2.5;
-        candles = generateSyntheticCandles(basePrice, drift, 90);
+        try {
+          const dbRows = db.prepare(`
+            SELECT candle_date AS date, open, high, low, close, volume
+            FROM ohlcv_candles
+            WHERE symbol = ? AND timeframe = '1d'
+            ORDER BY candle_date DESC
+            LIMIT 95
+          `).all(stk.code);
+          if (Array.isArray(dbRows) && dbRows.length >= 65) {
+            candles = dbRows.reverse().map((r) => ({
+              date: String(r.date),
+              open: Number(r.open),
+              high: Number(r.high),
+              low: Number(r.low),
+              close: Number(r.close),
+              volume: Number(r.volume),
+            }));
+          }
+        } catch (_) {}
       }
-      stockSeriesMap.set(stk.code, { stock: stk, candles });
+      if (!Array.isArray(candles) || candles.length < 65) {
+        continue;
+      }
+      stockSeriesMap.set(stk.code, { stock: stk, candles, isSynthetic: false });
+    }
+    if (stockSeriesMap.size === 0) {
+      throw new Error('백테스트용 실제 일봉 캔들(최소 65봉)이 부족해 FastReplay를 실행할 수 없습니다.');
     }
 
     // [Antigravity-Comment] 캔들의 YYYYMMDD 날짜 문자열을 ISO 타임스탬프로 정규화 (포맷 불일치 시 offsetDays 기준 추정)
@@ -766,6 +789,7 @@ export class VirtualPaperTradingEngine {
               name: openPos.stockName,
               market: series.stock.market || 'KR',
               isMock: false,
+              isSyntheticCandles: Boolean(series.isSynthetic),
               current_price: curCandle.close,
               price: curCandle.close,
               open: curCandle.open,
@@ -873,6 +897,7 @@ export class VirtualPaperTradingEngine {
                 name: series.stock.name,
                 market: series.stock.market || 'KR',
                 isMock: false,
+                isSyntheticCandles: Boolean(series.isSynthetic),
                 current_price: curCandle.close,
                 price: curCandle.close,
                 open: curCandle.open,
@@ -909,7 +934,7 @@ export class VirtualPaperTradingEngine {
           if (bestCandidate) {
             const { enriched, sig, date } = bestCandidate;
             const REPLAY_SLIPPAGE_RATE = 0.0005;
-            const candCandles = candleMap.get(enriched.code) || [];
+            const candCandles = stockSeriesMap.get(enriched.code)?.candles ?? [];
             const nextIdx = candCandles.length - offset + 1;
             const nextCandle = nextIdx >= 0 && nextIdx < candCandles.length ? candCandles[nextIdx] : null;
             const baseEntryPrice = (nextCandle && Number(nextCandle.open) > 0) ? Number(nextCandle.open) : enriched.current_price;
@@ -1050,6 +1075,7 @@ export class VirtualPaperTradingEngine {
               name: openPos.stockName,
               market: series.stock.market || 'KR',
               isMock: false,
+              isSyntheticCandles: Boolean(series.isSynthetic),
               current_price: curCandle.close,
               price: curCandle.close,
               open: curCandle.open,
@@ -1109,6 +1135,7 @@ export class VirtualPaperTradingEngine {
               name: series.stock.name,
               market: series.stock.market || 'KR',
               isMock: false,
+              isSyntheticCandles: Boolean(series.isSynthetic),
               current_price: curCandle.close,
               price: curCandle.close,
               open: curCandle.open,
@@ -1143,9 +1170,13 @@ export class VirtualPaperTradingEngine {
 
         if (bestCandidate) {
           const { enriched, sig, market } = bestCandidate;
+          const candCandles = stockSeriesMap.get(enriched.code)?.candles ?? [];
+          const nextIdx = candCandles.length - offset + 1;
+          const nextCandle = nextIdx >= 0 && nextIdx < candCandles.length ? candCandles[nextIdx] : null;
+          const baseEntryPrice = (nextCandle && Number(nextCandle.open) > 0) ? Number(nextCandle.open) : enriched.current_price;
           const breadthRegimeMult = (dayBreadth !== null && dayBreadth < 0.35) ? 0.5 : 1.0;
           const orderBudget = calculateDynamicPositionSize(simBot, sig.score, enriched, cash, breadthRegimeMult);
-          const buyPrice = enriched.current_price * (1 + SLIPPAGE_RATE);
+          const buyPrice = baseEntryPrice * (1 + SLIPPAGE_RATE);
           const qty = market === 'US'
             ? parseFloat((orderBudget / buyPrice).toFixed(4))
             : Math.max(1, Math.floor(orderBudget / buyPrice));

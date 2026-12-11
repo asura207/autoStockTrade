@@ -1,4 +1,5 @@
 import { api } from "../services/api";
+import { sendMarketAnalysisPushNotification, requestNotificationPermission } from "../services/notificationService";
 
 export function useAiAndKillSwitchHandlers({
   aiQuota,
@@ -11,8 +12,8 @@ export function useAiAndKillSwitchHandlers({
   setAiQuota,
   setLatestAnalysis,
   setAiDecisions,
-  setAiNewsSummary,
-  setIsNewsStreaming,
+  setAiNewsText,
+  setIsAiNewsStreaming,
   setRiskGuardStatus,
   fetchRiskGuardStatus,
   fetchBots,

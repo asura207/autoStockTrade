@@ -364,6 +364,7 @@ export async function fetchOverseasShareLedgerImpl({
     }
 
     const newlyFetched = [];
+    let hadFetchFailure = false;
     for (const tp of ['2', '3']) {
       for (const chunk of yearChunks) {
         let contYn = 'N';
@@ -407,7 +408,10 @@ export async function fetchOverseasShareLedgerImpl({
           }
           if (resp.status === 401) {
             const refreshed = await this.getAccessToken(true);
-            if (!refreshed) break;
+            if (!refreshed) {
+              hadFetchFailure = true;
+              break;
+            }
             token = refreshed;
             resp = await execCall(token);
           }
@@ -438,6 +442,7 @@ export async function fetchOverseasShareLedgerImpl({
           }
 
           if (!resp.ok || (resData && resData.return_code !== undefined && Number(resData.return_code) !== 0)) {
+            hadFetchFailure = true;
             break;
           }
 
@@ -484,9 +489,11 @@ export async function fetchOverseasShareLedgerImpl({
     }
 
     const mergedEvents = Array.from(mergedMap.values());
-    const nextCoveredEnd = !this._shareLedgerCache?.coveredEndIso || endIso > this._shareLedgerCache.coveredEndIso
-      ? endIso
-      : this._shareLedgerCache.coveredEndIso;
+    const nextCoveredEnd = hadFetchFailure
+      ? (this._shareLedgerCache?.coveredEndIso || null)
+      : (!this._shareLedgerCache?.coveredEndIso || endIso > this._shareLedgerCache.coveredEndIso
+        ? endIso
+        : this._shareLedgerCache.coveredEndIso);
     this._shareLedgerCache = {
       coveredEndIso: nextCoveredEnd,
       rawEvents: mergedEvents,

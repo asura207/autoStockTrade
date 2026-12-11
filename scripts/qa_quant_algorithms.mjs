@@ -109,16 +109,26 @@ const boundaryCases = [
 let nanCount = 0;
 for (const tc of boundaryCases) {
   const enriched = enrichStockWithIndicators(tc.stock, tc.candles);
-  assert.ok(Array.isArray(enriched.candles) && enriched.candles.length >= 20, `${tc.name}: enriched.candles 20봉 이상 보장 실패`);
-  for (const key of NUMERIC_INDICATOR_KEYS) {
-    const val = Number(enriched[key]);
-    if (!Number.isFinite(val)) {
-      nanCount++;
-      assert.fail(`${tc.name}: 지표 ${key}에서 비유한 값 발생 (${enriched[key]})`);
+  const validInputCount = Array.isArray(tc.candles)
+    ? tc.candles.filter((c) => c && Number.isFinite(Number(c.close)) && Number(c.close) > 0).length
+    : 0;
+  if (validInputCount < 20) {
+    assert.equal(enriched.hasInsufficientData, true, `${tc.name}: 20봉 미만은 hasInsufficientData=true여야 합니다.`);
+    assert.equal(enriched.ma20, null, `${tc.name}: 20봉 미만은 ma20=null이어야 합니다.`);
+    assert.equal(enriched.rsi14, null, `${tc.name}: 20봉 미만은 rsi14=null이어야 합니다.`);
+  } else {
+    assert.ok(Array.isArray(enriched.candles) && enriched.candles.length >= 20, `${tc.name}: enriched.candles 20봉 이상 보장 실패`);
+    for (const key of NUMERIC_INDICATOR_KEYS) {
+      const val = Number(enriched[key]);
+      if (!Number.isFinite(val)) {
+        nanCount++;
+        assert.fail(`${tc.name}: 지표 ${key}에서 비유한 값 발생 (${enriched[key]})`);
+      }
     }
   }
   assert.equal(typeof enriched.wasSqueezed, 'boolean');
-  console.log(`  ✔ [${tc.name}] 38개 수치 지표 NaN/Infinity 0건 (RSI=${enriched.rsi14.toFixed(1)}, Std20=${enriched.std20.toFixed(1)}, ATR=${enriched.atr.toFixed(1)}, Squeeze=${enriched.wasSqueezed})`);
+  const fmt = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v).toFixed(1) : 'null');
+  console.log(`  ✔ [${tc.name}] 지표 무결성 검증 완료 (insufficient=${Boolean(enriched.hasInsufficientData)}, RSI=${fmt(enriched.rsi14)}, Std20=${fmt(enriched.std20)}, ATR=${fmt(enriched.atr)}, Squeeze=${enriched.wasSqueezed})`);
 }
 assert.equal(nanCount, 0);
 

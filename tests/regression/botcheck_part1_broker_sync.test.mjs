@@ -522,7 +522,7 @@ test('2nd P0-1: US_FRACTIONAL 주문 실패 시 throw 없이 하위 우선순위
   pythonBridge.executeOrder = async (params) => {
     calls.push(params.symbol);
     if (params.market === 'US') throw new Error('[PythonExecutor] 토스 API 오류 (500): broker internal error');
-    return { success: true, orderId: 'TORD_KR_FALLBACK_OK' };
+    return { success: true, orderId: 'TORD_KR_FALLBACK_OK', filledQty: 1, executionPrice: 50000 };
   };
 
   try {

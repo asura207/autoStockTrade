@@ -28,6 +28,7 @@ import {
 import { sendJson, sendError, parseJsonBody } from '../routes/router_helpers.mjs';
 
 const PLACEHOLDER_CREDENTIAL_RE = /^(?:your[_-].+|sample[_-].+|example[_-].+|placeholder.*|12345678|<.+>|•+)$/i;
+let onboardingCompleteInFlight = false;
 
 /**
  * API 키/시크릿/계좌번호가 비어 있거나 예시용 더미 플레이스홀더인지 판별한다.
@@ -167,7 +168,35 @@ export class OnboardingController {
       return sendError(res, 403, '초기 온보딩 설정은 로컬 호스트(127.0.0.1)에서만 완료할 수 있습니다.');
     }
 
+    if (onboardingCompleteInFlight) {
+      return sendError(res, 409, '초기 온보딩 설정이 이미 진행 중입니다. 잠시 후 다시 확인해주세요.');
+    }
+    const expectedBootstrapToken = String(process.env.ONBOARDING_BOOTSTRAP_TOKEN || '').trim();
+    if (expectedBootstrapToken) {
+      const providedToken = String(req?.headers?.['x-onboarding-token'] || '').trim();
+      if (!providedToken || providedToken !== expectedBootstrapToken) {
+        return sendError(res, 403, '유효한 일회성 온보딩 부트스트랩 토큰(X-Onboarding-Token)이 필요합니다.');
+      }
+    }
+
     const db = getDb();
+    if (isOnboardingInitialized(db)) {
+      return sendError(
+        res,
+        403,
+        '이미 초기 설정이 완료된 시스템입니다. 설정 변경은 로그인 후 [환경설정] 메뉴를 이용해주세요.'
+      );
+    }
+
+    onboardingCompleteInFlight = true;
+    try {
+      return await OnboardingController._executeComplete(req, res, db);
+    } finally {
+      onboardingCompleteInFlight = false;
+    }
+  }
+
+  static async _executeComplete(req, res, db) {
     if (isOnboardingInitialized(db)) {
       return sendError(
         res,
@@ -181,10 +210,13 @@ export class OnboardingController {
     const isDocker = process.env.DOCKER_ENV === 'true' || fs.existsSync('/.dockerenv');
     const defaultOllamaUrl = isDocker ? 'http://host.docker.internal:11434' : 'http://127.0.0.1:11434';
 
-    // 1. 보안 게이트 패스코드 검증 (필수)
+    // 1. 보안 게이트 패스코드 검증 (필수, 기본값 'coin' 금지)
     const gatePasscode = String(body?.security?.gate_passcode ?? '').trim();
     if (gatePasscode.length < 4) {
       return sendError(res, 400, '보안 게이트 입장 코드는 최소 4자 이상 입력해주세요.');
+    }
+    if (gatePasscode.toLowerCase() === 'coin') {
+      return sendError(res, 400, '기본 입장 코드(coin)는 보안상 사용할 수 없습니다. 다른 코드를 입력해주세요.');
     }
 
     // 2. 증권사 API 키 정제 및 운영 모드 검증

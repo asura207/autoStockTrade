@@ -427,22 +427,15 @@ export class KiwoomClient {
 
     // 1순위: 키움증권 공식 REST API (POST https://api.kiwoom.com/api/dostk/stkinfo, api-id: ka10001)
     if (token && config.app_key) {
-      await this.rateLimitWait();
       try {
-        const url = `${config.base_url}/api/dostk/stkinfo`;
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json;charset=UTF-8',
-            authorization: `Bearer ${token}`,
-            'api-id': 'ka10001',
-          },
-          body: JSON.stringify({ stk_cd: symbol }),
-          signal: AbortSignal.timeout(6000),
-        });
+        const { resp, data: resData, returnCode } = await this.requestKiwoomTr(
+          '/api/dostk/stkinfo',
+          'ka10001',
+          { stk_cd: symbol },
+          { maxRetries: 1, timeoutMs: 6000 }
+        );
 
-        if (resp.ok) {
-          const resData = await resp.json();
+        if (resp.ok && returnCode === 0) {
           // 키움 응답 가격 문자열에는 하락/상승 부호(+/-)가 접두사로 포함될 수 있으므로 숫자만 추출 후 절대값 처리
           const rawCur = Math.abs(parseInt(String(resData.cur_prc || resData.output?.stck_prpr || '0').replace(/[^0-9-]/g, ''), 10));
           if (rawCur > 0) {
@@ -560,7 +553,8 @@ export class KiwoomClient {
     }
 
     if (!this.candleCache) this.candleCache = new Map();
-    const cached = this.candleCache.get(symbol);
+    const cacheKey = `${symbol}:${count}`;
+    const cached = this.candleCache.get(cacheKey);
     // 국내 일봉 캔들은 장중 변화 폭이 제한적이므로 10분(600,000ms) TTL 캐시 사용
     if (cached && Date.now() - cached.ts < 600000 && cached.candles.length >= 20) {
       return cached.candles;
@@ -595,7 +589,7 @@ export class KiwoomClient {
           }
         }
         if (candles.length >= 20) {
-          this.candleCache.set(symbol, { ts: Date.now(), candles });
+          this.candleCache.set(cacheKey, { ts: Date.now(), candles });
           return candles;
         }
       }
@@ -615,7 +609,8 @@ export class KiwoomClient {
 
     if (!this.candleCache) this.candleCache = new Map();
     if (!this.usMetaCache) this.usMetaCache = new Map();
-    const cached = this.candleCache.get(`US:${symbol}`);
+    const usCacheKey = `US:${symbol}:${count}`;
+    const cached = this.candleCache.get(usCacheKey);
     if (cached && Date.now() - cached.ts < 300000 && cached.candles.length >= 20) {
       return cached.candles;
     }
@@ -668,7 +663,7 @@ export class KiwoomClient {
           regularMarketPriceUsd: Number(meta.regularMarketPrice || latestBar.close),
           fetchedAt: Date.now(),
         });
-        this.candleCache.set(`US:${symbol}`, { ts: Date.now(), candles: sliced });
+        this.candleCache.set(usCacheKey, { ts: Date.now(), candles: sliced });
         return sliced;
       }
     } catch (e) {}
@@ -679,9 +674,14 @@ export class KiwoomClient {
    * [Antigravity-Comment]
    * `getUsDailyCandles` 호출 시 수집된 미국 종목 메타 캐시(전일 종가, 장중 고저, 정규장 가격 등)를 조회합니다.
    */
-  getUsMeta(stockCode) {
+  getUsMeta(stockCode, maxAgeMs = 600000) {
     if (!this.usMetaCache) return null;
-    return this.usMetaCache.get(String(stockCode || '').trim().toUpperCase()) || null;
+    const entry = this.usMetaCache.get(String(stockCode || '').trim().toUpperCase()) || null;
+    if (!entry) return null;
+    if (Number.isFinite(entry.fetchedAt) && Date.now() - entry.fetchedAt > maxAgeMs) {
+      return null;
+    }
+    return entry;
   }
 
   /**
@@ -715,21 +715,23 @@ export class KiwoomClient {
     let contYn = '';
     let nextKey = '';
     for (let page = 0; page < maxPages; page += 1) {
-      await this.rateLimitWait();
       let resp;
+      let resData;
+      let returnCode;
       try {
-        resp = await fetch(`${config.base_url}/api/dostk/chart`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json;charset=UTF-8',
-            authorization: `Bearer ${token}`,
-            'api-id': 'ka10060',
-            ...(contYn ? { 'cont-yn': contYn } : {}),
-            ...(nextKey ? { 'next-key': nextKey } : {}),
-          },
-          body: JSON.stringify({ dt: asOfDate, stk_cd: symbol, amt_qty_tp: '1', trde_tp: '0', unit_tp: '1000' }),
-          signal: AbortSignal.timeout(8000),
-        });
+        ({ resp, data: resData, returnCode } = await this.requestKiwoomTr(
+          '/api/dostk/chart',
+          'ka10060',
+          { dt: asOfDate, stk_cd: symbol, amt_qty_tp: '1', trde_tp: '0', unit_tp: '1000' },
+          {
+            maxRetries: 2,
+            timeoutMs: 8000,
+            extraHeaders: {
+              ...(contYn ? { 'cont-yn': contYn } : {}),
+              ...(nextKey ? { 'next-key': nextKey } : {}),
+            },
+          }
+        ));
       } catch (e) {
         console.warn(`[Kiwoom] 투자자 수급 조회 실패 (${symbol}):`, e.message);
         return collected.length > 0 ? collected : null;
@@ -738,8 +740,7 @@ export class KiwoomClient {
         console.warn(`[Kiwoom] 투자자 수급 조회 HTTP ${resp.status} (${symbol})`);
         return collected.length > 0 ? collected : null;
       }
-      const resData = await resp.json().catch(() => null);
-      if (!resData || (resData.return_code !== undefined && Number(resData.return_code) !== 0)) {
+      if (!resData || returnCode !== 0) {
         console.warn(`[Kiwoom] 투자자 수급 조회 오류 (${symbol}):`, resData?.return_msg || `return_code ${resData?.return_code}`);
         return collected.length > 0 ? collected : null;
       }
@@ -773,26 +774,23 @@ export class KiwoomClient {
     const token = await this.getAccessToken();
     if (!token || !config.app_key) return null;
     const investor = String(options.investor || '6');
-    await this.rateLimitWait();
     let resp;
+    let resData;
+    let returnCode;
     try {
-      resp = await fetch(`${config.base_url}/api/dostk/mrkcond`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json;charset=UTF-8',
-          authorization: `Bearer ${token}`,
-          'api-id': 'ka10063',
-        },
-        body: JSON.stringify({
+      ({ resp, data: resData, returnCode } = await this.requestKiwoomTr(
+        '/api/dostk/mrkcond',
+        'ka10063',
+        {
           mrkt_tp: '000',
           amt_qty_tp: '1',
           invsr: investor,
           frgn_all: '0',
           smtm_netprps_tp: options.simultaneous === false ? '0' : '1',
           stex_tp: '1',
-        }),
-        signal: AbortSignal.timeout(8000),
-      });
+        },
+        { maxRetries: 2, timeoutMs: 8000 }
+      ));
     } catch (e) {
       console.warn('[Kiwoom] 장중 투자자 랭킹 조회 실패:', e.message);
       return null;
@@ -801,8 +799,7 @@ export class KiwoomClient {
       console.warn(`[Kiwoom] 장중 투자자 랭킹 조회 HTTP ${resp.status}`);
       return null;
     }
-    const resData = await resp.json().catch(() => null);
-    if (!resData || (resData.return_code !== undefined && Number(resData.return_code) !== 0)) {
+    if (!resData || returnCode !== 0) {
       console.warn('[Kiwoom] 장중 투자자 랭킹 조회 오류:', resData?.return_msg || `return_code ${resData?.return_code}`);
       return null;
     }
@@ -845,8 +842,9 @@ export class KiwoomClient {
       highPrice: currentPrice,
       lowPrice: currentPrice,
       currentPriceUsd: stock.basePriceUsd ? parseFloat(stock.basePriceUsd.toFixed(2)) : undefined,
-      askPrice1: currentPrice,
-      bidPrice1: currentPrice,
+      askPrice1: null,
+      bidPrice1: null,
+      fetchedAt: new Date().toISOString(),
       volume: 1500000,
       volumeKrw: Math.floor(currentPrice * 1500000),
       changeRate: 0.0,

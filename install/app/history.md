@@ -21,6 +21,30 @@
 
 ## 🚀 버전별 상세 변경 내역 (Changelog)
 
+### [0.0.22] - 2026-12-11
+- **커밋 성격**: `fix`
+- **커밋 메시지**: `fix(v0.0.22): resolve P0 regressions and P1 fail-closed, DB sync, security, and infra hardening (excluding reason.md)`
+- **주요 내용**: 2차 정밀 감사에서 확인된 P0 회귀 버그 3건(`0-1`~`0-3`)과 P1 핵심 항목(지표 fail-open 제거, 백테스트 다음 봉 시가/합성 차단, 매수 filledQty 폴백 제거·부분청산 fail-closed, 슬리피지 이탈 가드, `requestKiwoomTr` 실연동, 시세 캐시/호가 날조 제거, 온보딩 `'coin'` 차단·락, 백업 복원 검증·트랜잭션, PG→SQLite 복합키 백업, Docker/CI/빌드 무결성 검증)을 최소 변경(리팩터링 없음)으로 수정했다.
+- **세부 변경사항**:
+  - **P0 회귀 수정 (`0-1`~`0-3`)**:
+    - `backend/common/virtual_engine.mjs`: 미정의 `candleMap` 참조를 `stockSeriesMap.get(enriched.code)?.candles ?? []`로 수정.
+    - `frontend/src/App.jsx`, `useSettingsHandlers.js`, `useAiAndKillSwitchHandlers.js`: `setAiNewsSummary`/`setIsNewsStreaming` 미정의 참조를 `setAiNewsText`/`setIsAiNewsStreaming`으로 교체, `bots`/`botRatios`/`setBots` 전달 및 알림 유틸 import 복원.
+    - `backend/controllers/settings_controller.mjs`: `saveGuardSettings(guardPatch, db)` 인자 순서 및 `guard_*` snake_case 키 정렬, `guard_stoploss_ban_same_day`/`guard_normal_exit_cooldown_min`/`guard_auto_reset_next_day` 및 US 시간외 가드 허용 키(`ALLOWED_SYSTEM_SETTING_KEYS`) 연동.
+  - **퀀트·백테스트·주문·시세 (`1-1`~`1-6`)**:
+    - `indicator_calculator.mjs` / `quant_algorithms.mjs`: 데이터 부족 시 `null`/차단(fail-closed), 20봉 미만 합성 캔들 자동 대체 제거.
+    - `virtual_engine.mjs`: Walk-Forward 다음 봉 시가 진입 + 편도 0.05% 슬리피지 통일, 65봉 미만 자동 합성 대체 제거 및 `isSyntheticCandles` 전파.
+    - `real_buy_executor.mjs` / `trade_ledger.mjs` / `pre_trade_guard.mjs`: `filledQty<=0` 시 1주/목표금액 폴백 제거(`TIMEOUT_UNKNOWN` 보류), `closeTradeAndPosition(allowPartial=false)` 부분 수량 throw, `validateOrderPriceDeviation` 슬리피지 이탈 가드 추가.
+    - `kiwoom_client.mjs` / `toss_client.mjs` / `overseas_ledger_tr.mjs`: `requestKiwoomTr`를 `ka10001`/`ka10060`/`ka10063`에 실연동, 일봉 캐시 키에 `count` 포함, `getUsMeta` TTL(10분), `askPrice1`/`bidPrice1` 현재가 날조 제거(`null`), `_shareLedgerCache.coveredEndIso` 실패 시 전진 차단.
+  - **보안·DB·프론트·인프라 (`1-8`~`1-14`)**:
+    - `onboarding_controller.mjs`: `'coin'` 기본 코드 거부, `postComplete` 동시성 락(`onboardingCompleteInFlight`) 및 선택적 `ONBOARDING_BOOTSTRAP_TOKEN` 검증.
+    - `settings_controller.mjs`: `importBackup` 가드 범위/봇 TP·SL/`config_json` 검증 및 트랜잭션 적용.
+    - `pg_sync.mjs` / `schema_pg.mjs` / `seed_and_migrate.mjs`: `ohlcv_candles`/`investor_daily_flows` 복합키 UPSERT, PG `ledger_audit_logs`(`SERIAL`)·`schema_migrations` 추가, 누락 컬럼 3종(`related_news`, `model_type`, `analysis_type`) 보강, `scheduler_service.mjs` `investor_daily_flows` 컬럼명(`symbol`) 및 `_stopped` 가드 수정.
+    - `App.jsx` / `useSettingsHandlers.js`: `realTotalBudget` 초기값 `0`원 변경, 백업 복원 `.json`·10MB 제한 검증.
+    - `Dockerfile` / `docker-compose.yml` / `.env.example` / `bump_version.mjs` / `build_installer.mjs` / `package.json`: `npm ci` 고정·`USER node`·`HEALTHCHECK` 추가, 약한 기본 비밀번호/패스코드 제거, `TZ=Asia/Seoul` 테스트 고정, `build_installer.mjs` 루트↔`install/app` SHA-256·파일 수·버전 대조 검증 추가.
+  - **검증**: `TZ=Asia/Seoul USE_POSTGRES=false SQLITE_DB_PATH=:memory: AUTOSTOCK_TEST_MODE=1 npm test` **145/145 PASS** + QA 스크립트 3종(`test_quant_indicators`, `qa_quant_algorithms`, `test_pre_trade_guard`) 전수 통과 + `npm run build` 프론트 빌드 및 `/install` 무결성 대조 통과.
+
+---
+
 ### [0.0.21] - 2026-12-11
 - **커밋 성격**: `refactor`
 - **커밋 메시지**: `refactor(frontend,tests): modularize styles.css, SettingsPanel, App.jsx hooks, and botcheck regression tests (v0.0.21)`

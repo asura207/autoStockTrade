@@ -369,6 +369,65 @@ export function saveGuardSettings(payload = {}, db = getDb()) {
   return getGuardSettings(db);
 }
 
+/**
+ * [1-4] 체결가·주문가 슬리피지 이탈 가드 (시장가 직전가/호가 대비 이탈 한도, 지정가 대비 체결가 이탈 검사)
+ * @param {object} params
+ * @returns {{ allowed: boolean, deviationPct: number|null, code: string|null, reason: string|null }}
+ */
+export function validateOrderPriceDeviation({
+  side = 'BUY',
+  orderType = 'MARKET',
+  referencePrice = 0,
+  limitPrice = 0,
+  executionPrice = 0,
+  maxMarketDeviationPct = 3.0,
+  maxLimitDeviationPct = 0.5,
+} = {}) {
+  const ref = Number(referencePrice);
+  const lim = Number(limitPrice);
+  const exec = Number(executionPrice);
+  const upperType = String(orderType || 'MARKET').toUpperCase();
+  const upperSide = String(side || 'BUY').toUpperCase();
+
+  if (upperType === 'LIMIT' && Number.isFinite(lim) && lim > 0) {
+    if (Number.isFinite(ref) && ref > 0) {
+      const devPct = Math.abs((lim - ref) / ref) * 100;
+      if (devPct > maxMarketDeviationPct * 2) {
+        return {
+          allowed: false,
+          deviationPct: Number(devPct.toFixed(2)),
+          code: 'LIMIT_PRICE_OUTLIER',
+          reason: `지정가(${lim})가 기준가(${ref}) 대비 ${devPct.toFixed(2)}% 이탈(허용 ${(maxMarketDeviationPct * 2).toFixed(1)}%)`,
+        };
+      }
+    }
+    if (Number.isFinite(exec) && exec > 0) {
+      const adverseDevPct = upperSide === 'BUY'
+        ? ((exec - lim) / lim) * 100
+        : ((lim - exec) / lim) * 100;
+      if (adverseDevPct > maxLimitDeviationPct) {
+        return {
+          allowed: false,
+          deviationPct: Number(adverseDevPct.toFixed(2)),
+          code: 'LIMIT_EXECUTION_SLIPPAGE',
+          reason: `지정가 체결가(${exec})가 지정가(${lim}) 대비 불리하게 ${adverseDevPct.toFixed(2)}% 이탈(허용 ${maxLimitDeviationPct}%)`,
+        };
+      }
+    }
+  } else if (Number.isFinite(ref) && ref > 0 && Number.isFinite(exec) && exec > 0) {
+    const devPct = Math.abs((exec - ref) / ref) * 100;
+    if (devPct > maxMarketDeviationPct) {
+      return {
+        allowed: false,
+        deviationPct: Number(devPct.toFixed(2)),
+        code: 'MARKET_SLIPPAGE_EXCEEDED',
+        reason: `시장가 체결가(${exec})가 기준가(${ref}) 대비 ${devPct.toFixed(2)}% 이탈(허용 ${maxMarketDeviationPct}%)`,
+      };
+    }
+  }
+  return { allowed: true, deviationPct: 0, code: null, reason: null };
+}
+
 // ============================================================================
 // [Antigravity-Comment] 1.1 In-Flight 주문 락 (Idempotency Lock, TTL 60초) & 타임아웃 대사 격리
 // ============================================================================

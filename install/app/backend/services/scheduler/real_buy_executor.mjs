@@ -306,9 +306,19 @@ export async function executeDefaultPriorityRealBuy({
           console.warn(`[SchedulerService] KR_UNIT 매수 거부(${orderRes?.message || '실패'}) -> 하위 우선순위 Fallback 진행`);
           continue;
         }
+        if (!(Number(orderRes.filledQty) > 0)) {
+          updateOrderIntentStatus(db, intent.clientOrderId, {
+            status: 'TIMEOUT_UNKNOWN',
+            orderId: orderRes.orderId || null,
+            errorMsg: 'KR_UNIT 체결 수량 미확정(filledQty<=0) — 원장 기록 보류 및 대사 필요',
+            nowIso,
+          });
+          lastBuyErrorMsg = `[⏳ 체결 확인 대기] ${sellPrefix}${stock.name} — 체결 수량 미확정`;
+          continue;
+        }
         reservedSymbolsInCycle.add(stock.code);
         const filledPrice = Number(orderRes.executionPrice) > 0 ? Math.round(Number(orderRes.executionPrice)) : unitPrice;
-        const filledQty = Number(orderRes.filledQty) > 0 ? Math.max(1, Math.round(Number(orderRes.filledQty))) : 1;
+        const filledQty = Math.round(Number(orderRes.filledQty));
         const filledAmt = filledPrice * filledQty;
         const fee = calculateOrderBuyFee(filledAmt, stock.code, 'KR');
         const orderId = orderRes.orderId || `TORD_${Date.now()}`;
@@ -569,9 +579,19 @@ export async function executeDefaultPriorityRealBuy({
           console.warn(`[SchedulerService] US_UNIT 매수 거부(${orderRes?.message || '실패'}) -> 하위 우선순위 Fallback 진행`);
           continue;
         }
+        if (!(Number(orderRes.filledQty) > 0)) {
+          updateOrderIntentStatus(db, intent.clientOrderId, {
+            status: 'TIMEOUT_UNKNOWN',
+            orderId: orderRes.orderId || null,
+            errorMsg: 'US_UNIT 체결 수량 미확정(filledQty<=0) — 원장 기록 보류 및 대사 필요',
+            nowIso,
+          });
+          lastBuyErrorMsg = `[⏳ 체결 확인 대기] ${sellPrefix}${stock.name} — 체결 수량 미확정`;
+          continue;
+        }
         reservedSymbolsInCycle.add(stock.code);
         const filledPriceKrw = Number(orderRes.executionPrice) > 0 ? Math.round(Number(orderRes.executionPrice)) : unitPriceKrw;
-        const filledQtyUs = Number(orderRes.filledQty) > 0 ? Number(orderRes.filledQty) : 1;
+        const filledQtyUs = Number(orderRes.filledQty);
         const filledAmtKrw = Math.round(filledPriceKrw * filledQtyUs);
         const fee = calculateOrderBuyFee(filledAmtKrw, stock.code, 'US');
         const orderId = orderRes.orderId || `TORD_${Date.now()}`;
@@ -859,16 +879,22 @@ export async function executeDefaultPriorityRealBuy({
         console.warn(`[SchedulerService] US_FRACTIONAL 매수 거부(${failText}) -> 하위 우선순위 Fallback 진행`);
         continue;
       }
+      if (!(Number(orderRes.filledQty) > 0)) {
+        updateOrderIntentStatus(db, intent.clientOrderId, {
+          status: 'TIMEOUT_UNKNOWN',
+          orderId: orderRes.orderId || null,
+          errorMsg: 'US_FRACTIONAL 체결 수량 미확정(filledQty<=0) — 원장 기록 보류 및 대사 필요',
+          nowIso,
+        });
+        lastBuyErrorMsg = `[⏳ 체결 확인 대기] ${sellPrefix}${stock.name} — 체결 수량 미확정`;
+        continue;
+      }
       reservedSymbolsInCycle.add(stock.code);
       const unitPriceKrw = Number(orderRes.executionPrice) > 0
         ? Math.round(Number(orderRes.executionPrice))
         : Number(priceInfo.currentPrice || stock.current_price || 1);
-      const fractionalQty = Number(orderRes.filledQty) > 0
-        ? parseFloat(Number(orderRes.filledQty).toFixed(6))
-        : parseFloat((targetKrw / unitPriceKrw).toFixed(6));
-      const actualCostKrw = (Number(orderRes.filledQty) > 0 && Number(orderRes.executionPrice) > 0)
-        ? Math.max(1, Math.round(unitPriceKrw * fractionalQty))
-        : targetKrw;
+      const fractionalQty = parseFloat(Number(orderRes.filledQty).toFixed(6));
+      const actualCostKrw = Math.max(1, Math.round(unitPriceKrw * fractionalQty));
       const fee = calculateOrderBuyFee(actualCostKrw, stock.code, 'US');
       const orderId = orderRes.orderId || `TORD_${Date.now()}`;
       const botLogPrefix = gate.regime === 'FALLBACK_PURE_QUANT'

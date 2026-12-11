@@ -539,7 +539,7 @@ test('2026-11-22 P2-1, P2-2 & P2-3: 장외대기 지연반영, 휴장+BEARISH_DE
   db.prepare("UPDATE bots SET is_real_selected = 1, is_real_running = 1, real_allocated_capital = 100000, real_available_krw = 100000 WHERE bot_id = 'bot_06_envelope_sniper'").run();
   const realBot = db.prepare("SELECT * FROM bots WHERE bot_id = 'bot_06_envelope_sniper'").get();
   const origExec = pythonBridge.executeOrder;
-  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_US_FRAC_AFTER_KR_CLOSED' });
+  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_US_FRAC_AFTER_KR_CLOSED', filledQty: 0.016667, executionPrice: 300000 });
   try {
     const res = await executeDefaultPriorityRealBuyForTest({
       db,
@@ -663,7 +663,7 @@ test('2026-11-22 (Round 2) P0-1 & P0-2: 매도 원장 커밋 후 UPDATE bots 예
   NotificationService.notifyRealTrade = () => {
     throw new Error('SIMULATED_NOTIFICATION_ERROR');
   };
-  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_BUY_NOTIFY_FAIL_OK' });
+  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_BUY_NOTIFY_FAIL_OK', filledQty: 0.0054, executionPrice: 500000 });
 
   try {
     const realBot = db.prepare("SELECT * FROM bots WHERE bot_id = 'bot_06_envelope_sniper'").get();
