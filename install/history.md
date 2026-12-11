@@ -21,6 +21,18 @@
 
 ## 🚀 버전별 상세 변경 내역 (Changelog)
 
+### [0.0.19] - 2026-12-11
+- **커밋 성격**: `refactor`
+- **커밋 메시지**: `refactor(core): modularize db, kiwoom_client, and scheduler_service into cohesive submodules with Facade compatibility (v0.0.19)`
+- **주요 내용**: 1단계 대형 소스파일 모듈 분리 리팩터링을 수행하여 3개 핵심 백엔드 파일(`db/index.mjs`, `kiwoom_client.mjs`, `scheduler_service.mjs`)의 코드 길이를 대폭 축소하고 기존 import 경로 100% 하위호환(Facade 패턴)을 유지했다.
+- **세부 변경사항**:
+  - **DB 계층 분리 (`backend/db/index.mjs`: 2,064줄 → 237줄)**: `sql_dialect.mjs`, `adapters.mjs`, `schema_sqlite.mjs`, `schema_pg.mjs`, `seed_and_migrate.mjs` 5개 하위 모듈로 분리.
+  - **키움 클라이언트 분리 (`backend/common/kiwoom_client.mjs`: 2,795줄 → 1,011줄)**: `backend/common/kiwoom/` 하위 4개 모듈(`stock_universe.mjs`, `overseas_dividend_parser.mjs`, `investor_flow_parser.mjs`, `overseas_ledger_tr.mjs`)로 분리.
+  - **스케줄러 분리 (`backend/services/scheduler_service.mjs`: 4,422줄 → 972줄)**: `backend/services/scheduler/` 하위 6개 모듈(`real_order_state.mjs`, `llm_schedule_runner.mjs`, `broker_position_sync.mjs`, `real_buy_executor.mjs`, `real_trading_track.mjs`, `weekly_jobs.mjs`)로 분리.
+  - **검증**: `npm run build`(`/install` 동기화) 및 `npm test` **140/140 PASS** + QA 3종 전수 통과.
+
+---
+
 ### [0.0.18] - 2026-12-11
 - **커밋 성격**: `fix / feat / security`
 - **커밋 메시지**: `fix(trading,security,scheduler): enforce fill confirmation gate, unify kill-switch (-3.0%), harden settings/auth guards, and add scheduler/fail-closed tests (v0.0.18)`

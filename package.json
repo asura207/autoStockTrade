@@ -1,6 +1,6 @@
 {
   "name": "auto-stock-trader",
-  "version": "0.0.18",
+  "version": "0.0.19",
   "description": "Kiwoom (Quotes) x Toss (Orders) Hybrid KR/US AI Quant Auto & Virtual Trading System",
   "type": "module",
   "main": "backend/node_server.mjs",
