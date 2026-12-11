@@ -20,6 +20,7 @@ import {
   calcMACD,
   calcATRAndADX,
   calcStochRSI,
+  calcSuperTrendUpper,
 } from './indicator_calculator.mjs';
 
 /**
@@ -407,14 +408,16 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       if (!Number.isFinite(effectiveAdx) || !Number.isFinite(effectiveAtr) || effectiveAtr <= 0) {
         return { shouldBuy: false, score: 0, reason: '[SUPER-ATR] ATR/ADX 데이터 없음 진입 차단' };
       }
-      const baseHl2 = (candles && candles.length >= 2)
-        ? (Number(candles[candles.length - 2].high) + Number(candles[candles.length - 2].low)) / 2
-        : (high + low) / 2;
+      const prevHigh = (candles && candles.length >= 2) ? Number(candles[candles.length - 2].high) : high;
+      const prevLow = (candles && candles.length >= 2) ? Number(candles[candles.length - 2].low) : low;
       const useCustomSt = (cfg.multiplier !== undefined && mult !== 3.0) || atrPeriod !== 10 || !stock.supertrendUpper;
-      // 기본 배수 3.0일 때 `mult * 0.25 = 0.75 * ATR`로 indicator_calculator.mjs의 supertrendUpper 산식과 일치
+      const computedSt = calcSuperTrendUpper(prevHigh, prevLow, effectiveAtr, mult);
       const supertrendUpper = useCustomSt
-        ? (baseHl2 + effectiveAtr * (mult * 0.25))
-        : finiteOr(stock.supertrendUpper, baseHl2 + effectiveAtr * (mult * 0.25));
+        ? finiteOr(computedSt, NaN)
+        : finiteOr(stock.supertrendUpper, computedSt);
+      if (!Number.isFinite(supertrendUpper)) {
+        return { shouldBuy: false, score: 0, reason: '[SUPER-ATR] SuperTrend 계산 불가 진입 차단' };
+      }
       const triggered = price >= supertrendUpper && effectiveAdx >= minAdx && price > ma20 && price > openPrice && rsi < 80 && volumeRatio >= 1.1;
       return {
         shouldBuy: triggered,
@@ -884,8 +887,13 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
       case 'VWAP_STOCH_SCALP': {
         const stochK = Number(quote.stochK ?? 50);
         const stochD = Number(quote.stochD ?? 50);
+        const vwapPrice = Number(quote.vwap || 0);
         if (netProfitPct >= 0.6 && stochK >= 80 && stochK < stochD) {
           const reason = `[스캘핑과열청산] Stoch-RSI 과매수 데드크로스 익절 (+${netProfitPct.toFixed(2)}% net)`;
+          return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
+        }
+        if (vwapPrice > 0 && !quote.isVwapApproximate && curPrice < vwapPrice * 0.995) {
+          const reason = `[VWAP이탈청산] 현재가(${Math.round(curPrice).toLocaleString()}원) VWAP(${Math.round(vwapPrice).toLocaleString()}원) -0.5% 하향 이탈 청산 (${netProfitPct >= 0 ? '+' : ''}${netProfitPct.toFixed(2)}% net)`;
           return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
         }
         break;

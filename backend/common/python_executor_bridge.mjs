@@ -175,6 +175,13 @@ export class PythonExecutorBridge {
   }
 
   /**
+   * 미체결/부분체결 잔여 주문을 브로커에 취소 요청하고 취소 후 상태를 재조회합니다.
+   */
+  async cancelOrder({ orderId = '', clientOrderId = '' } = {}) {
+    return this.runCommand('cancel', { orderId, clientOrderId });
+  }
+
+  /**
    * [Antigravity-Comment]
    * Python 실행기를 통해 토스증권 계좌의 실시간 예수금 및 보유 잔고 현황을 조회합니다.
    *

@@ -160,6 +160,13 @@ export class OnboardingController {
    * 최초 실행 시 사용자가 Step-by-Step으로 입력한 설정을 검증·저장하고 인증 세션을 즉시 발급한다.
    */
   static async postComplete(req, res) {
+    // 루프백(127.0.0.1 / ::1) 전용 제한 — LAN/외부 클라이언트 최초 온보딩 선점 차단
+    const rawIp = String(req?.socket?.remoteAddress || '').trim();
+    const isLoopback = rawIp === '127.0.0.1' || rawIp === '::1' || rawIp === '::ffff:127.0.0.1';
+    if (!isLoopback) {
+      return sendError(res, 403, '초기 온보딩 설정은 로컬 호스트(127.0.0.1)에서만 완료할 수 있습니다.');
+    }
+
     const db = getDb();
     if (isOnboardingInitialized(db)) {
       return sendError(
@@ -417,7 +424,6 @@ export class OnboardingController {
         ok: true,
         success: true,
         initialized: true,
-        token,
         authTime: now,
         authDate,
         expiresIn,

@@ -355,27 +355,49 @@ export function calcStochRSI(closes, rsiPeriod = 14, stochPeriod = 14, kSmooth =
  *   - `count` (기본값 `60`): 생성할 가상 캔들 개수
  * - 반환값: `{ open, high, low, close, volume }[]` 배열 (가장 오래된 봉 -> 최신 봉 순서)
  */
-export function generateSyntheticCandles(currentPrice, changePct = 0, count = 60) {
+function createSeededRng(seed = 1337) {
+  let s = (Math.floor(Number(seed)) >>> 0) || 1337;
+  return () => {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * bot_05 SuperTrend 상단 기준선 단일 산식 (enrichStockWithIndicators & quant_algorithms 공용)
+ */
+export function calcSuperTrendUpper(prevHigh, prevLow, atr, multiplier = 3.0) {
+  const hi = Number(prevHigh);
+  const lo = Number(prevLow);
+  const a = Number(atr);
+  const m = Number.isFinite(Number(multiplier)) && Number(multiplier) > 0 ? Number(multiplier) : 3.0;
+  if (!Number.isFinite(hi) || !Number.isFinite(lo) || !Number.isFinite(a) || a <= 0) return null;
+  const hl2 = (hi + lo) / 2;
+  return hl2 + a * (m * 0.25);
+}
+
+export function generateSyntheticCandles(currentPrice, changePct = 0, count = 60, seed = null) {
   const rawPrice = Number(currentPrice);
   const price = Number.isFinite(rawPrice) && rawPrice > 0 ? rawPrice : 10000;
   const safeChangePct = Math.max(-30, Math.min(30, safeFinite(changePct, 0)));
   const safeCount = Math.max(1, Math.floor(safeFinite(count, 60)));
+  const rng = createSeededRng(seed ?? (Math.round(price * 100) + safeCount * 31 + Math.round(safeChangePct * 100)));
   const candles = [];
 
-  // 최근 60개 캔들의 가상 시계열 생성 (추세 및 변동성 시뮬레이션)
+  // 최근 60개 캔들의 시드 고정 결정론적 가상 시계열 생성 (Math.random 제거)
   for (let i = safeCount; i >= 1; i--) {
     const stepRatio = (safeCount - i) / safeCount;
-    // 등락률 방향과 일치하는 완만한 추세선(target) 위에 사인파+난수 노이즈를 합성
     const target = Math.max(1, price * (1 - (1 - stepRatio) * (safeChangePct / 100) * 0.4));
     const dailyVol = Math.max(0.008, Math.min(0.035, 0.015 + Math.abs(safeChangePct) * 0.002));
-    const noise = (Math.sin(i * 0.7) * 0.4 + (Math.random() - 0.5) * 0.6) * dailyVol;
+    const noise = (Math.sin(i * 0.7) * 0.4 + (rng() - 0.5) * 0.6) * dailyVol;
 
     // 마지막 봉(i === 1)의 종가는 입력받은 실제 currentPrice와 정확히 일치시킴
     const close = i === 1 ? price : Math.max(1, Math.round(target * (1 + noise)));
-    const open = Math.max(1, Math.round(close * (1 - (Math.random() - 0.48) * dailyVol * 0.8)));
-    const high = Math.max(open, close, Math.round(Math.max(open, close) * (1 + Math.random() * dailyVol * 0.6)));
-    const low = Math.max(1, Math.min(open, close, Math.round(Math.min(open, close) * (1 - Math.random() * dailyVol * 0.6))));
-    // 저가주는 거래량 하한을 높여 거래대금 왜곡을 완화
+    const open = Math.max(1, Math.round(close * (1 - (rng() - 0.48) * dailyVol * 0.8)));
+    const high = Math.max(open, close, Math.round(Math.max(open, close) * (1 + rng() * dailyVol * 0.6)));
+    const low = Math.max(1, Math.min(open, close, Math.round(Math.min(open, close) * (1 - rng() * dailyVol * 0.6))));
     const baseVol = price < 50000 ? Math.max(100000, Math.ceil(6000000000 / Math.max(1, price))) : 100000;
     const volume = Math.max(1, Math.round(baseVol + Math.abs(Math.sin(i)) * (baseVol * 3) + (i === 1 ? Math.abs(safeChangePct) * (baseVol * 0.5) : 0)));
 
@@ -424,14 +446,21 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
   const effectivePrice = price > 0 ? price : closes[closes.length - 1];
 
   // 1) 이동평균선 및 볼린저 밴드(20일 ± 2σ) 계산
-  const ma5 = calcSMA(closes, 5);
-  const ma20 = calcSMA(closes, 20);
-  const ma60 = calcSMA(closes, Math.min(60, closes.length));
+  // 60봉 미만이면 ma60을 짧은 구간 평균으로 위장하지 않고 null 반환 (fail-closed)
+  const ma5 = closes.length >= 5 ? calcSMA(closes, 5) : null;
+  const ma20 = closes.length >= 20 ? calcSMA(closes, 20) : null;
+  const ma60 = (!usedSyntheticCandles && validInputCandles.length < 60)
+    ? null
+    : (closes.length >= 60 ? calcSMA(closes, 60) : null);
   const ema20 = calcEMA(closes, 20);
+  const missingIndicators = [];
+  if (ma5 === null) missingIndicators.push('ma5');
+  if (ma20 === null) missingIndicators.push('ma20');
+  if (ma60 === null) missingIndicators.push('ma60');
 
-  const std20 = calcStdDev(closes, 20, ma20);
-  const bbUpper = ma20 + std20 * 2.0;
-  const bbLower = ma20 - std20 * 2.0;
+  const std20 = ma20 !== null ? calcStdDev(closes, 20, ma20) : 0;
+  const bbUpper = ma20 !== null ? (ma20 + std20 * 2.0) : null;
+  const bbLower = ma20 !== null ? (ma20 - std20 * 2.0) : null;
 
   // 직전 캔들의 볼린저 밴드 vs 켈트너 채널 비교 (Squeeze 판정)
   const prevCloses = closes.slice(0, -1);
@@ -499,12 +528,19 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
   // 전일 변동폭(변동성 돌파 기준), SuperTrend 상단 기준선, 20일 수익률 및 ATR% 산출
   const prevCandle = candleList[candleList.length - 2] || candleList[candleList.length - 1] || {};
   const prevRange = Math.max(1, safeFinite(prevCandle.high, effectivePrice) - safeFinite(prevCandle.low, effectivePrice));
-  const prevHl2 = (safeFinite(prevCandle.high, effectivePrice) + safeFinite(prevCandle.low, effectivePrice)) / 2;
-  const supertrendUpper = prevHl2 + atr * 0.75;
-  const baseClose20 = closes.length >= 20 ? closes[closes.length - 20] : 0;
+  const supertrendUpper = calcSuperTrendUpper(
+    safeFinite(prevCandle.high, effectivePrice),
+    safeFinite(prevCandle.low, effectivePrice),
+    atr,
+    3.0
+  );
+  const baseClose20 = (!usedSyntheticCandles && validInputCandles.length < 20)
+    ? 0
+    : (closes.length >= 20 ? closes[closes.length - 20] : 0);
   const ret20d = (effectivePrice > 0 && baseClose20 > 0)
-    ? safeFinite(((effectivePrice - baseClose20) / baseClose20) * 100, 0)
-    : 0;
+    ? safeFinite(((effectivePrice - baseClose20) / baseClose20) * 100, null)
+    : null;
+  if (ret20d === null) missingIndicators.push('ret20d');
   const atrPct = effectivePrice > 0 ? safeFinite((atr / effectivePrice) * 100, 1.5) : 1.5;
 
   // 외부에서 이미 주입된 유효한 volume_ratio / prev_range가 있으면 덮어쓰지 않고 보존
@@ -514,9 +550,11 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
   return {
     ...safeStock,
     // 합성 캔들을 썼으면 upstream이 false를 넘겨도 합성으로 강제한다.
-    // upstream의 false는 "합성이 아니다"는 확정이 아니라, 플래그를 안 넘긴 경우일 수 있기 때문이다.
     isSyntheticCandles: Boolean(usedSyntheticCandles || safeStock.isSyntheticCandles),
     isVwapApproximate,
+    candleCount: validInputCandles.length,
+    missingIndicators,
+    hasInsufficientData: Boolean(usedSyntheticCandles || missingIndicators.length > 0),
     candles: Array.isArray(safeStock.candles) && safeStock.candles.length >= 20 ? safeStock.candles : candleList,
     current_price: effectivePrice,
     price: effectivePrice,
@@ -526,13 +564,13 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
       safeStock.volumeKrw ?? safeStock.trading_value_krw ?? safeStock.tradingValueKrw,
       Math.round(effectivePrice * currentVol)
     ),
-    ma5: safeFinite(ma5, effectivePrice),
-    ma20: safeFinite(ma20, effectivePrice),
-    ma60: safeFinite(ma60, effectivePrice),
+    ma5: ma5 !== null && Number.isFinite(ma5) ? ma5 : null,
+    ma20: ma20 !== null && Number.isFinite(ma20) ? ma20 : null,
+    ma60: ma60 !== null && Number.isFinite(ma60) ? ma60 : null,
     ema20: safeFinite(ema20, effectivePrice),
     std20: safeFinite(std20, 0),
-    bbUpper: safeFinite(bbUpper, effectivePrice),
-    bbLower: safeFinite(bbLower, effectivePrice),
+    bbUpper: bbUpper !== null && Number.isFinite(bbUpper) ? bbUpper : null,
+    bbLower: bbLower !== null && Number.isFinite(bbLower) ? bbLower : null,
     kcUpper: safeFinite(kcUpper, effectivePrice),
     kcLower: safeFinite(kcLower, effectivePrice),
     wasSqueezed,
@@ -548,7 +586,7 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
     adx: safeFinite(adx, 20),
     plusDI: safeFinite(plusDI, 20),
     minusDI: safeFinite(minusDI, 20),
-    supertrendUpper: safeFinite(supertrendUpper, effectivePrice),
+    supertrendUpper: supertrendUpper !== null && Number.isFinite(supertrendUpper) ? supertrendUpper : effectivePrice,
     tenkan: safeFinite(tenkan, effectivePrice),
     kijun: safeFinite(kijun, effectivePrice),
     cloudTop: safeFinite(cloudTop, effectivePrice),

@@ -442,8 +442,60 @@ export class SchedulerService {
       });
     }, 10000);
 
-    // 시작 시 수급 DB가 비어 있으면 60일 백필을 백그라운드로 시작 (서버 기동은 막지 않는다)
+    // 기동 직후 PENDING / TIMEOUT_UNKNOWN / LEDGER_SYNC_FAILED 전수 대사 스윕 1회 수행
+    this.runStartupOrderIntentSweep().catch((err) => {
+      console.warn('[SchedulerService] 기동 직후 주문 인텐트 대사 스윕 오류:', err?.message || err);
+    });
+
+    // 시작 시 수급 DB가 비어 있거나 미백필 종목이 있으면 60일 백필을 백그라운드로 시작 (서버 기동은 막지 않는다)
     this.triggerInvestorFlowBackfillIfNeeded();
+  }
+
+  /**
+   * 기동 직후 고아 PENDING / TIMEOUT_UNKNOWN / LEDGER_SYNC_FAILED 인텐트를 전수 대사하고 로그·알림을 남깁니다.
+   */
+  async runStartupOrderIntentSweep(options = {}) {
+    const db = options.db || getDb();
+    if (!db) return { checked: 0, confirmed: 0, failed: 0, ledgerSyncFailedCount: 0 };
+    const nowIso = new Date().toISOString();
+    let tossBal = null;
+    try {
+      tossBal = typeof options.fetchBalanceFn === 'function'
+        ? await options.fetchBalanceFn()
+        : await tossClient.getAccountBalance({ forceRefresh: false }).catch(() => null);
+    } catch (_) {}
+
+    const orderStatusFn = typeof options.orderStatusFn === 'function'
+      ? options.orderStatusFn
+      : async (intent) => {
+          try {
+            return await pythonBridge.getOrderStatus({
+              orderId: intent.broker_order_id || '',
+              clientOrderId: intent.client_order_id || '',
+            });
+          } catch (_) {
+            return null;
+          }
+        };
+
+    const rec = await reconcileTimeoutOrderIntents(db, {
+      tossBal,
+      orderStatusFn,
+      nowIso,
+      pendingGraceMs: options.pendingGraceMs ?? 60 * 1000,
+    });
+    let ledgerSyncFailedCount = 0;
+    try {
+      const row = db.prepare("SELECT COUNT(*) AS c FROM order_intents WHERE status = 'LEDGER_SYNC_FAILED'").get();
+      ledgerSyncFailedCount = Number(row?.c || 0);
+    } catch (_) {}
+
+    if (rec.checked > 0 || ledgerSyncFailedCount > 0) {
+      const msg = `[StartupSweep] 주문 인텐트 기동 대사 완료: 점검 ${rec.checked}건 (확정 ${rec.confirmed}, 실패 ${rec.failed}, 미확정유지 ${rec.stillUnknown || 0}, PENDING승격 ${rec.pendingSwept || 0}), 원장미동기화(LEDGER_SYNC_FAILED) ${ledgerSyncFailedCount}건`;
+      console.warn(`[SchedulerService] ${msg}`);
+      NotificationService.broadcast(`⚠️ <b>[autoStockTrader]</b> ${msg}`).catch(() => {});
+    }
+    return { ...rec, ledgerSyncFailedCount };
   }
 
   /**
@@ -475,62 +527,80 @@ export class SchedulerService {
     this.investorBackfillTriggered = true;
     try {
       const db = getDb();
-      if (!db) return;
-      const row = db.prepare('SELECT COUNT(*) AS c FROM investor_daily_flows').get();
-      if (row && Number(row.c) > 0) return;
+      if (!db) {
+        this.investorBackfillTriggered = false;
+        return;
+      }
+      const allCodes = TOP_KR_STOCKS.map((s) => s.code);
+      const existingRows = db.prepare('SELECT DISTINCT stock_code FROM investor_daily_flows').all();
+      const existingSet = new Set(existingRows.map((r) => String(r.stock_code)));
+      const missingCodes = allCodes.filter((c) => !existingSet.has(c));
+      if (missingCodes.length === 0) return;
+
       this.isInvestorFlowSyncing = true;
-      console.log('[InvestorFlow] 수급 DB 비어 있음 — 60일 백필 시작 (백그라운드, 국내 17종목)');
+      console.log(`[InvestorFlow] 수급 미백필 ${missingCodes.length}종목 감지 — 60일 백필 시작 (백그라운드)`);
       syncInvestorFlows({
-        codes: TOP_KR_STOCKS.map((s) => s.code),
+        codes: missingCodes,
         kiwoomClient,
         backfillDays: BACKFILL_TARGET_TRADING_DAYS,
       })
         .then((res) => {
           console.log(`[InvestorFlow] 60일 백필 완료: 동기화 ${res.synced}종목, 실패 ${res.failed}종목, 저장 ${res.rowsSaved}행`);
+          if (res.failed > 0 && res.reason !== 'NO_CLIENT') {
+            this.investorBackfillTriggered = false;
+          }
         })
         .catch((err) => {
           console.warn('[InvestorFlow] 60일 백필 오류:', err?.message || err);
+          this.investorBackfillTriggered = false;
         })
         .finally(() => {
           this.isInvestorFlowSyncing = false;
         });
     } catch (e) {
       console.warn('[InvestorFlow] 백필 시작 점검 오류:', e?.message || e);
+      this.investorBackfillTriggered = false;
       this.isInvestorFlowSyncing = false;
     }
   }
 
-  /**
-   * [Antigravity-Comment]
-   * 외인·기관 수급 동기화 점검 (7초 runCycle에서 호출, 백그라운드 실행이라 틱을 막지 않는다)
-   * 1) 평일 16:10~16:59 KST: 장 마감 후 일일 동기화 (하루 1회, 오늘 확정 수급 반영)
-   * 2) 국내 정규장 중 15분마다: 확정 streak가 `min_inst_streak - 1`인 종목만 장중 잠정치 갱신
-   * @param {object} [options={}] `{ nowMs, dbOverride }`
-   * @returns {Promise<{ triggered: boolean, kind?: string }>}
-   */
   async checkAndRunInvestorFlowSync(options = {}) {
     const nowMs = options.nowMs ?? Date.now();
     const { weekday, hour, minute, dateStr } = getKstParts(nowMs);
     const mins = hour * 60 + minute;
-    // 1) 장 마감 후 일일 동기화 (전 종목 실패 시 5분 쿨다운 후 16:10~16:59 내 재시도 허용)
+    // 1) 장 마감 후 일일 동기화 (부분 실패 시 실패 종목만 5분 쿨다운 후 당일 재시도 허용)
     const DAILY_SYNC_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
     if (weekday !== 'Sat' && weekday !== 'Sun' && mins >= 16 * 60 + 10 && mins < 17 * 60) {
+      if (this._dailyInvestorSyncRetryDate !== dateStr) {
+        this._dailyInvestorSyncRetryDate = dateStr;
+        this._dailyInvestorFailedSymbols = [];
+      }
+      const hasPendingRetries = Array.isArray(this._dailyInvestorFailedSymbols) && this._dailyInvestorFailedSymbols.length > 0;
       const canRetryDaily = nowMs - this.lastInvestorFlowDailyAttemptMs >= DAILY_SYNC_RETRY_COOLDOWN_MS;
-      if (this.lastInvestorFlowSyncDate !== dateStr && !this.isInvestorFlowSyncing && canRetryDaily) {
+      if ((this.lastInvestorFlowSyncDate !== dateStr || hasPendingRetries) && !this.isInvestorFlowSyncing && canRetryDaily) {
+        const targetCodes = hasPendingRetries
+          ? [...this._dailyInvestorFailedSymbols]
+          : TOP_KR_STOCKS.map((s) => s.code);
         this.lastInvestorFlowSyncDate = dateStr;
         this.lastInvestorFlowDailyAttemptMs = nowMs;
         this.isInvestorFlowSyncing = true;
         syncInvestorFlows({
-          codes: TOP_KR_STOCKS.map((s) => s.code),
-          kiwoomClient,
+          codes: targetCodes,
+          kiwoomClient: options.kiwoomClient || kiwoomClient,
           nowMs,
           dbOverride: options.dbOverride,
         })
           .then((res) => {
             console.log(`[InvestorFlow] 일일 수급 동기화 완료 (${dateStr}): 동기화 ${res.synced}종목, 실패 ${res.failed}종목, 저장 ${res.rowsSaved}행`);
-            if (res.synced === 0 && res.reason !== 'NO_CLIENT') {
-              // 일시 장애 등으로 전 종목 동기화 실패 시 5분 뒤 재시도 가능하도록 날짜 잠금 해제
+            if (res.reason === 'NO_CLIENT') {
+              this._dailyInvestorFailedSymbols = [];
+            } else if (Array.isArray(res.failedSymbols) && res.failedSymbols.length > 0) {
+              this._dailyInvestorFailedSymbols = res.failedSymbols;
+              if (res.synced === 0) this.lastInvestorFlowSyncDate = '';
+            } else if (res.synced === 0) {
               this.lastInvestorFlowSyncDate = '';
+            } else {
+              this._dailyInvestorFailedSymbols = [];
             }
           })
           .catch((err) => {
@@ -540,15 +610,16 @@ export class SchedulerService {
           .finally(() => {
             this.isInvestorFlowSyncing = false;
           });
-        return { triggered: true, kind: 'daily' };
+        return { triggered: true, kind: 'daily', targetCount: targetCodes.length };
       }
     }
-    // 2) 장중 잠정치 갱신 (15분 간격, 백필/일일 동기화 진행 중 중복 실행 방지)
+    // 2) 장중 잠정치 갱신 (15분 간격, 실패 시 lastIntradayInvestorRefreshMs 롤백하여 다음 사이클 재시도)
     if (isKrRegularSession(nowMs) && !this.isInvestorFlowSyncing && nowMs - this.lastIntradayInvestorRefreshMs >= INTRADAY_REFRESH_INTERVAL_MS) {
+      const prevRefreshMs = this.lastIntradayInvestorRefreshMs;
       this.lastIntradayInvestorRefreshMs = nowMs;
       refreshIntradayProvisional({
         codes: TOP_KR_STOCKS.map((s) => s.code),
-        kiwoomClient,
+        kiwoomClient: options.kiwoomClient || kiwoomClient,
         nowMs,
         minStreak: this.getBot02MinStreak(),
         dbOverride: options.dbOverride,
@@ -559,7 +630,8 @@ export class SchedulerService {
           }
         })
         .catch((err) => {
-          console.warn('[InvestorFlow] 장중 잠정치 갱신 오류:', err?.message || err);
+          console.warn('[InvestorFlow] 장중 잠정치 갱신 오류 (타임스탬프 롤백):', err?.message || err);
+          this.lastIntradayInvestorRefreshMs = prevRefreshMs;
         });
       return { triggered: true, kind: 'intraday' };
     }
@@ -596,6 +668,7 @@ export class SchedulerService {
    * 모든 인터벌·타임아웃 타이머를 해제하고 동시 실행 락 플래그를 안전하게 초기화하여 스케줄러를 정지합니다.
    */
   stop() {
+    this._stopped = true;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -613,6 +686,8 @@ export class SchedulerService {
     this.isFlashRunning = false;
     this.isProRunning = false;
     this.isWeeklyDividendSyncing = false;
+    this.isWeeklyRotating = false;
+    this.isInvestorFlowSyncing = false;
     console.log('[SchedulerService] 스케줄러 정지');
   }
 
@@ -3417,12 +3492,36 @@ export async function runRealTradingTrackWithSoftRouting({
         }
         continue;
       }
+      if (orderRes?.isPendingFill) {
+        if (sellIntent) {
+          updateOrderIntentStatus(db, sellIntent.clientOrderId, {
+            status: 'TIMEOUT_UNKNOWN',
+            brokerOrderId: orderRes.orderId || null,
+            errorMsg: orderRes.message || '자동 매도 체결 미확정 — 원장 기록 보류 및 대사 대기',
+            nowIso,
+          });
+        }
+        continue;
+      }
+      const resolvedSellQty = Number(orderRes?.filledQty) > 0
+        ? Math.min(posQty, Number(orderRes.filledQty))
+        : posQty;
+      const isPartialFill = resolvedSellQty < posQty - 1e-6;
       const executionPrice = Number(orderRes?.executionPrice || curPrice);
-      const sellAmount = Math.round(executionPrice * posQty);
+      const soldRatio = posQty > 0 ? (resolvedSellQty / posQty) : 1;
+      const soldBuyAmt = Math.round(posBuyAmt * soldRatio);
+      const soldBuyFee = Math.round(Number(pos.buy_fee || 0) * soldRatio);
+      const sellAmount = Math.round(executionPrice * resolvedSellQty);
       const { totalSellCosts } = calculateOrderSellCosts(sellAmount, pos.stock_code, isKr ? 'KR' : 'US');
-      const feeAndTax = totalSellCosts + Number(pos.buy_fee || 0);
-      const profitKrw = (sellAmount - posBuyAmt) - feeAndTax;
-      const profitPct = posBuyAmt > 0 ? parseFloat(((profitKrw / posBuyAmt) * 100).toFixed(2)) : 0;
+      const feeAndTax = totalSellCosts + soldBuyFee;
+      const profitKrw = (sellAmount - soldBuyAmt) - feeAndTax;
+      const profitPct = soldBuyAmt > 0 ? parseFloat(((profitKrw / soldBuyAmt) * 100).toFixed(2)) : 0;
+
+      if (isPartialFill && orderRes?.orderId && typeof pythonBridge?.cancelOrder === 'function') {
+        try {
+          await pythonBridge.cancelOrder({ orderId: orderRes.orderId, clientOrderId: sellIntent?.clientOrderId || '' });
+        } catch (_) {}
+      }
 
       // [Antigravity-Comment] 테스트 훅(`executeRealSellOrder`)이 자체 DB를 갱신하지 않은 경우에만 원장 청산 트랜잭션 실행
       if (!orderRes?.handledDb) {
@@ -3433,13 +3532,14 @@ export async function runRealTradingTrackWithSoftRouting({
               tradeId: pos.trade_id,
               sellOrderNo: orderRes?.orderId || `TORD_S_${Date.now()}`,
               sellPrice: executionPrice,
-              sellQty: posQty,
+              sellQty: resolvedSellQty,
               sellAmount,
               sellDate: nowIso,
               feeAndTax,
               profitKrw,
               profitPct,
-              sellReason,
+              sellReason: isPartialFill ? `${sellReason} (부분체결 ${resolvedSellQty}/${posQty})` : sellReason,
+              allowPartial: isPartialFill,
             });
             if (sellIntent) {
               updateOrderIntentStatus(db, sellIntent.clientOrderId, {
@@ -4185,8 +4285,9 @@ export async function checkAndRunWeeklyAutoRotation(
   const minute = Number(partMap.minute);
   const todayKst = `${partMap.year}-${partMap.month}-${partMap.day}`;
 
-  // 매주 월요일 08:30 ~ 08:59 KST 창에서만 실행 (장 개장 30분 전)
-  if (weekday !== 'Mon' || hour !== 8 || minute < 30) {
+  // 매주 월요일 08:30 ~ 17:59 KST (정규 창 08:30~08:59 놓친 경우 당일 장 마감 전까지 지연 보정 실행 허용)
+  const inMondayWindow = weekday === 'Mon' && ((hour === 8 && minute >= 30) || (hour >= 9 && hour < 18));
+  if (!inMondayWindow) {
     return {
       executed: false,
       reason: 'OUTSIDE_WINDOW',
@@ -4196,6 +4297,7 @@ export async function checkAndRunWeeklyAutoRotation(
       date: todayKst,
     };
   }
+  const isCatchUp = !(hour === 8 && minute >= 30);
 
   const enabledRow = db.prepare("SELECT value FROM system_settings WHERE key = 'weekly_auto_rotation_enabled'").get();
   if (enabledRow && enabledRow.value !== 'true') {
@@ -4264,8 +4366,8 @@ export async function checkAndRunWeeklyDividendSync(
   const minute = Number(partMap.minute);
   const todayKst = `${partMap.year}-${partMap.month}-${partMap.day}`;
 
-  // 매주 금요일 19:00 ~ 19:59 KST 창에서만 실행
-  if (weekday !== 'Fri' || hour !== 19) {
+  // 매주 금요일 19:00 ~ 23:59 KST (정규 창 19:00~19:59 놓친 경우 당일 자정 전까지 지연 보정 실행 허용)
+  if (weekday !== 'Fri' || hour < 19) {
     return {
       executed: false,
       reason: 'OUTSIDE_WINDOW',

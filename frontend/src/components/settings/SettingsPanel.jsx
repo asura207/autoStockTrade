@@ -498,7 +498,7 @@ export default function SettingsPanel({
             {/* Real Total Budget Setup - 토스 주문가능 예수금 90% 자동 계산 */}
             {(() => {
               const dynamicOperatingBudget = Math.floor(tossAvailable * 0.90);
-              const effectiveBudget = dynamicOperatingBudget > 0 ? dynamicOperatingBudget : (realTotalBudget || 10000000);
+              const effectiveBudget = dynamicOperatingBudget > 0 ? dynamicOperatingBudget : (Number(realTotalBudget) > 0 ? Number(realTotalBudget) : 0);
 
               return (
                 <div className="form-group" style={{ marginBottom: '20px' }}>
@@ -551,7 +551,20 @@ export default function SettingsPanel({
                       </span>
                     </div>
                     <div style={{ fontSize: '11.5px', color: '#cbd5e1', marginTop: '8px', lineHeight: 1.5 }}>
-                      💡 총 실전 투자 예산은 사용자가 수동 입력하지 않고, 실제 토스증권 계좌의 통합 주문가능 예수금({tossAvailable.toLocaleString()}원 = 원화 {tossAvailableKrw.toLocaleString()}원 + 달러 ${tossAvailableUsd.toFixed(2)})의 <strong>90%({effectiveBudget.toLocaleString()}원)</strong>를 운영원금으로 자동 계산합니다. 아래 슬라이더에서 각 봇의 비율(%)을 조절하면 이 금액이 비율대로 실시간 분배됩니다.
+                      💡 토스증권 계좌 통합 주문가능 예수금({tossAvailable.toLocaleString()}원 = 원화 {tossAvailableKrw.toLocaleString()}원 + 달러 ${tossAvailableUsd.toFixed(2)})의 <strong>90%</strong>를 자동 계산하거나, 아래 입력란에서 실전 총 예산(원)을 직접 지정할 수 있습니다.
+                    </div>
+                    <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <label style={{ fontSize: '12px', color: '#94a3b8' }}>수동 기준 예산(원):</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="100000"
+                        className="input-field"
+                        style={{ width: '180px', padding: '5px 8px', fontSize: '13px' }}
+                        value={realTotalBudget || ''}
+                        placeholder="예수금 조회 실패 시 직접 입력"
+                        onChange={(e) => setRealTotalBudget(Math.max(0, Number(e.target.value) || 0))}
+                      />
                     </div>
                   </div>
                 </div>
@@ -562,7 +575,7 @@ export default function SettingsPanel({
             {/* Dynamic Allocation List */}
             {(() => {
               const dynamicOperatingBudget = Math.floor(tossAvailable * 0.90);
-              const effectiveBudget = dynamicOperatingBudget > 0 ? dynamicOperatingBudget : (realTotalBudget || 10000000);
+              const effectiveBudget = dynamicOperatingBudget > 0 ? dynamicOperatingBudget : (Number(realTotalBudget) > 0 ? Number(realTotalBudget) : 0);
 
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '18px' }}>
@@ -627,10 +640,11 @@ export default function SettingsPanel({
               </span>
               <button
                 className="btn-primary"
-                disabled={!isAllocValid}
+                disabled={!isAllocValid || (Math.floor(tossAvailable * 0.90) <= 0 && !(Number(realTotalBudget) > 0))}
                 onClick={() => {
                   const dynamicOperatingBudget = Math.floor(tossAvailable * 0.90);
-                  const effectiveBudget = dynamicOperatingBudget > 0 ? dynamicOperatingBudget : (realTotalBudget || 10000000);
+                  const effectiveBudget = dynamicOperatingBudget > 0 ? dynamicOperatingBudget : Number(realTotalBudget || 0);
+                  if (effectiveBudget <= 0) return;
                   if (onSaveRealAllocation) onSaveRealAllocation(effectiveBudget, allocations);
                 }}
               >

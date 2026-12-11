@@ -77,18 +77,22 @@ fs.mkdirSync(path.join(INSTALL_DIR, 'app', 'data'), { recursive: true });
 fs.mkdirSync(path.join(INSTALL_DIR, 'app', 'logs'), { recursive: true });
 fs.mkdirSync(path.join(INSTALL_DIR, 'app', 'scripts'), { recursive: true });
 
-// 3. Step-by-Step 설정 마법사 파일 복사
+// 3. Step-by-Step 설정 마법사 파일 복사 (잔여 삭제 파일 제거 후 클린 복사)
 console.log('\n[3/6] 🪄 Step-by-Step 온보딩 설정 마법사 모듈 복사...');
 const wizardSrcDir = path.join(PROJECT_ROOT, 'setup_wizard');
-copyDirRecursive(wizardSrcDir, path.join(INSTALL_DIR, 'setup_wizard'));
+const wizardDestDir = path.join(INSTALL_DIR, 'setup_wizard');
+if (fs.existsSync(wizardDestDir)) fs.rmSync(wizardDestDir, { recursive: true, force: true });
+copyDirRecursive(wizardSrcDir, wizardDestDir);
 console.log('  -> setup_wizard/wizard_server.mjs & wizard_ui.html 복사 완료');
 
 // 4. 코어 앱 파일 패키징 (app/)
 console.log('\n[4/6] ⚙️ 코어 애플리케이션(app/) 패키징...');
-// 백엔드 복사 (__pycache__, .git 제외)
+// 백엔드 복사 (__pycache__, .git 제외, 잔여 삭제 파일 제거)
+const backendDestDir = path.join(INSTALL_DIR, 'app', 'backend');
+if (fs.existsSync(backendDestDir)) fs.rmSync(backendDestDir, { recursive: true, force: true });
 copyDirRecursive(
   path.join(PROJECT_ROOT, 'backend'),
-  path.join(INSTALL_DIR, 'app', 'backend'),
+  backendDestDir,
   ['__pycache__', '.git', /\.pyc$/, 'node_modules']
 );
 console.log('  -> 백엔드 코어 및 Python 토스 주문 브릿지 복사 완료');
@@ -121,10 +125,12 @@ if (fs.existsSync(envExampleSrc)) {
   fs.copyFileSync(envExampleSrc, path.join(INSTALL_DIR, 'app', '.env.example'));
 }
 
-// 스크립트 복사 (DB 마이그레이션, PostgreSQL 셋업 등)
+// 스크립트 복사 (잔여 삭제 파일 제거 후 클린 복사)
+const scriptsDestDir = path.join(INSTALL_DIR, 'app', 'scripts');
+if (fs.existsSync(scriptsDestDir)) fs.rmSync(scriptsDestDir, { recursive: true, force: true });
 copyDirRecursive(
   path.join(PROJECT_ROOT, 'scripts'),
-  path.join(INSTALL_DIR, 'app', 'scripts'),
+  scriptsDestDir,
   ['__pycache__', 'installer_templates', 'build_installer.mjs']
 );
 

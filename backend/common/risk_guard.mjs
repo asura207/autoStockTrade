@@ -86,6 +86,26 @@ export function isTimeoutError(err) {
  *   4) `dailyPnlPct = (dailyPnlKrw / baseCapitalKrw) * 100`
  * - 반환값: `{ todayKst, todayStartUtcIso, todayRealizedKrw, openUnrealizedKrw, dailyPnlKrw, baseCapitalKrw, dailyPnlPct }`
  */
+function safeFinite(val, fallback = 0) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function getPrevCloseFromCandles(db, stockCode, todayKst) {
+  try {
+    const row = db.prepare(`
+      SELECT close FROM ohlcv_candles
+      WHERE stock_code = ? AND candle_date < ?
+      ORDER BY candle_date DESC
+      LIMIT 1
+    `).get(stockCode, todayKst);
+    const c = safeFinite(row?.close, 0);
+    return c > 0 ? c : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
 export function computeTodayRealPnlMetrics(db, { tossBal = null, nowIso = new Date().toISOString() } = {}) {
   const nowDate = new Date(nowIso);
   const todayKst = formatKstDate(Number.isNaN(nowDate.getTime()) ? new Date() : nowDate);
@@ -101,9 +121,9 @@ export function computeTodayRealPnlMetrics(db, { tossBal = null, nowIso = new Da
       AND sell_date < ?
       AND (buy_order_no NOT LIKE 'VORD_%' OR buy_order_no IS NULL)
   `).get(todayStartUtcIso, todayEndUtcIso);
-  const todayRealizedKrw = Number(realizedRow?.realized_krw || 0);
+  const todayRealizedKrw = safeFinite(realizedRow?.realized_krw, 0);
 
-  // 2) 현재 보유 중인 실전 포지션 미실현손익 합계
+  // 2) 현재 보유 중인 실전 포지션 당일 변동분(전일 종가 대비) 합계 (전일 종가 없으면 당일 손익에서 제외)
   const openPositions = db.prepare(`
     SELECT stock_code, qty, avg_buy_price, buy_amount, buy_fee
     FROM bot_positions
@@ -121,32 +141,29 @@ export function computeTodayRealPnlMetrics(db, { tossBal = null, nowIso = new Da
   let openUnrealizedKrw = 0;
   let totalOpenBuyAmt = 0;
   for (const pos of openPositions) {
-    const qty = Number(pos.qty || 0);
-    const buyAmt = Number(pos.buy_amount || 0);
-    const buyFee = Number(pos.buy_fee || 0);
+    const qty = safeFinite(pos.qty, 0);
+    const buyAmt = safeFinite(pos.buy_amount, 0);
     totalOpenBuyAmt += buyAmt;
 
     const h = holdingMap.get(String(pos.stock_code));
-    const curPrice = Number(h?.currentPrice ?? pos.avg_buy_price ?? 0);
-    if (h?.unrealizedProfitKrw !== undefined && Number.isFinite(Number(h.unrealizedProfitKrw))) {
-      openUnrealizedKrw += Number(h.unrealizedProfitKrw);
-    } else if (curPrice > 0 && qty > 0) {
-      openUnrealizedKrw += Math.round(curPrice * qty) - buyAmt - buyFee;
+    const curPrice = safeFinite(h?.currentPrice ?? pos.avg_buy_price, 0);
+    const prevClose = safeFinite(h?.prevClose ?? h?.previousClose, 0) || getPrevCloseFromCandles(db, pos.stock_code, todayKst);
+    if (prevClose > 0 && curPrice > 0 && qty > 0) {
+      openUnrealizedKrw += Math.round((curPrice - prevClose) * qty);
     }
   }
 
   const realBudgetRow = db.prepare("SELECT value FROM system_settings WHERE key = 'real_total_budget'").get();
-  const realBudgetSetting = Number(realBudgetRow?.value || 0);
-  const tossTotalAsset = Number(tossBal?.totalAssetAmount || 0);
-  const tossCashTotal = Number(tossBal?.availableCash || 0) + Number(tossBal?.availableUsdKrw ?? (Number(tossBal?.availableUsd || 0) * Number(tossBal?.usdRate || 1345)));
-
-  // 기준 원금: 토스 총평가자산, 설정 실전예산, 보유+현금 중 유효 최대값
-  const baseCapitalKrw = Math.max(
-    tossTotalAsset,
-    realBudgetSetting,
-    totalOpenBuyAmt + tossCashTotal,
-    totalOpenBuyAmt
+  const realBudgetSetting = safeFinite(realBudgetRow?.value, 0);
+  const tossCashTotal = safeFinite(tossBal?.availableCash, 0) + safeFinite(
+    tossBal?.availableUsdKrw ?? (safeFinite(tossBal?.availableUsd, 0) * safeFinite(tossBal?.usdRate, 1345)),
+    0
   );
+
+  // 기준 원금: real_total_budget 고정 (미설정 시에만 보유+현금 폴백, Math.max 부풀리기 제거)
+  const baseCapitalKrw = realBudgetSetting > 0
+    ? realBudgetSetting
+    : (totalOpenBuyAmt + tossCashTotal > 0 ? totalOpenBuyAmt + tossCashTotal : totalOpenBuyAmt);
   const dailyPnlKrw = Math.round(todayRealizedKrw + openUnrealizedKrw);
   const dailyPnlPct = baseCapitalKrw > 0 ? parseFloat(((dailyPnlKrw / baseCapitalKrw) * 100).toFixed(2)) : 0;
 
@@ -161,22 +178,17 @@ export function computeTodayRealPnlMetrics(db, { tossBal = null, nowIso = new Da
   };
 }
 
-/**
- * [Antigravity-Comment]
- * 현재 실전 일일 손실 킬 스위치(Kill Switch) 발동 상태 및 금일 손익 지표 조회
- * - 동작: DB `system_settings`의 손실 한도(`daily_loss_limit_pct`, 기본 `-3.5%`)와 발동 기록(`kill_switch_triggered_date` 또는 `daily_kill_switch_active`)을 읽어
- *   금일 킬 스위치 활성화 여부(`triggered`)와 손익 지표를 반환합니다.
- */
 export function getKillSwitchStatus(db, { tossBal = null, nowIso = new Date().toISOString() } = {}) {
-  const limitRow = db.prepare("SELECT value FROM system_settings WHERE key = 'daily_loss_limit_pct'").get();
+  const guardLimitRow = db.prepare("SELECT value FROM system_settings WHERE key = 'guard_daily_loss_limit_pct'").get();
+  const legacyLimitRow = db.prepare("SELECT value FROM system_settings WHERE key = 'daily_loss_limit_pct'").get();
   const trigDateRow = db.prepare("SELECT value FROM system_settings WHERE key = 'kill_switch_triggered_date'").get();
   const reasonRow = db.prepare("SELECT value FROM system_settings WHERE key = 'kill_switch_reason'").get();
   const activeFlagRow = db.prepare("SELECT value FROM system_settings WHERE key = 'daily_kill_switch_active'").get();
   const activeReasonRow = db.prepare("SELECT value FROM system_settings WHERE key = 'daily_kill_switch_reason'").get();
 
-  const rawLimit = Number(limitRow?.value ?? -3.5);
-  // 손실 한도가 양수로 저장되어 있어도 항상 음수(%)로 정규화, 0이거나 비정상이면 -3.5% 기본값 사용
-  const limitPct = Number.isFinite(rawLimit) && rawLimit !== 0 ? -Math.abs(rawLimit) : -3.5;
+  const rawLimit = safeFinite(guardLimitRow?.value ?? legacyLimitRow?.value, -3.0);
+  // 손실 한도 단일 원천(guard_daily_loss_limit_pct, 기본 -3.0%) 정규화
+  const limitPct = rawLimit !== 0 ? -Math.abs(rawLimit) : -3.0;
   const metrics = computeTodayRealPnlMetrics(db, { tossBal, nowIso });
   const triggeredDate = String(trigDateRow?.value || '').trim();
   const triggered = triggeredDate === metrics.todayKst || String(activeFlagRow?.value || '').toLowerCase() === 'true';
@@ -423,37 +435,57 @@ export async function reconcileTimeoutOrderIntents(db, {
   orderStatusFn = null,
   nowIso = new Date().toISOString(),
   maxUnknownAgeMs = 5 * 60 * 1000,
+  pendingGraceMs = 90 * 1000,
 } = {}) {
-  if (!db) return { checked: 0, confirmed: 0, failed: 0 };
+  if (!db) return { checked: 0, confirmed: 0, failed: 0, stillUnknown: 0, pendingSwept: 0 };
   let rows = [];
   try {
     rows = db.prepare(`
       SELECT * FROM order_intents
-      WHERE status = 'TIMEOUT_UNKNOWN'
+      WHERE status IN ('TIMEOUT_UNKNOWN', 'PENDING')
       ORDER BY id ASC
     `).all();
   } catch (_) {
-    return { checked: 0, confirmed: 0, failed: 0 };
+    return { checked: 0, confirmed: 0, failed: 0, stillUnknown: 0, pendingSwept: 0 };
   }
-  if (!rows || rows.length === 0) return { checked: 0, confirmed: 0, failed: 0 };
+  if (!rows || rows.length === 0) return { checked: 0, confirmed: 0, failed: 0, stillUnknown: 0, pendingSwept: 0 };
 
   const nowMs = Date.parse(nowIso) || Date.now();
   const holdingsSet = new Set(
     Array.isArray(tossBal?.holdings)
-      ? tossBal.holdings.filter((h) => Number(h?.qty ?? h?.quantity ?? 0) > 0).map((h) => String(h.stockCode || h.symbol))
+      ? tossBal.holdings.filter((h) => safeFinite(h?.qty ?? h?.quantity, 0) > 0).map((h) => String(h.stockCode || h.symbol))
       : []
   );
 
   let confirmed = 0;
   let failed = 0;
+  let stillUnknown = 0;
+  let pendingSwept = 0;
 
   for (const intent of rows) {
+    const createdMs = Date.parse(intent.created_at || '');
+    if (intent.status === 'PENDING') {
+      if (Number.isFinite(createdMs) && (nowMs - createdMs) < pendingGraceMs) {
+        continue;
+      }
+      updateOrderIntentStatus(db, intent.client_order_id, {
+        status: 'TIMEOUT_UNKNOWN',
+        errorMsg: '고아 PENDING 인텐트 감지 — 브로커 대사 전환',
+        nowIso,
+      });
+      pendingSwept += 1;
+    }
+
     let resolved = false;
+    let brokerVerified = false;
 
     // 1) 브로커 주문 상태 직접 조회 (order-status)
     if (typeof orderStatusFn === 'function') {
       try {
         const st = await orderStatusFn(intent);
+        if (st) {
+          brokerVerified = true;
+        }
         if (st && st.found) {
           const upper = String(st.status || '').toUpperCase();
           if (['FILLED', 'CONFIRMED', 'EXECUTED', 'DONE', 'COMPLETED'].includes(upper)) {
@@ -481,10 +513,10 @@ export async function reconcileTimeoutOrderIntents(db, {
 
     // 2) 토스 실시간 보유 잔고 기반 대사 폴백 (holdingsVerified=false 부분 장애 시 오판 차단)
     if (tossBal && !tossBal.isMock && tossBal.holdingsVerified !== false && Array.isArray(tossBal.holdings)) {
+      brokerVerified = true;
       const sym = String(intent.symbol);
       const side = String(intent.side).toUpperCase();
       if (side === 'BUY' && holdingsSet.has(sym)) {
-        // 기존에 이미 로컬 OPEN 포지션이 등록된 종목이라면 수량 증가(holding.qty > localOpenQty) 시에만 추가 매수 체결로 인정
         let localOpenRow = null;
         try {
           localOpenRow = db.prepare(
@@ -492,10 +524,9 @@ export async function reconcileTimeoutOrderIntents(db, {
           ).get(sym);
         } catch (_) {}
         const holdingItem = tossBal.holdings.find((h) => String(h.stockCode) === sym);
-        const localCnt = Number(localOpenRow?.cnt || 0);
-        const localQty = Number(localOpenRow?.total_qty || 0);
-        const brokerQty = Number(holdingItem?.qty || 0);
-        // 부동소수점(미국 소수점 매수 등) 오차 회피를 위해 1e-6 여유치 적용
+        const localCnt = safeFinite(localOpenRow?.cnt, 0);
+        const localQty = safeFinite(localOpenRow?.total_qty, 0);
+        const brokerQty = safeFinite(holdingItem?.qty, 0);
         if (localCnt === 0 || (holdingItem && brokerQty > localQty + 1e-6)) {
           updateOrderIntentStatus(db, intent.client_order_id, { status: 'CONFIRMED', nowIso });
           confirmed += 1;
@@ -510,8 +541,8 @@ export async function reconcileTimeoutOrderIntents(db, {
           ).get(sym);
         } catch (_) {}
         const holdingItem = tossBal.holdings.find((h) => String(h.stockCode) === sym);
-        const localQty = Number(localOpenRow?.total_qty || 0);
-        const brokerQty = Number(holdingItem?.qty || 0);
+        const localQty = safeFinite(localOpenRow?.total_qty, 0);
+        const brokerQty = safeFinite(holdingItem?.qty, 0);
         if (!holdingsSet.has(sym) || (localQty > 0 && brokerQty < localQty - 1e-6)) {
           updateOrderIntentStatus(db, intent.client_order_id, { status: 'CONFIRMED', nowIso });
           confirmed += 1;
@@ -520,17 +551,19 @@ export async function reconcileTimeoutOrderIntents(db, {
       }
     }
 
-    // 3) 5분 경과 후에도 미확정이면 FAILED 만료 처리하여 영구 락 방지
-    const createdMs = Date.parse(intent.created_at || '');
-    if (Number.isFinite(createdMs) && (nowMs - createdMs) >= maxUnknownAgeMs) {
+    // 3) 5분 경과 후에도 브로커 조회/잔고 검증이 실제로 성공한 경우에만 미체결(FAILED) 확정.
+    //    브로커 확인 불가 시 FAILED로 단정하지 않고 TIMEOUT_UNKNOWN 유지 + 재시도 대상 보존.
+    if (brokerVerified && Number.isFinite(createdMs) && (nowMs - createdMs) >= maxUnknownAgeMs) {
       updateOrderIntentStatus(db, intent.client_order_id, {
         status: 'FAILED',
-        errorMsg: '타임아웃 대사 만료 (미체결 간주)',
+        errorMsg: '타임아웃 대사 만료 (브로커 미체결 확인)',
         nowIso,
       });
       failed += 1;
+    } else {
+      stillUnknown += 1;
     }
   }
 
-  return { checked: rows.length, confirmed, failed };
+  return { checked: rows.length, confirmed, failed, stillUnknown, pendingSwept };
 }

@@ -29,6 +29,7 @@ import {
 import { NotificationService } from '../common/notification_service.mjs';
 import { dashboardEventBus } from '../common/event_bus.mjs';
 import { AssetSnapshotService } from './asset_snapshot_service.mjs';
+import { getEffectiveGatePasscode, verifyGatePasscode } from '../common/auth_session.mjs';
 import {
   calculateOrderBuyFee,
   calculateOrderSellCosts,
@@ -282,11 +283,27 @@ export async function executeProtectedRealOrder({
     orderParams.timeoutSec = Math.floor(Number(timeoutSec));
   }
 
+  // 기본 입장코드('coin') 사용 중에는 실전 진입 차단 (테스트 모드 제외)
+  if (process.env.AUTOSTOCK_TEST_MODE !== '1' && db) {
+    try {
+      const storedPass = getEffectiveGatePasscode(db);
+      if (verifyGatePasscode('coin', storedPass)) {
+        return {
+          success: false,
+          blocked: true,
+          code: 'DEFAULT_PASSCODE_BLOCKED',
+          clientOrderId: lock.clientOrderId,
+          message: '[보안 차단] 기본 입장코드(coin) 사용 중에는 실전 주문을 실행할 수 없습니다. 설정에서 입장코드를 변경하세요.',
+        };
+      }
+    } catch (_) {}
+  }
+
   try {
     const executor = typeof executeFn === 'function'
       ? executeFn
       : (params) => pythonBridge.executeOrder(params);
-    const orderRes = await executor(orderParams);
+    let orderRes = await executor(orderParams);
 
     if (!orderRes || orderRes.success === false) {
       const errMsg = orderRes?.message || '실전 주문 거부';
@@ -296,9 +313,68 @@ export async function executeProtectedRealOrder({
       }
       return {
         success: false,
+        isPendingFill: Boolean(orderRes?.isPendingFill),
+        orderStatus: orderRes?.orderStatus || orderRes?.status || 'FAILED',
         clientOrderId: lock.clientOrderId,
         message: errMsg,
         raw: orderRes,
+      };
+    }
+
+    // 체결 확정 게이트: 미체결(isPendingFill / SUBMITTED + filledQty<=0) 응답은 재조회 후 미확정이면 원장 기록 보류
+    const rawStatus = String(orderRes.orderStatus || orderRes.status || '').toUpperCase();
+    const rawFilledQty = Number(orderRes.filledQty ?? orderRes.filled_qty ?? 0);
+    const pendingByStatus = rawStatus === 'SUBMITTED' || rawStatus === 'PENDING' || rawStatus === 'OPEN';
+    const isUnconfirmedFill = Boolean(orderRes.isPendingFill) || (pendingByStatus && !(Number.isFinite(rawFilledQty) && rawFilledQty > 0));
+
+    if (isUnconfirmedFill) {
+      let confirmedFilledQty = Number.isFinite(rawFilledQty) && rawFilledQty > 0 ? rawFilledQty : 0;
+      let confirmedAvgPrice = Number(orderRes.executionPrice || 0);
+      let confirmedStatus = rawStatus || 'SUBMITTED';
+
+      if (typeof executeFn !== 'function' && typeof pythonBridge.getOrderStatus === 'function') {
+        try {
+          const st = await pythonBridge.getOrderStatus({
+            orderId: orderRes.orderId || '',
+            clientOrderId: lock.clientOrderId,
+          });
+          if (st?.found) {
+            confirmedStatus = String(st.status || confirmedStatus).toUpperCase();
+            if (Number(st.filledQty) > 0) confirmedFilledQty = Number(st.filledQty);
+            if (Number(st.avgPrice) > 0) {
+              confirmedAvgPrice = market === 'US'
+                ? Math.round(Number(st.avgPrice) * (resolvedFxRate || 1340))
+                : Math.round(Number(st.avgPrice));
+            }
+          }
+        } catch (_) {}
+      }
+
+      const filledStatuses = new Set(['FILLED', 'COMPLETED', 'EXECUTED', 'PARTIAL', 'PARTIAL_CANCELLED']);
+      if (!filledStatuses.has(confirmedStatus) && confirmedFilledQty <= 0) {
+        markSymbolReconcileRequired(sym, `주문 접수 후 체결 미확정(${confirmedStatus}) — 원장 기록 보류 및 대사 대기`, {
+          minutes: 10,
+          db,
+          botId,
+          nowMs,
+        });
+        return {
+          ...orderRes,
+          success: false,
+          isPendingFill: true,
+          orderStatus: confirmedStatus,
+          filledQty: 0,
+          clientOrderId: lock.clientOrderId,
+          message: `주문 접수됨(체결 미확정: ${confirmedStatus}) — 원장 기록 보류 후 대사 예정`,
+        };
+      }
+
+      orderRes = {
+        ...orderRes,
+        orderStatus: confirmedStatus,
+        isPendingFill: false,
+        filledQty: confirmedFilledQty > 0 ? confirmedFilledQty : orderRes.filledQty,
+        executionPrice: confirmedAvgPrice > 0 ? confirmedAvgPrice : orderRes.executionPrice,
       };
     }
 
@@ -307,6 +383,7 @@ export async function executeProtectedRealOrder({
     return {
       ...orderRes,
       success: true,
+      isPendingFill: false,
       clientOrderId: lock.clientOrderId,
     };
   } catch (err) {
@@ -1183,6 +1260,21 @@ export class TradeService {
             orderRes,
           };
         }
+        if (orderRes?.isPendingFill) {
+          updateOrderIntentStatus(db, sellIntent.clientOrderId, {
+            status: 'TIMEOUT_UNKNOWN',
+            brokerOrderId: orderRes.orderId || null,
+            errorMsg: orderRes.message || '수동 매도 체결 미확정 — 원장 기록 보류 및 대사 대기',
+            nowIso,
+          });
+          return {
+            success: false,
+            isPendingFill: true,
+            orderStatus: orderRes.orderStatus || 'SUBMITTED',
+            message: orderRes.message || '수동 매도 주문이 접수되었으나 체결이 아직 확정되지 않아 원장 기록을 보류했습니다.',
+            orderRes,
+          };
+        }
         if (!orderRes || orderRes.success === false) {
           updateOrderIntentStatus(db, sellIntent.clientOrderId, {
             status: 'FAILED',
@@ -1192,13 +1284,31 @@ export class TradeService {
           throw new Error(orderRes?.message || '실전 매도 청산 주문 실행 실패');
         }
 
+        // [Antigravity-Comment] 체결가·체결수량은 브로커 확정값(orderRes.executionPrice/filledQty) 우선 적용
+        const resolvedSellQty = Number(orderRes.filledQty) > 0
+          ? Math.min(posQty, Number(orderRes.filledQty))
+          : posQty;
+        const resolvedExecPrice = Number(orderRes.executionPrice) > 0
+          ? Number(orderRes.executionPrice)
+          : executionPrice;
+        const isPartialFill = resolvedSellQty < posQty - 1e-6;
+        const soldRatio = posQty > 0 ? (resolvedSellQty / posQty) : 1;
+        const soldBuyAmt = Math.round(posBuyAmt * soldRatio);
+        const soldBuyFee = Math.round(Number(targetPos.buy_fee || 0) * soldRatio);
+
         // [Antigravity-Comment] 매도 금액 및 제비용(매도 수수료+제세금+기지불 매수 수수료) 차감 후 순손익(KRW/%) 산출
-        const sellAmount = Math.round(executionPrice * posQty);
+        const sellAmount = Math.round(resolvedExecPrice * resolvedSellQty);
         const { totalSellCosts } = calculateOrderSellCosts(sellAmount, targetPos.stock_code, isKr ? 'KR' : 'US');
-        const feeAndTax = totalSellCosts + Number(targetPos.buy_fee || 0);
-        const profitKrw = (sellAmount - posBuyAmt) - feeAndTax;
-        const profitPct = posBuyAmt > 0 ? parseFloat(((profitKrw / posBuyAmt) * 100).toFixed(2)) : 0;
+        const feeAndTax = totalSellCosts + soldBuyFee;
+        const profitKrw = (sellAmount - soldBuyAmt) - feeAndTax;
+        const profitPct = soldBuyAmt > 0 ? parseFloat(((profitKrw / soldBuyAmt) * 100).toFixed(2)) : 0;
         const sellOrderNo = orderRes.orderId || `TORD_S_${Date.now()}`;
+
+        if (isPartialFill && orderRes.orderId) {
+          try {
+            await pythonBridge.cancelOrder({ orderId: orderRes.orderId, clientOrderId: sellIntent.clientOrderId });
+          } catch (_) {}
+        }
 
         // [Antigravity-Comment] 실계좌 매도 대금을 메모리 잔고 캐시에 반영해 봇 가용 원화 재계산 정확도 유지
         if (tossBalSell && !tossBalSell.isMock) {
@@ -1219,14 +1329,15 @@ export class TradeService {
               positionId: targetPos.id,
               tradeId: targetPos.trade_id,
               sellOrderNo,
-              sellPrice: executionPrice,
-              sellQty: posQty,
+              sellPrice: resolvedExecPrice,
+              sellQty: resolvedSellQty,
               sellAmount,
               sellDate: nowIso,
               feeAndTax,
               profitKrw,
               profitPct,
-              sellReason,
+              sellReason: isPartialFill ? `${sellReason} (부분체결 ${resolvedSellQty}/${posQty})` : sellReason,
+              allowPartial: isPartialFill,
             });
             updateOrderIntentStatus(db, sellIntent.clientOrderId, {
               status: 'CONFIRMED',
@@ -1234,7 +1345,7 @@ export class TradeService {
               nowIso,
               rethrow: true,
             });
-            const manualSellMsg = `[🐍 Python 실전매도(수동)] ${targetPos.stock_name} ${posQty}주 (${profitPct >= 0 ? '+' : ''}${profitPct}%)`;
+            const manualSellMsg = `[🐍 Python 실전매도(수동${isPartialFill ? '·부분' : ''})] ${targetPos.stock_name} ${resolvedSellQty}주 (${profitPct >= 0 ? '+' : ''}${profitPct}%)`;
             db.prepare('UPDATE bots SET real_status_msg = ?, last_status_msg = ?, updated_at = ? WHERE bot_id = ?')
               .run(manualSellMsg, manualSellMsg, nowIso, effectiveBotId);
           });

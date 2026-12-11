@@ -20,12 +20,23 @@ import sys
 import os
 import json
 import time
+import uuid
 import gzip
+import tempfile
 import argparse
 import urllib.request
 import urllib.error
 import urllib.parse
 from typing import Dict, Any, Optional
+
+
+class TossApiError(RuntimeError):
+    """토스 API HTTP 상태코드(429/422/5xx 등) 구분용 예외 클래스"""
+    def __init__(self, status_code: int, message: str, body: str = ''):
+        super().__init__(message)
+        self.status_code = status_code
+        self.body = body
+        self.retryable = status_code == 429 or (500 <= status_code < 600)
 
 
 # [Antigravity-Comment] 토스증권 OAuth 인증, 계좌 식별, 잔고/시세/체결 조회 및 주문 전송을 캡슐화한 실행기 클래스
@@ -107,19 +118,29 @@ class TossPythonExecutor:
     # [Antigravity-Comment] 매개변수: token(액세스 토큰), expires_in_sec(유효 기간, 초 단위) | 부수효과: 0o600 권한 파일 기록
     def save_cached_token(self, token: str, expires_in_sec: int):
         path = self.get_token_file_path()
+        tmp_path = None
         try:
             expires_at = int((time.time() + expires_in_sec) * 1000)
-            with open(path, 'w', encoding='utf-8') as f:
+            dir_name = os.path.dirname(path) or '.'
+            fd, tmp_path = tempfile.mkstemp(prefix='.toss_token_', suffix='.tmp', dir=dir_name)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 json.dump({'access_token': token, 'expires_at': expires_at}, f)
+                f.flush()
+                os.fsync(f.fileno())
             try:
-                # [Antigravity-Comment] 민감한 인증 토큰 파일이므로 소유자만 읽기/쓰기 가능하도록 0o600 권한 설정
-                os.chmod(path, 0o600)
+                os.chmod(tmp_path, 0o600)
             except Exception:
                 pass
+            os.replace(tmp_path, path)
+            tmp_path = None
             self.token = token
             self.token_expires_at = time.time() + expires_in_sec
         except Exception:
-            pass
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except Exception:
+                    pass
 
     # [Antigravity-Comment] 유효한 OAuth 2.0 Bearer 토큰을 반환합니다 (메모리 캐시 -> 파일 캐시 -> /oauth2/token 신규 발급).
     # [Antigravity-Comment] 매개변수: force_refresh(True 시 캐시를 무시하고 강제 재발급) | 예외: 키 미설정 시 ValueError, 인증 실패 시 RuntimeError
@@ -167,62 +188,78 @@ class TossPythonExecutor:
     # [Antigravity-Comment] 인증 토큰과 계좌 헤더를 자동 첨부하여 토스증권 REST API를 호출하는 공통 HTTP 클라이언트입니다.
     # [Antigravity-Comment] 매개변수: path(상대경로 또는 전체 URL), method(HTTP 메서드), data(JSON 바디), need_account_seq(계좌 헤더 필요 여부), retry(401 재시도 횟수)
     # [Antigravity-Comment] 반환값: 파싱된 응답 JSON dict | 예외: HTTP 401 외 오류 또는 재시도 소진 시 RuntimeError
-    def fetch_with_auth(self, path: str, method: str = 'GET', data: Optional[Dict[str, Any]] = None, need_account_seq: bool = True, retry: int = 1) -> Dict[str, Any]:
+    def fetch_with_auth(self, path: str, method: str = 'GET', data: Optional[Dict[str, Any]] = None, need_account_seq: bool = True, retry: int = 1, max_backoff_retries: int = 2) -> Dict[str, Any]:
         token = self.get_auth_token()
         # [Antigravity-Comment] 계좌 헤더가 필요한 엔드포인트인데 account_seq가 미확정이면 /api/v1/accounts로 먼저 조회
         if need_account_seq and self.account_seq is None:
             self.resolve_account_seq()
 
         url = path if path.startswith('http') else f"{self.config['base_url']}{path}"
-        headers = {
-            'Authorization': f"Bearer {token}",
-            'Content-Type': 'application/json'
-        }
-        if need_account_seq and self.account_seq:
-            headers['X-Tossinvest-Account'] = str(self.account_seq)
+        is_order_post = '/api/v1/orders' in str(path) and method.upper() == 'POST'
+        req_timeout = 10 if is_order_post else 8
 
-        body_bytes = json.dumps(data).encode('utf-8') if data is not None else None
-        req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
-        req_timeout = 10 if '/api/v1/orders' in str(path) and method == 'POST' else 8
+        attempt = 0
+        while True:
+            headers = {
+                'Authorization': f"Bearer {self.token or token}",
+                'Content-Type': 'application/json'
+            }
+            if need_account_seq and self.account_seq:
+                headers['X-Tossinvest-Account'] = str(self.account_seq)
 
-        try:
-            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
-                return json.loads(self._decode_body(resp.read()))
-        except urllib.error.HTTPError as e:
-            err_body = self._decode_body(e.read())
-            # [Antigravity-Comment] 서버 측 토큰 폐기/만료(401) 시 메모리 토큰을 비우고 강제 재발급 후 1회 자동 재시도
-            if e.code == 401 and retry > 0:
-                # Token revoked or expired, force refresh and retry
-                self.token = None
-                self.token_expires_at = 0.0
-                self.get_auth_token(force_refresh=True)
-                return self.fetch_with_auth(path, method, data, need_account_seq, retry - 1)
-            raise RuntimeError(f"토스 API 오류 ({e.code}): {err_body}")
-        except Exception as e:
-            raise RuntimeError(f"토스 API 요청 실패: {str(e)}")
+            body_bytes = json.dumps(data).encode('utf-8') if data is not None else None
+            req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
+
+            try:
+                with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+                    return json.loads(self._decode_body(resp.read()))
+            except urllib.error.HTTPError as e:
+                err_body = self._decode_body(e.read())
+                # [Antigravity-Comment] 서버 측 토큰 폐기/만료(401) 시 메모리 토큰을 비우고 강제 재발급 후 1회 자동 재시도
+                if e.code == 401 and retry > 0:
+                    self.token = None
+                    self.token_expires_at = 0.0
+                    self.get_auth_token(force_refresh=True)
+                    return self.fetch_with_auth(path, method, data, need_account_seq, retry - 1, max_backoff_retries)
+                # 422 등은 즉시 실패 (재시도 금지). 429/5xx만 지수 백오프 적용 (주문 POST는 동일 clientOrderId가 명시된 경우에만 429 제한 재시도)
+                is_retryable_status = (e.code == 429) or (500 <= e.code < 600)
+                can_retry_order = (not is_order_post) or (e.code == 429 and isinstance(data, dict) and bool(data.get('clientOrderId')))
+                if is_retryable_status and can_retry_order and attempt < max_backoff_retries:
+                    attempt += 1
+                    time.sleep(0.5 * (2 ** (attempt - 1)))
+                    continue
+                raise TossApiError(e.code, f"토스 API 오류 ({e.code}): {err_body}", err_body)
+            except Exception as e:
+                raise RuntimeError(f"토스 API 요청 실패: {str(e)}")
 
     # [Antigravity-Comment] 계좌 목록(/api/v1/accounts)에서 설정된 account_no에 해당하는 accountSeq를 찾아 캐시합니다.
-    # [Antigravity-Comment] 반환값: 정수형 accountSeq (일치 계좌 미발견 시 첫 번째 계좌, 계좌 목록이 비었으면 기본값 1)
+    # [Antigravity-Comment] 계좌 목록이 비어 있거나 설정된 account_no와 일치하는 계좌가 없으면 accountSeq=1 폴백 대신 명시적 예외를 발생시킵니다.
     def resolve_account_seq(self) -> int:
         if self.account_seq is not None:
             return self.account_seq
 
         res = self.fetch_with_auth('/api/v1/accounts', method='GET', need_account_seq=False)
         accounts = res.get('result', [])
-        target_no = str(self.config.get('account_no', ''))
+        if not isinstance(accounts, list) or len(accounts) == 0:
+            raise RuntimeError("토스 계좌 목록 조회 결과가 비어 있어 accountSeq를 확정할 수 없습니다.")
 
-        matched = next((a for a in accounts if str(a.get('accountNo')) == target_no), None)
-        # [Antigravity-Comment] 설정된 계좌번호와 정확히 일치하는 항목이 없으면 첫 번째 계좌로 폴백
-        if not matched and accounts:
+        target_no = str(self.config.get('account_no', '') or '').strip()
+        if target_no:
+            matched = next((a for a in accounts if str(a.get('accountNo', '')).strip() == target_no), None)
+            if not matched:
+                raise RuntimeError(f"설정된 토스 계좌번호({target_no})와 일치하는 계좌를 찾을 수 없습니다.")
+        else:
+            if len(accounts) > 1:
+                raise RuntimeError("토스 계좌가 복수 개 존재하지만 설정된 account_no가 비어 있어 계좌를 특정할 수 없습니다.")
             matched = accounts[0]
 
-        if matched:
-            self.account_seq = int(matched['accountSeq'])
-            self.account_no = str(matched['accountNo'])
-            return self.account_seq
+        seq_val = matched.get('accountSeq')
+        if seq_val is None:
+            raise RuntimeError("토스 계좌 응답에 accountSeq가 누락되었습니다.")
 
-        self.account_seq = 1
-        return 1
+        self.account_seq = int(seq_val)
+        self.account_no = str(matched.get('accountNo') or target_no)
+        return self.account_seq
 
     # [Antigravity-Comment] 토스증권 Open API에서 현재 USD/KRW 환율을 조회합니다 (실패 시 1340.0원 기본값 폴백).
     def get_exchange_rate(self) -> float:
@@ -320,8 +357,8 @@ class TossPythonExecutor:
             # 심볼이 숫자로 시작하면 국내(KR), 알파벳이면 미국(US)
             market = 'KR' if symbol and symbol[0].isdigit() else 'US'
 
-        # [Antigravity-Comment] 멱등성 및 사후 주문 대사(reconciliation)를 위해 미지정 시 밀리초 기반 고유 clientOrderId 자동 부여
-        client_order_id = params.get('clientOrderId') or f"py-order-{int(time.time() * 1000)}"
+        # [Antigravity-Comment] 멱등성 및 사후 주문 대사(reconciliation)를 위해 미지정 시 UUID 기반 고유 clientOrderId 자동 부여
+        client_order_id = params.get('clientOrderId') or f"py-order-{uuid.uuid4().hex[:16]}"
 
         payload = {
             'clientOrderId': client_order_id,
@@ -456,26 +493,37 @@ class TossPythonExecutor:
                     if order_status in rejected_statuses or (order_status in filled_statuses and filled_qty > 0):
                         break
 
-            if order_status not in (rejected_statuses | filled_statuses) and filled_qty <= 0:
+            if order_status not in (rejected_statuses | filled_statuses):
                 cancel_res = self.cancel_order(order_id, client_order_id)
-                return {
-                    'success': False,
-                    'status': 'CANCELLED_UNFILLED',
-                    'orderStatus': 'CANCELLED_UNFILLED',
-                    'executor': 'Python Toss Executor v1.4',
-                    'orderId': order_id,
-                    'clientOrderId': client_order_id,
-                    'filled_qty': filled_qty,
-                    'filledQty': filled_qty,
-                    'symbol': symbol,
-                    'side': side,
-                    'orderType': payload['orderType'],
-                    'market': market,
-                    'sessionCode': session_code,
-                    'message': f"지정가 미체결 타임아웃({wait_limit_sec}초) 자동 취소 처리",
-                    'cancelResponse': cancel_res,
-                    'response': res,
-                }
+                post_st = cancel_res.get('postCancelStatus') or {}
+                if post_st.get('found'):
+                    order_status = str(post_st.get('status') or order_status).upper()
+                    if float(post_st.get('filledQty') or 0.0) > 0:
+                        filled_qty = float(post_st.get('filledQty'))
+                    if float(post_st.get('avgPrice') or 0.0) > 0:
+                        avg_raw_price = float(post_st.get('avgPrice'))
+                if filled_qty <= 0:
+                    return {
+                        'success': False,
+                        'status': 'CANCELLED_UNFILLED' if cancel_res.get('success') else 'CANCEL_UNCERTAIN',
+                        'orderStatus': 'CANCELLED_UNFILLED' if cancel_res.get('success') else (order_status or 'SUBMITTED'),
+                        'isPendingFill': not bool(cancel_res.get('success')),
+                        'executor': 'Python Toss Executor v1.4',
+                        'orderId': order_id,
+                        'clientOrderId': client_order_id,
+                        'filled_qty': filled_qty,
+                        'filledQty': filled_qty,
+                        'symbol': symbol,
+                        'side': side,
+                        'orderType': payload['orderType'],
+                        'market': market,
+                        'sessionCode': session_code,
+                        'message': f"지정가 미체결 타임아웃({wait_limit_sec}초) 자동 취소 처리",
+                        'cancelResponse': cancel_res,
+                        'response': res,
+                    }
+                # 부분체결 후 잔여 수량 취소 완료 -> 체결된 수량(filled_qty)만 반환하고 잔여 취소 결과 포함
+                order_status = 'PARTIAL_CANCELLED' if cancel_res.get('success') else 'PARTIAL'
 
         if order_status in rejected_statuses:
             return {
@@ -529,7 +577,7 @@ class TossPythonExecutor:
             return True
 
     def cancel_order(self, order_id: str, client_order_id: str = '') -> Dict[str, Any]:
-        """미체결 지정가 주문 자동 취소 요청"""
+        """미체결/부분체결 잔여 주문 취소 요청 후 상태 재조회 검증"""
         target_id = str(order_id or client_order_id or '').strip()
         if not target_id:
             return {'success': False, 'error': 'orderId 필요'}
@@ -541,7 +589,8 @@ class TossPythonExecutor:
         for ep, method, data in attempts:
             try:
                 res = self.fetch_with_auth(ep, method=method, data=data, need_account_seq=True)
-                return {'success': True, 'endpoint': ep, 'response': res}
+                post_status = self.get_order_status({'orderId': target_id, 'clientOrderId': client_order_id})
+                return {'success': True, 'endpoint': ep, 'response': res, 'postCancelStatus': post_status}
             except Exception as e:
                 last_err = str(e)
                 continue
@@ -605,7 +654,7 @@ class TossPythonExecutor:
 # [Antigravity-Comment] 예외 발생 시에도 호출부(Node.js 등)가 파싱할 수 있도록 JSON 에러 객체를 stdout에 출력한 뒤 종료 코드 1로 종료합니다.
 def main():
     parser = argparse.ArgumentParser(description="Toss Securities Python Core Executor")
-    parser.add_argument('--action', required=True, choices=['balance', 'order', 'order-status', 'health', 'rate', 'quote'], help="Action to execute")
+    parser.add_argument('--action', required=True, choices=['balance', 'order', 'order-status', 'cancel', 'health', 'rate', 'quote'], help="Action to execute")
     parser.add_argument('--params', default='{}', help="JSON string of order parameters")
     parser.add_argument('--root', default=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), help="Project root directory")
     parser.add_argument('--order-type', dest='order_type', default=None, help="Order type override (LIMIT|MARKET)")
@@ -654,6 +703,11 @@ def main():
         elif args.action == 'order-status':
             params = json.loads(args.params)
             result = executor.get_order_status(params)
+            print(json.dumps(result, ensure_ascii=False))
+
+        elif args.action == 'cancel':
+            params = json.loads(args.params)
+            result = executor.cancel_order(params.get('orderId', ''), params.get('clientOrderId', ''))
             print(json.dumps(result, ensure_ascii=False))
 
     except Exception as e:

@@ -478,7 +478,9 @@ export class MarketService {
     const resolvedOpen = openPrice || (currentPrice * (1 - changeRate / 100));
     const resolvedHigh = highPrice || Math.max(currentPrice, resolvedOpen);
     const resolvedLow = lowPrice || Math.min(currentPrice, resolvedOpen);
-    const resolvedVolume = volume || 100000;
+    const resolvedVolume = Number.isFinite(Number(volume)) && Number(volume) > 0 ? Number(volume) : 0;
+    const lastCandleObj = Array.isArray(candles) && candles.length > 0 ? candles[candles.length - 1] : null;
+    const lastBarDate = lastCandleObj?.date || lastCandleObj?.candle_date || null;
     const trackedVwap = MarketService.updateAndResolveIntradayVwap(code, currentPrice, resolvedVolume, {
       isMock: Boolean(pInfo?.isMock),
       explicitVwap: pInfo?.vwap,
@@ -533,8 +535,10 @@ export class MarketService {
         open: resolvedOpen,
         high: resolvedHigh,
         low: resolvedLow,
-        askPrice1: pInfo?.askPrice1 || currentPrice,
-        bidPrice1: pInfo?.bidPrice1 || currentPrice,
+        askPrice1: pInfo?.askPrice1 ?? null,
+        bidPrice1: pInfo?.bidPrice1 ?? null,
+        fetchedAt: pInfo?.fetchedAt || new Date().toISOString(),
+        lastBarDate,
         volume: resolvedVolume,
         sessionProgress,
         ...(trackedVwap !== undefined ? { vwap: trackedVwap } : {}),

@@ -21,6 +21,30 @@
 
 ## 🚀 버전별 상세 변경 내역 (Changelog)
 
+### [0.0.17] - 2026-12-11
+- **커밋 성격**: `fix / feat / security`
+- **커밋 메시지**: `fix(trading,security,scheduler): enforce fill confirmation gate, unify kill-switch (-3.0%), harden settings/auth guards, and add scheduler/fail-closed tests (v0.0.17)`
+- **주요 내용**: 실전 운용 안정성과 보안 강화를 위해 체결 확정 게이트, 킬스위치 단일화, 원장 트랜잭션/부분체결·고아 인텐트 복구, 설정 API 가드 우회 차단, 인증·DB 보안 및 프론트엔드 수동 청산/에러 배너/SSE 표시를 일괄 개선하고 검증 테스트를 확충했다.
+- **세부 변경사항**:
+  - **체결 확정 게이트 & 원장 원자성 (`backend/python/toss_executor.py`, `backend/services/trade_service.mjs`, `backend/services/scheduler_service.mjs`, `backend/common/trade_ledger.mjs`)**:
+    - 미체결(`isPendingFill`/`SUBMITTED`) 응답 재조회 및 미확정 시 원장 기록 보류(`TIMEOUT_UNKNOWN`), 시간외 지정가 부분체결 타임아웃 시 잔여 수량 자동 취소 및 취소 후 상태 재조회 검증.
+    - `openTradeAndPosition`/`closeTradeAndPosition` 내부 원자적 트랜잭션 강제, `allowPartial` 분할 청산 및 `sellQty` 범위 검증, 수동/자동 매도 `executionPrice`/`filledQty` 우선 반영.
+    - `cancel` CLI 및 `PythonExecutorBridge.cancelOrder()` 노출, `clientOrderId` UUID 계열 통일, HTTP 429/422/5xx 분류 및 지수 백오프, 토큰 캐시 원자적 쓰기(`tmp+rename`).
+  - **킬스위치 단일화 & 지표/시세 Fail-Closed (`backend/common/risk_guard.mjs`, `backend/common/pre_trade_guard.mjs`, `backend/common/indicator_calculator.mjs`, `backend/common/kiwoom_client.mjs`, `backend/services/market_service.mjs`)**:
+    - 일일 손실 한도를 `guard_daily_loss_limit_pct`(**-3.0%**) 단일 원천으로 통일하고, `dailyPnl`을 전일 종가 대비 당일 변동분 + 금일 실현손익, 분모를 `real_total_budget` 고정 및 `safeFinite`로 보강.
+    - 60봉 미만 `ma60=null`, 20봉 미만 `ret20d=null` 및 `hasInsufficientData`/`missingIndicators` 반환, 합성 캔들 시드 고정 결정론적 PRNG 전환.
+    - `kiwoom_client.mjs` `isMock` 전파, `getAccessToken` in-flight 공유 및 `requestKiwoomTr` 공용 헬퍼 추가, 호가 날조(`ask=bid=currentPrice`)·거래량 `100000` 폴백·`getMarketRegime()` 가짜 `kosdaq60MA` 제거.
+    - `toss_client.mjs`/`toss_executor.py` `accountSeq=1` silent 폴백 제거 및 `sendOrder` 파라미터/모의모드 검증.
+  - **보안·설정 가드·DB 정합성 (`backend/common/auth_session.mjs`, `backend/controllers/settings_controller.mjs`, `backend/controllers/onboarding_controller.mjs`, `backend/controllers/health_controller.mjs`, `backend/services/bot_service.mjs`, `backend/db/index.mjs`, `backend/db/pg_sync.mjs`)**:
+    - DB 초기 `gate_passcode` scrypt 해시 시딩 + 기동 시 기존 평문 자동 해시 마이그레이션 + 평문 비교 분기 제거, 기본 코드(`coin`) 실전 주문 차단, 온보딩 완료 루프백 전용 제한, 로그아웃 서버 측 세션 폐기 목록 및 응답 본문 `token` 제거.
+    - `POST /api/system/settings` `guard_*` 우회 차단(범위 검증 강제), `BotService.updateBot` 존재/TP·SL 범위/`DEFAULT_BOT_PRESETS` 기반 `config_json` 키 화이트리스트 적용.
+    - `ALLOW_SQLITE_FALLBACK` 명시 옵션화(`SQLITE_DB_PATH` 존중), `schema_migrations`/`PRAGMA user_version`, 손익 0원 날조 백필 중단(`ledger_audit_logs` 기록), `min_volume_krw` 50억 시드·마이그레이션, PG→SQLite 백업 테이블 보강 및 `mirrorDeletes` 0건 안전 가드.
+  - **수급·스케줄러·백테스트·프론트·인프라 (`backend/services/investor_flow_service.mjs`, `backend/common/virtual_engine.mjs`, `backend/common/log_rotator.mjs`, `frontend/src/*`, `scripts/*`, `Dockerfile`, `docker-compose.yml`, `tests/scheduler.test.mjs`)**:
+    - 일일 수급 부분 실패 종목(`failedSymbols`) 당일 재시도, 백필 종목별 검사 및 실패 시 리셋, 장중 갱신 실패 시 타임스탬프 롤백, 주간 로테이션/배당 지연 보정 창 및 기동 직후 인텐트 대사 스윕 추가.
+    - 주간 로테이션 하한(전원 음수/무거래 관망), `bot_08` VWAP 이탈 청산, `bot_05` SuperTrend 단일 산식(`calcSuperTrendUpper`), FastReplay 0.05% 슬리피지·다음 봉 시가 진입, 로그 로테이션 KST 단일화.
+    - `PositionsTable` 즉시 청산 버튼(실전 2차 확인), `App.jsx` 에러 배너·재시도·`fetchStats` 모드 복원·백업 복원 확인 모달·패스코드 규칙, `Header` SSE 상태 배지, `SettingsPanel` `1,000만원` 폴백 저장 차단 및 `realTotalBudget` 입력란 복원.
+    - `tests/scheduler.test.mjs` 신설(140/140 PASS), `bump_version.mjs` 락파일·인스톨러 버전 동기화, `build_installer.mjs` 클린 복사, Docker `npm ci`/헬스체크 및 `package.json` 스크립트 보강.
+
 ### [0.0.16] - 2026-12-10
 - **커밋 성격**: `fix / feat`
 - **커밋 메시지**: `fix(quant): block entries on missing data instead of estimating; feat(investor): wire Kiwoom ka10060/ka10063 supply flow to bot_02 with 60-day backfill and intraday provisional streak (v0.0.16)`

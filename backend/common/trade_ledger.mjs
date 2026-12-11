@@ -109,6 +109,13 @@ export function calculateOrderSellCosts(sellAmount, stockCode, market = null) {
  * @param {object} params - 매수 원장 기록 파라미터
  * @returns {{ tradeId: number|bigint, positionId: number|bigint }} 생성된 거래 ID 및 포지션 ID
  */
+function runAtomic(db, fn) {
+  if (db && typeof db.transaction === 'function') {
+    return db.transaction(fn)();
+  }
+  return fn();
+}
+
 export function openTradeAndPosition(db, {
   botId,
   tradeMode = 'REAL',
@@ -125,57 +132,59 @@ export function openTradeAndPosition(db, {
   buyReason = null,
   originBotId = null,
 }) {
-  const resolvedOrigin = originBotId || botId;
-  const tradeRes = db.prepare(`
-    INSERT INTO trades (
-      bot_id, trade_mode, stock_code, stock_name, buy_order_no,
-      buy_price, buy_qty, buy_amount, buy_date, fee_and_tax, status, origin_bot_id, buy_reason
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'HOLDING', ?, ?)
-  `).run(
-    botId,
-    tradeMode,
-    stockCode,
-    stockName,
-    orderNo,
-    price,
-    qty,
-    amount,
-    buyDate,
-    buyFee,
-    resolvedOrigin,
-    buyReason
-  );
+  return runAtomic(db, () => {
+    const resolvedOrigin = originBotId || botId;
+    const tradeRes = db.prepare(`
+      INSERT INTO trades (
+        bot_id, trade_mode, stock_code, stock_name, buy_order_no,
+        buy_price, buy_qty, buy_amount, buy_date, fee_and_tax, status, origin_bot_id, buy_reason
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'HOLDING', ?, ?)
+    `).run(
+      botId,
+      tradeMode,
+      stockCode,
+      stockName,
+      orderNo,
+      price,
+      qty,
+      amount,
+      buyDate,
+      buyFee,
+      resolvedOrigin,
+      buyReason
+    );
 
-  const tradeId = tradeRes.lastInsertRowid;
-  const posRes = db.prepare(`
-    INSERT INTO bot_positions (
-      bot_id, trade_mode, stock_code, stock_name, order_no,
-      qty, avg_buy_price, buy_amount, buy_fee, trade_id, status,
-      highest_price, trailing_active, created_at, origin_bot_id, buy_reason
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, 0, ?, ?, ?)
-  `).run(
-    botId,
-    tradeMode,
-    stockCode,
-    stockName,
-    posOrderNo || orderNo,
-    qty,
-    price,
-    amount,
-    buyFee,
-    tradeId,
-    highestPrice ?? price,
-    buyDate,
-    resolvedOrigin,
-    buyReason
-  );
+    const tradeId = tradeRes.lastInsertRowid;
+    const posRes = db.prepare(`
+      INSERT INTO bot_positions (
+        bot_id, trade_mode, stock_code, stock_name, order_no,
+        qty, avg_buy_price, buy_amount, buy_fee, trade_id, status,
+        highest_price, trailing_active, created_at, origin_bot_id, buy_reason
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, 0, ?, ?, ?)
+    `).run(
+      botId,
+      tradeMode,
+      stockCode,
+      stockName,
+      posOrderNo || orderNo,
+      qty,
+      price,
+      amount,
+      buyFee,
+      tradeId,
+      highestPrice ?? price,
+      buyDate,
+      resolvedOrigin,
+      buyReason
+    );
 
-  return {
-    tradeId,
-    positionId: posRes.lastInsertRowid,
-  };
+    return {
+      tradeId,
+      positionId: posRes.lastInsertRowid,
+    };
+  });
 }
 
 /**
@@ -203,88 +212,154 @@ export function closeTradeAndPosition(db, {
   profitKrw = 0,
   profitPct = 0,
   sellReason = null,
+  allowPartial = false,
 }) {
-  let posSnapshot = null;
-  if (positionId) {
-    try {
-      posSnapshot = db.prepare(
-        'SELECT bot_id, origin_bot_id, qty, avg_buy_price, buy_amount FROM bot_positions WHERE id = ?'
-      ).get(positionId) || null;
-    } catch (_) {}
-    db.prepare(`
-      UPDATE bot_positions
-      SET status = 'CLOSED', closed_at = ?
-      WHERE id = ?
-    `).run(sellDate, positionId);
-  }
+  return runAtomic(db, () => {
+    let posSnapshot = null;
+    if (positionId) {
+      try {
+        posSnapshot = db.prepare(
+          'SELECT bot_id, trade_mode, stock_code, stock_name, order_no, origin_bot_id, qty, avg_buy_price, buy_amount, buy_fee, buy_reason, created_at FROM bot_positions WHERE id = ?'
+        ).get(positionId) || null;
+      } catch (_) {}
 
-  if (tradeId) {
-    if (posSnapshot) {
-      // [Antigravity-Comment] 포지션 스냅샷이 유효(>0)하면 물타기/이관으로 변경된 평단·수량·봇 ID까지 원장(trades)에 일치시켜 손익 왜곡 방지
+      const posQty = Number(posSnapshot?.qty || 0);
+      const numSellQty = Number(sellQty);
+      if (posSnapshot && posQty > 0 && Number.isFinite(numSellQty)) {
+        if (numSellQty <= 0 || numSellQty > posQty + 1e-6) {
+          throw new Error(`유효하지 않은 매도 수량(sellQty=${numSellQty}, posQty=${posQty})`);
+        }
+        const remainingQty = Number((posQty - numSellQty).toFixed(6));
+        if (remainingQty > 1e-6 && allowPartial) {
+          const soldRatio = numSellQty / posQty;
+          const soldBuyAmt = Math.round(Number(posSnapshot.buy_amount || 0) * soldRatio);
+          const remBuyAmt = Math.max(0, Math.round(Number(posSnapshot.buy_amount || 0) - soldBuyAmt));
+          const remBuyFee = Math.max(0, Math.round(Number(posSnapshot.buy_fee || 0) * (1 - soldRatio)));
+          // 잔량 포지션은 OPEN 유지
+          db.prepare(`
+            UPDATE bot_positions
+            SET qty = ?, buy_amount = ?, buy_fee = ?
+            WHERE id = ?
+          `).run(remainingQty, remBuyAmt, remBuyFee, positionId);
+          // 분할 청산분은 별도 CLOSED trade 레코드로 기록
+          db.prepare(`
+            INSERT INTO trades (
+              bot_id, trade_mode, stock_code, stock_name, buy_order_no,
+              buy_price, buy_qty, buy_amount, buy_date,
+              sell_order_no, sell_price, sell_qty, sell_amount, sell_date,
+              fee_and_tax, profit_krw, profit_pct, status, origin_bot_id, buy_reason, sell_reason
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CLOSED', ?, ?, ?)
+          `).run(
+            posSnapshot.bot_id,
+            posSnapshot.trade_mode || 'REAL',
+            posSnapshot.stock_code,
+            posSnapshot.stock_name,
+            posSnapshot.order_no || null,
+            Number(posSnapshot.avg_buy_price || 0),
+            numSellQty,
+            soldBuyAmt,
+            posSnapshot.created_at || sellDate,
+            sellOrderNo,
+            sellPrice,
+            numSellQty,
+            sellAmount,
+            sellDate,
+            feeAndTax,
+            profitKrw,
+            profitPct,
+            posSnapshot.origin_bot_id || posSnapshot.bot_id,
+            posSnapshot.buy_reason || null,
+            sellReason
+          );
+          // 기존 HOLDING trade 수량/매수금도 잔량으로 동기화
+          if (tradeId) {
+            db.prepare(`
+              UPDATE trades
+              SET buy_qty = ?, buy_amount = ?
+              WHERE id = ? AND status = 'HOLDING'
+            `).run(remainingQty, remBuyAmt, tradeId);
+          }
+          return { partial: true, remainingQty };
+        }
+      }
+
       db.prepare(`
-        UPDATE trades
-        SET bot_id = COALESCE(?, bot_id),
-            origin_bot_id = COALESCE(origin_bot_id, ?),
-            buy_price = CASE WHEN CAST(? AS NUMERIC) > 0 THEN CAST(? AS NUMERIC) ELSE buy_price END,
-            buy_qty = CASE WHEN CAST(? AS NUMERIC) > 0 THEN CAST(? AS NUMERIC) ELSE buy_qty END,
-            buy_amount = CASE WHEN CAST(? AS NUMERIC) > 0 THEN CAST(? AS NUMERIC) ELSE buy_amount END,
-            sell_order_no = ?,
-            sell_price = ?,
-            sell_qty = ?,
-            sell_amount = ?,
-            sell_date = ?,
-            fee_and_tax = ?,
-            profit_krw = ?,
-            profit_pct = ?,
-            sell_reason = ?,
-            status = 'CLOSED'
+        UPDATE bot_positions
+        SET status = 'CLOSED', closed_at = ?
         WHERE id = ?
-      `).run(
-        posSnapshot.bot_id || null,
-        posSnapshot.origin_bot_id || null,
-        Number(posSnapshot.avg_buy_price || 0),
-        Number(posSnapshot.avg_buy_price || 0),
-        Number(posSnapshot.qty || 0),
-        Number(posSnapshot.qty || 0),
-        Number(posSnapshot.buy_amount || 0),
-        Number(posSnapshot.buy_amount || 0),
-        sellOrderNo,
-        sellPrice,
-        sellQty,
-        sellAmount,
-        sellDate,
-        feeAndTax,
-        profitKrw,
-        profitPct,
-        sellReason,
-        tradeId
-      );
-    } else {
-      db.prepare(`
-        UPDATE trades
-        SET sell_order_no = ?,
-            sell_price = ?,
-            sell_qty = ?,
-            sell_amount = ?,
-            sell_date = ?,
-            fee_and_tax = ?,
-            profit_krw = ?,
-            profit_pct = ?,
-            sell_reason = ?,
-            status = 'CLOSED'
-        WHERE id = ?
-      `).run(
-        sellOrderNo,
-        sellPrice,
-        sellQty,
-        sellAmount,
-        sellDate,
-        feeAndTax,
-        profitKrw,
-        profitPct,
-        sellReason,
-        tradeId
-      );
+      `).run(sellDate, positionId);
     }
-  }
+
+    if (tradeId) {
+      if (posSnapshot) {
+        // [Antigravity-Comment] 포지션 스냅샷이 유효(>0)하면 물타기/이관으로 변경된 평단·수량·봇 ID까지 원장(trades)에 일치시켜 손익 왜곡 방지
+        db.prepare(`
+          UPDATE trades
+          SET bot_id = COALESCE(?, bot_id),
+              origin_bot_id = COALESCE(origin_bot_id, ?),
+              buy_price = CASE WHEN CAST(? AS NUMERIC) > 0 THEN CAST(? AS NUMERIC) ELSE buy_price END,
+              buy_qty = CASE WHEN CAST(? AS NUMERIC) > 0 THEN CAST(? AS NUMERIC) ELSE buy_qty END,
+              buy_amount = CASE WHEN CAST(? AS NUMERIC) > 0 THEN CAST(? AS NUMERIC) ELSE buy_amount END,
+              sell_order_no = ?,
+              sell_price = ?,
+              sell_qty = ?,
+              sell_amount = ?,
+              sell_date = ?,
+              fee_and_tax = ?,
+              profit_krw = ?,
+              profit_pct = ?,
+              sell_reason = ?,
+              status = 'CLOSED'
+          WHERE id = ?
+        `).run(
+          posSnapshot.bot_id || null,
+          posSnapshot.origin_bot_id || null,
+          Number(posSnapshot.avg_buy_price || 0),
+          Number(posSnapshot.avg_buy_price || 0),
+          Number(posSnapshot.qty || 0),
+          Number(posSnapshot.qty || 0),
+          Number(posSnapshot.buy_amount || 0),
+          Number(posSnapshot.buy_amount || 0),
+          sellOrderNo,
+          sellPrice,
+          sellQty,
+          sellAmount,
+          sellDate,
+          feeAndTax,
+          profitKrw,
+          profitPct,
+          sellReason,
+          tradeId
+        );
+      } else {
+        db.prepare(`
+          UPDATE trades
+          SET sell_order_no = ?,
+              sell_price = ?,
+              sell_qty = ?,
+              sell_amount = ?,
+              sell_date = ?,
+              fee_and_tax = ?,
+              profit_krw = ?,
+              profit_pct = ?,
+              sell_reason = ?,
+              status = 'CLOSED'
+          WHERE id = ?
+        `).run(
+          sellOrderNo,
+          sellPrice,
+          sellQty,
+          sellAmount,
+          sellDate,
+          feeAndTax,
+          profitKrw,
+          profitPct,
+          sellReason,
+          tradeId
+        );
+      }
+    }
+    return { partial: false, remainingQty: 0 };
+  });
 }

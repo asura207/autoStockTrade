@@ -18,7 +18,7 @@ flowchart TD
     end
 
     subgraph LLM_Intelligence["하이브리드 다중 AI 인텔리전스 (Gemini Dual-Track)"]
-        WORKER["Python Worker (llm_filter_worker.py)<br/>Gemini 2.5 Flash (속보 5분) & Pro (거시 60분)"]
+        WORKER["Python Worker (llm_filter_worker.py)<br/>Gemini 2.5 Flash (속보 30분) & Pro (거시 60분)"]
         CB["Circuit Breaker (15분 쿨다운 장애 방어)"]
         REGIME["market_regime_filter<br/>(KR/US 독립 리스크 & 블랙리스트)"]
         WORKER --> CB --> REGIME
@@ -150,7 +150,7 @@ autoStockTrader/
 │   └── broker_config.json              # 키움/토스/Gemini 키 설정 파일 (.gitignore 보호)
 ├── scripts/
 │   ├── build_installer.mjs             # /install 배포 패키지 자동 동기화 빌더
-│   ├── bump_version.mjs                # 버전 및 history.md 자동 업데이트 도구
+│   ├── bump_version.mjs                # 버전(version.json/package*.json/README) 일괄 업데이트 도구 (history.md는 수동 작성)
 │   ├── test_quant_indicators.mjs       # 11대 퀀트 지표 및 알고리즘 검증 테스트
 │   ├── frontend_server.mjs             # 정적 프론트 서빙 및 API 리버스 프록시 서버
 │   ├── setup_postgresql.sh             # PostgreSQL 16 자동 설치 및 DB 생성 스크립트

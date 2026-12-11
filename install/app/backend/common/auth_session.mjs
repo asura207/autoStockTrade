@@ -93,17 +93,43 @@ export function hashGatePasscode(plain) {
  * [Antigravity-Comment]
  * 사용자 입력 입장 코드(`inputCode`)를 저장된 패스코드(`storedValue`: scrypt 해시 또는 레거시 평문)와 상수 시간 비교합니다.
  */
+// 서버 측 로그아웃 세션 폐기 목록 (token -> expMs)
+const revokedSessionTokens = new Map();
+
+function pruneRevokedTokens(nowMs = Date.now()) {
+  if (revokedSessionTokens.size === 0) return;
+  for (const [tok, exp] of revokedSessionTokens.entries()) {
+    if (!Number.isFinite(exp) || exp <= nowMs) {
+      revokedSessionTokens.delete(tok);
+    }
+  }
+}
+
+export function revokeSessionToken(token, ttlMs = 24 * 60 * 60 * 1000) {
+  if (!token || typeof token !== 'string') return;
+  pruneRevokedTokens();
+  let exp = Date.now() + ttlMs;
+  try {
+    const parts = token.split('.');
+    if (parts.length === 2) {
+      const payload = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+      if (Number(payload?.exp) > Date.now()) exp = Number(payload.exp);
+    }
+  } catch (_) {}
+  revokedSessionTokens.set(token, exp);
+}
+
 export function verifyGatePasscode(inputCode, storedValue) {
   const input = String(inputCode ?? '').trim();
   const stored = String(storedValue ?? '').trim();
   if (!input || !stored) return false;
-  if (isHashedPasscode(stored)) {
-    const [, saltHex, hashHex] = stored.split('$');
-    const actualBuf = crypto.scryptSync(input, Buffer.from(saltHex, 'hex'), 32);
-    const expectedBuf = Buffer.from(hashHex, 'hex');
-    return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+  if (!isHashedPasscode(stored)) {
+    return false;
   }
-  return timingSafeEqualText(input, stored);
+  const [, saltHex, hashHex] = stored.split('$');
+  const actualBuf = crypto.scryptSync(input, Buffer.from(saltHex, 'hex'), 32);
+  const expectedBuf = Buffer.from(hashHex, 'hex');
+  return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
 /**
@@ -244,6 +270,8 @@ export function createSignedSessionToken(passcode) {
  */
 export function verifySignedSessionToken(token, passcode) {
   if (!token || typeof token !== 'string') return false;
+  pruneRevokedTokens();
+  if (revokedSessionTokens.has(token)) return false;
   const parts = token.split('.');
   if (parts.length !== 2) return false;
   const [encoded, sig] = parts;

@@ -248,16 +248,82 @@ export class SettingsController {
       }
       if (Object.prototype.hasOwnProperty.call(body.settings, 'gate_passcode')) {
         const trimmedCode = String(body.settings.gate_passcode ?? '').trim();
-        if (!trimmedCode) {
-          return sendError(res, 400, '변경할 입장 코드를 입력해주세요.');
+        if (trimmedCode.length < 4) {
+          return sendError(res, 400, '변경할 입장 코드는 최소 4자 이상이어야 합니다.');
+        }
+        if (trimmedCode.toLowerCase() === 'coin') {
+          return sendError(res, 400, '기본 입장 코드(coin)는 보안상 사용할 수 없습니다.');
         }
       }
+
+      // guard_* 키는 saveGuardSettings와 동일한 범위 검증을 강제 (가드 우회 차단)
+      const guardPatch = {};
+      const guardKeyMap = {
+        guard_max_single_order_krw: 'maxSingleOrderKrw',
+        guard_max_daily_real_orders: 'maxDailyRealOrders',
+        guard_daily_loss_limit_pct: 'dailyLossLimitPct',
+        guard_max_consecutive_errors: 'maxConsecutiveErrors',
+        guard_stoploss_cooldown_min: 'stopLossCooldownMin',
+        guard_us_extended_limit_timeout_sec: 'usExtendedLimitTimeoutSec',
+        guard_us_extended_hours_enabled: 'usExtendedHoursEnabled',
+        guard_us_day_market_enabled: 'usDayMarketEnabled',
+      };
+      for (const [k, v] of Object.entries(body.settings)) {
+        if (k in guardKeyMap) {
+          if (k === 'guard_us_extended_hours_enabled' || k === 'guard_us_day_market_enabled') {
+            guardPatch[guardKeyMap[k]] = String(v).toLowerCase() === 'true' || v === true;
+          } else {
+            const num = Number(v);
+            if (!Number.isFinite(num)) {
+              return sendError(res, 400, `가드 설정(${k})은 유한한 숫자여야 합니다.`);
+            }
+            if (k === 'guard_max_single_order_krw' && (num < 10000 || num > 1000000000)) {
+              return sendError(res, 400, 'guard_max_single_order_krw 범위(10,000~1,000,000,000)를 벗어났습니다.');
+            }
+            if (k === 'guard_max_daily_real_orders' && (num < 1 || num > 500)) {
+              return sendError(res, 400, 'guard_max_daily_real_orders 범위(1~500)를 벗어났습니다.');
+            }
+            if (k === 'guard_daily_loss_limit_pct' && (num > -0.5 || num < -50)) {
+              return sendError(res, 400, 'guard_daily_loss_limit_pct 범위(-50 ~ -0.5)를 벗어났습니다.');
+            }
+            if (k === 'guard_max_consecutive_errors' && (num < 1 || num > 20)) {
+              return sendError(res, 400, 'guard_max_consecutive_errors 범위(1~20)를 벗어났습니다.');
+            }
+            if (k === 'guard_stoploss_cooldown_min' && (num < 1 || num > 1440)) {
+              return sendError(res, 400, 'guard_stoploss_cooldown_min 범위(1~1440)를 벗어났습니다.');
+            }
+            if (k === 'guard_us_extended_limit_timeout_sec' && (num < 5 || num > 240)) {
+              return sendError(res, 400, 'guard_us_extended_limit_timeout_sec 범위(5~240)를 벗어났습니다.');
+            }
+            guardPatch[guardKeyMap[k]] = num;
+          }
+        }
+        if (k === 'daily_loss_limit_pct') {
+          const num = Number(v);
+          if (!Number.isFinite(num) || num > -0.5 || num < -50) {
+            return sendError(res, 400, 'daily_loss_limit_pct 범위(-50 ~ -0.5)를 벗어났습니다.');
+          }
+          guardPatch.dailyLossLimitPct = num;
+        }
+        if (k === 'total_capital' || k === 'real_total_budget') {
+          const num = Number(v);
+          if (!Number.isFinite(num) || num < 0 || num > 100000000000) {
+            return sendError(res, 400, `${k} 값이 유효 범위를 벗어났습니다.`);
+          }
+        }
+      }
+
+      if (Object.keys(guardPatch).length > 0) {
+        saveGuardSettings(db, guardPatch, nowIso);
+      }
+
       const stmt = db.prepare(`
         INSERT INTO system_settings (key, value, updated_at)
         VALUES (?, ?, ?)
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
       `);
       for (const [k, v] of Object.entries(body.settings)) {
+        if (k in guardKeyMap || k === 'daily_loss_limit_pct') continue;
         if (k === 'gate_passcode') {
           const hashed = hashGatePasscode(String(v).trim());
           stmt.run(k, hashed, nowIso);
@@ -549,6 +615,21 @@ export class SettingsController {
       return sendError(res, 400, '올바른 백업 JSON 형식이 아닙니다.');
     }
 
+    // 복원 전 자동 스냅샷 백업 저장 (복구 사고 방지)
+    let preRestoreBackupFile = null;
+    try {
+      const backupDir = path.join(PROJECT_ROOT, 'data', 'backup_pre_restore');
+      fs.mkdirSync(backupDir, { recursive: true });
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      preRestoreBackupFile = path.join(backupDir, `pre_restore_${ts}.json`);
+      const currentSnapshot = {
+        created_at: new Date().toISOString(),
+        system_settings: db.prepare("SELECT key, value, updated_at FROM system_settings WHERE key != 'gate_passcode'").all(),
+        bots: db.prepare('SELECT * FROM bots').all(),
+      };
+      fs.writeFileSync(preRestoreBackupFile, JSON.stringify(currentSnapshot, null, 2), { encoding: 'utf8', mode: 0o600 });
+    } catch (_) {}
+
     const stmtSet = db.prepare('INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at');
     for (const s of data.system_settings || []) {
       if (!s || !s.key || s.key === 'gate_passcode' || !ALLOWED_SYSTEM_SETTING_KEYS.has(s.key)) continue;
@@ -574,7 +655,11 @@ export class SettingsController {
       );
     }
 
-    return sendJson(res, 200, { success: true, message: '데이터가 성공적으로 복원되었습니다.' });
+    return sendJson(res, 200, {
+      success: true,
+      preRestoreBackup: preRestoreBackupFile ? path.basename(preRestoreBackupFile) : null,
+      message: '데이터가 성공적으로 복원되었습니다.',
+    });
   }
 
   /**

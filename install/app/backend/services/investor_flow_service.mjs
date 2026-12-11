@@ -319,6 +319,7 @@ export async function syncInvestorFlows(options = {}) {
   const todayKst = getTodayKstDateStr(nowMs);
   let synced = 0;
   let failed = 0;
+  const failedSymbols = [];
   let rowsSaved = 0;
   let codesWithData = 0;
   for (const code of codes) {
@@ -326,6 +327,7 @@ export async function syncInvestorFlows(options = {}) {
       const rows = await client.fetchInvestorFlowChart(code, { asOfDate: todayKst, maxPages });
       if (!rows || rows.length === 0) {
         failed += 1;
+        failedSymbols.push(code);
         continue;
       }
       const saved = saveInvestorFlows(code, rows, { nowMs, dbOverride: options.dbOverride });
@@ -340,10 +342,14 @@ export async function syncInvestorFlows(options = {}) {
       codesWithData += 1;
     } catch (e) {
       failed += 1;
+      failedSymbols.push(code);
       console.warn(`[InvestorFlow] 수급 동기화 실패 (${code}):`, e?.message || e);
     }
   }
-  return { synced, failed, rowsSaved, codesWithData };
+  if (failedSymbols.length > 0) {
+    console.warn(`[InvestorFlow] 수급 동기화 부분 실패 종목 (${failedSymbols.length}건): ${failedSymbols.join(', ')}`);
+  }
+  return { synced, failed, failedSymbols, rowsSaved, codesWithData };
 }
 
 /**

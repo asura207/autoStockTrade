@@ -106,9 +106,22 @@ export default function PositionsTable({ positions, onSellPosition, activeTradeM
                       {new Date(pos.created_at).toLocaleString()}
                     </td>
                     <td>
-                      <span className="status-pill green" style={{ fontSize: '11px', padding: '3px 8px' }}>
-                        ● 자동 익절/손절 감시중
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span className="status-pill green" style={{ fontSize: '11px', padding: '3px 8px' }}>
+                          ● 자동 감시중
+                        </span>
+                        {typeof onSellPosition === 'function' && (
+                          <button
+                            type="button"
+                            className="btn-danger"
+                            style={{ fontSize: '11px', padding: '4px 9px', borderRadius: '6px' }}
+                            onClick={() => onSellPosition(pos.id, pos.bot_id)}
+                            title={pos.trade_mode === 'REAL' ? '실전 시장가 즉시 청산(2차 확인)' : '가상 포지션 즉시 청산'}
+                          >
+                            📉 즉시 청산
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );

@@ -19,16 +19,20 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 const versionJsonPath = path.join(ROOT_DIR, 'version.json');
+const installVersionJsonPath = path.join(ROOT_DIR, 'install', 'app', 'version.json');
 const rootPkgPath = path.join(ROOT_DIR, 'package.json');
+const rootLockPath = path.join(ROOT_DIR, 'package-lock.json');
 const frontPkgPath = path.join(ROOT_DIR, 'frontend', 'package.json');
+const frontLockPath = path.join(ROOT_DIR, 'frontend', 'package-lock.json');
 const installPkgPath = path.join(ROOT_DIR, 'install', 'app', 'package.json');
+const installLockPath = path.join(ROOT_DIR, 'install', 'app', 'package-lock.json');
 
 // 1. 현재 버전 읽기
-let currentVersion = '0.0.7';
+let currentVersion = '0.0.16';
 if (fs.existsSync(versionJsonPath)) {
   try {
     const raw = fs.readFileSync(versionJsonPath, 'utf-8');
-    currentVersion = JSON.parse(raw).version || '0.0.7';
+    currentVersion = JSON.parse(raw).version || '0.0.16';
   } catch {}
 }
 
@@ -61,13 +65,20 @@ const versionData = {
 };
 fs.writeFileSync(versionJsonPath, JSON.stringify(versionData, null, 2) + '\n', 'utf-8');
 console.log(`✅ [OK] ${path.relative(ROOT_DIR, versionJsonPath)} -> ${targetVersion}`);
+if (fs.existsSync(path.dirname(installVersionJsonPath))) {
+  fs.writeFileSync(installVersionJsonPath, JSON.stringify(versionData, null, 2) + '\n', 'utf-8');
+  console.log(`✅ [OK] ${path.relative(ROOT_DIR, installVersionJsonPath)} -> ${targetVersion}`);
+}
 
-// 4. package.json 파일들 갱신
+// 4. package.json 및 package-lock.json 파일들 갱신
 function updatePackageJson(filePath) {
   if (fs.existsSync(filePath)) {
     try {
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       data.version = targetVersion;
+      if (data.packages && data.packages['']) {
+        data.packages[''].version = targetVersion;
+      }
       fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n', 'utf-8');
       console.log(`✅ [OK] ${path.relative(ROOT_DIR, filePath)} -> ${targetVersion}`);
     } catch (e) {
@@ -77,8 +88,11 @@ function updatePackageJson(filePath) {
 }
 
 updatePackageJson(rootPkgPath);
+updatePackageJson(rootLockPath);
 updatePackageJson(frontPkgPath);
+updatePackageJson(frontLockPath);
 updatePackageJson(installPkgPath);
+updatePackageJson(installLockPath);
 
 // 5. README.md 버전 배지 동기화
 const readmePath = path.join(ROOT_DIR, 'README.md');

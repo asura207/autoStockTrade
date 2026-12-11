@@ -784,9 +784,10 @@ export class VirtualPaperTradingEngine {
           openPos.trailing_active = exitEval.trailingActive ? 1 : 0;
           const heldDays = openPos.entryOffset - offset;
 
-          // [Antigravity-Comment] 알고리즘 청산 시그널, 백테스트 마지막 날(offset === 1), 또는 최대 보유 5영업일 도달 시 강제 청산
+          // [Antigravity-Comment] 알고리즘 청산 시그널, 백테스트 마지막 날(offset === 1), 또는 최대 보유 5영업일 도달 시 강제 청산 (편도 0.05% 슬리피지 적용)
           if (exitEval.shouldExit || offset === 1 || heldDays >= 5) {
-            const sellPrice = curCandle.close;
+            const REPLAY_SLIPPAGE_RATE = 0.0005;
+            const sellPrice = Math.max(1, Math.round(curCandle.close * (1 - REPLAY_SLIPPAGE_RATE)));
             const sellAmount = sellPrice * openPos.qty;
             const sellCosts = Math.round(sellAmount * (BROKERAGE_FEE_RATE + SECURITIES_TAX_RATE));
             const feeAndTax = sellCosts + openPos.buy_fee;
@@ -904,12 +905,17 @@ export class VirtualPaperTradingEngine {
             }
           }
 
-          // 해당 일자에 조건 부합 시그널이 발생하면 동적 포지션 사이징으로 가상 진입 (약세장 브레드스 <35% 시 0.5배 축소)
+          // 해당 일자에 조건 부합 시그널이 발생하면 다음 봉 시가 + 편도 0.05% 슬리피지로 가상 진입 (당일 종가 룩어헤드 바이어스 제거)
           if (bestCandidate) {
             const { enriched, sig, date } = bestCandidate;
+            const REPLAY_SLIPPAGE_RATE = 0.0005;
+            const candCandles = candleMap.get(enriched.code) || [];
+            const nextIdx = candCandles.length - offset + 1;
+            const nextCandle = nextIdx >= 0 && nextIdx < candCandles.length ? candCandles[nextIdx] : null;
+            const baseEntryPrice = (nextCandle && Number(nextCandle.open) > 0) ? Number(nextCandle.open) : enriched.current_price;
             const breadthRegimeMult = (dayBreadth !== null && dayBreadth < 0.35) ? 0.5 : 1.0;
             const orderBudget = calculateDynamicPositionSize(bot, sig.score, enriched, cash, breadthRegimeMult);
-            const buyPrice = enriched.current_price;
+            const buyPrice = Math.max(1, Math.round(baseEntryPrice * (1 + REPLAY_SLIPPAGE_RATE)));
             const qty = Math.max(1, Math.floor(orderBudget / buyPrice));
             const buyAmount = buyPrice * qty;
             const buyFee = Math.round(buyAmount * BROKERAGE_FEE_RATE);

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { getUsMarketSessionStatus, isKoreanFxPrimeHours } from './market_session.mjs';
 
 /**
@@ -158,13 +159,17 @@ export class TossClient {
    */
   saveCachedToken(token, expiresInSec) {
     const tokenFile = this.getTokenFilePath();
+    const tmpFile = `${tokenFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
       const expiresAt = Date.now() + (expiresInSec * 1000);
-      fs.writeFileSync(tokenFile, JSON.stringify({ access_token: token, expires_at: expiresAt }), { encoding: 'utf8', mode: 0o600 });
-      try { fs.chmodSync(tokenFile, 0o600); } catch (_) {}
+      fs.writeFileSync(tmpFile, JSON.stringify({ access_token: token, expires_at: expiresAt }), { encoding: 'utf8', mode: 0o600 });
+      try { fs.chmodSync(tmpFile, 0o600); } catch (_) {}
+      fs.renameSync(tmpFile, tokenFile);
       this.token = token;
       this.tokenExpiresAt = expiresAt;
-    } catch (e) {}
+    } catch (e) {
+      try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_) {}
+    }
   }
 
   /**
@@ -255,7 +260,7 @@ export class TossClient {
    * @throws {Error} 토큰 발급 불가 또는 네트워크 오류 시 예외 발생
    */
   // 공통 인증 요청 래퍼 (401 / token-revoked 자동 갱신 및 재시도 지원)
-  async fetchWithAuth(urlPath, options = {}, needAccountSeq = true, retryCount = 1) {
+  async fetchWithAuth(urlPath, options = {}, needAccountSeq = true, retryCount = 1, backoffRetries = 2) {
     const config = this.loadConfig();
     let token = await this.getAuthToken();
     if (!token) {
@@ -265,47 +270,55 @@ export class TossClient {
     let accountSeq = null;
     if (needAccountSeq) {
       const accInfo = await this.getAccountSeq();
-      accountSeq = accInfo ? accInfo.accountSeq : 1;
+      if (!accInfo || !accInfo.accountSeq) {
+        throw new Error('토스증권 계좌 식별자(accountSeq)를 확인할 수 없어 요청을 차단합니다.');
+      }
+      accountSeq = accInfo.accountSeq;
     }
 
-    await this.rateLimitWait();
-
-    const headers = {
-      ...(options.headers || {}),
-      Authorization: `Bearer ${token}`,
-    };
-    if (needAccountSeq && accountSeq) {
-      headers['X-Tossinvest-Account'] = String(accountSeq);
-    }
-
+    const method = String(options.method || 'GET').toUpperCase();
+    const isOrderPost = String(urlPath).includes('/api/v1/orders') && method === 'POST';
     const fullUrl = urlPath.startsWith('http') ? urlPath : `${config.base_url}${urlPath}`;
-    const resp = await fetch(fullUrl, {
-      ...options,
-      headers,
-      signal: options.signal || AbortSignal.timeout(10000),
-    });
 
-    if (resp.status === 401 && retryCount > 0) {
-      console.warn('[Toss] 토큰 만료 또는 취소 감지(401). 최신 토큰으로 재발급 후 재시도합니다.');
-      this.token = null;
-      this.tokenExpiresAt = 0;
-      await this.getAuthToken(true);
-      return this.fetchWithAuth(urlPath, options, needAccountSeq, retryCount - 1);
+    for (let attempt = 0; attempt <= backoffRetries; attempt++) {
+      await this.rateLimitWait();
+
+      const headers = {
+        ...(options.headers || {}),
+        Authorization: `Bearer ${this.token || token}`,
+      };
+      if (needAccountSeq && accountSeq) {
+        headers['X-Tossinvest-Account'] = String(accountSeq);
+      }
+
+      const resp = await fetch(fullUrl, {
+        ...options,
+        headers,
+        signal: options.signal || AbortSignal.timeout(10000),
+      });
+
+      if (resp.status === 401 && retryCount > 0) {
+        console.warn('[Toss] 토큰 만료 또는 취소 감지(401). 최신 토큰으로 재발급 후 재시도합니다.');
+        this.token = null;
+        this.tokenExpiresAt = 0;
+        await this.getAuthToken(true);
+        return this.fetchWithAuth(urlPath, options, needAccountSeq, retryCount - 1, backoffRetries);
+      }
+
+      // 422 등은 즉시 반환 (재시도 금지). 429/5xx만 지수 백오프 (주문 POST는 429 + clientOrderId 존재 시에만)
+      const isRetryable = resp.status === 429 || (resp.status >= 500 && resp.status < 600);
+      const canRetryOrder = !isOrderPost || (resp.status === 429 && typeof options.body === 'string' && options.body.includes('clientOrderId'));
+      if (isRetryable && canRetryOrder && attempt < backoffRetries) {
+        const delayMs = 500 * (2 ** attempt);
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+
+      return resp;
     }
-
-    return resp;
   }
 
-  /**
-   * [Antigravity-Comment]
-   * 2. 토스증권 계좌 식별자(accountSeq)를 조회하고 인스턴스에 영구 캐싱합니다. (GET /api/v1/accounts)
-   * 동작 설명:
-   *   - 동시 호출 시 _accountSeqPromise 뮤텍스로 중복 API 호출을 방지합니다.
-   *   - 설정의 `account_no`와 일치하는 계좌를 우선 선택하며, 없으면 첫 번째 계좌를 사용합니다.
-   *   - API 실패(예: 429 레이트 리밋) 시 폴백으로 accountSeq = 1을 안전 캐싱하여 주문/잔고 헤더 누락을 방지합니다.
-   * @returns {Promise<{accountSeq: number|string, accountNo: string}|null>} API 키 미설정 시 null 반환
-   */
-  // 2. 토스증권 계좌 식별자 (accountSeq) 조회 (GET /api/v1/accounts, 뮤텍스 및 기본값 1 캐싱)
+  // 2. 토스증권 계좌 식별자 (accountSeq) 조회 (GET /api/v1/accounts, accountSeq=1 폴백 제거)
   async getAccountSeq() {
     if (this.cachedAccountSeq) {
       return { accountSeq: this.cachedAccountSeq, accountNo: this.cachedAccountNo };
@@ -321,25 +334,37 @@ export class TossClient {
     }
 
     this._accountSeqPromise = (async () => {
-      try {
-        const resp = await this.fetchWithAuth('/api/v1/accounts', { method: 'GET' }, false);
-        if (resp.ok) {
-          const data = await resp.json();
-          const accounts = data.result || [];
-          const matched = accounts.find((a) => String(a.accountNo) === String(config.account_no)) || accounts[0];
+      const resp = await this.fetchWithAuth('/api/v1/accounts', { method: 'GET' }, false);
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        throw new Error(`토스 계좌 목록 조회 실패 (HTTP ${resp.status}): ${errText}`);
+      }
+      const data = await resp.json();
+      const accounts = Array.isArray(data.result) ? data.result : [];
+      if (accounts.length === 0) {
+        throw new Error('토스 계좌 목록이 비어 있어 accountSeq를 확정할 수 없습니다.');
+      }
 
-          if (matched) {
-            this.cachedAccountSeq = matched.accountSeq;
-            this.cachedAccountNo = matched.accountNo;
-            return { accountSeq: matched.accountSeq, accountNo: matched.accountNo };
-          }
+      const targetNo = String(config.account_no || '').trim();
+      let matched = null;
+      if (targetNo) {
+        matched = accounts.find((a) => String(a.accountNo || '').trim() === targetNo) || null;
+        if (!matched) {
+          throw new Error(`설정된 토스 계좌번호(${targetNo})와 일치하는 계좌를 찾을 수 없습니다.`);
         }
-      } catch (e) {}
+      } else {
+        if (accounts.length > 1) {
+          throw new Error('토스 계좌가 복수 개이나 설정된 account_no가 비어 있어 계좌를 특정할 수 없습니다.');
+        }
+        matched = accounts[0];
+      }
 
-      // 만약 429 등으로 조회가 지연되면 기본 계좌 순번 1로 안전 캐싱
-      this.cachedAccountSeq = 1;
-      this.cachedAccountNo = config.account_no || process.env.TOSS_ACCOUNT_NO || '';
-      return { accountSeq: 1, accountNo: this.cachedAccountNo };
+      if (!matched.accountSeq) {
+        throw new Error('토스 계좌 응답에 accountSeq가 누락되었습니다.');
+      }
+      this.cachedAccountSeq = matched.accountSeq;
+      this.cachedAccountNo = matched.accountNo;
+      return { accountSeq: matched.accountSeq, accountNo: matched.accountNo };
     })().finally(() => {
       this._accountSeqPromise = null;
     });
@@ -902,8 +927,11 @@ export class TossClient {
       if (token) {
         try {
           const accInfo = await this.getAccountSeq();
-          const accountSeq = accInfo ? accInfo.accountSeq : 1;
-          const accountNo = accInfo ? accInfo.accountNo : config.account_no;
+          if (!accInfo || !accInfo.accountSeq) {
+            throw new Error('토스 계좌 식별자(accountSeq)를 확인할 수 없습니다.');
+          }
+          const accountSeq = accInfo.accountSeq;
+          const accountNo = accInfo.accountNo || config.account_no;
           const usdRate = await this.getExchangeRate();
 
           // 1) KRW 및 USD 주문 가능 예수금 (GET /api/v1/buying-power)
@@ -1155,23 +1183,42 @@ export class TossClient {
    */
   // 9. 토스증권 국내주식 실전 주문 발송 (POST /api/v1/orders)
   // 실전 주문은 엄격하게 토스증권 실제 API로만 전송되며, 실패 시 어떠한 가상 더미 주문도 생성하지 않습니다.
-  async sendOrder({ orderType, stockCode, qty, price }) {
+  async sendOrder({ orderType, stockCode, qty, price, clientOrderId: providedClientOrderId = '' }) {
     const config = this.loadConfig();
 
     if (!config.api_key || !config.account_no) {
       throw new Error('토스증권 API Key 또는 계좌번호가 등록되지 않았습니다. [설정] 메뉴에서 먼저 등록해주세요.');
     }
+    if (config.is_mock) {
+      throw new Error('모의/가상 모드에서는 토스 실전 주문(sendOrder)을 호출할 수 없습니다.');
+    }
 
-    const isBuy = orderType === 'BUY';
-    const orderPrice = price ? adjustKRXTickSize(price) : 0;
-    const clientOrderId = `order-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const normSide = String(orderType || '').trim().toUpperCase();
+    if (normSide !== 'BUY' && normSide !== 'SELL') {
+      throw new Error(`유효하지 않은 주문 구분(orderType): ${orderType} (BUY 또는 SELL만 허용)`);
+    }
+    const cleanCode = String(stockCode || '').trim().toUpperCase();
+    if (!cleanCode || !/^[A-Z0-9._-]{1,16}$/.test(cleanCode)) {
+      throw new Error(`유효하지 않은 종목코드(stockCode): ${stockCode}`);
+    }
+    const numQty = Number(qty);
+    if (!Number.isFinite(numQty) || numQty <= 0) {
+      throw new Error(`유효하지 않은 주문 수량(qty): ${qty}`);
+    }
+    const numPrice = price !== undefined && price !== null && price !== '' ? Number(price) : 0;
+    if (!Number.isFinite(numPrice) || numPrice < 0) {
+      throw new Error(`유효하지 않은 주문 가격(price): ${price}`);
+    }
+
+    const orderPrice = numPrice > 0 ? adjustKRXTickSize(numPrice) : 0;
+    const clientOrderId = providedClientOrderId || `order-${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
     const payload = {
       clientOrderId,
-      symbol: stockCode,
-      side: isBuy ? 'BUY' : 'SELL',
+      symbol: cleanCode,
+      side: normSide,
       orderType: orderPrice > 0 ? 'LIMIT' : 'MARKET',
-      quantity: String(qty),
+      quantity: String(numQty),
       ...(orderPrice > 0 ? { price: String(orderPrice) } : {}),
     };
 
@@ -1187,10 +1234,13 @@ export class TossClient {
     if (resp.ok) {
       return {
         orderNo: data.result?.orderId || clientOrderId,
-        stockCode,
-        qty,
+        clientOrderId,
+        stockCode: cleanCode,
+        side: normSide,
+        qty: numQty,
         price: orderPrice,
-        status: 'SUBMITTED',
+        status: data.result?.status || 'SUBMITTED',
+        isPendingFill: !['FILLED', 'COMPLETED', 'EXECUTED'].includes(String(data.result?.status || '').toUpperCase()),
         raw: data,
       };
     } else {

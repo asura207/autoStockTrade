@@ -27,7 +27,10 @@ import {
   getClientIpForAuth,
   getEffectiveGatePasscode,
   isRequestAuthenticated,
+  parseRequestCookies,
   recordAuthFailure,
+  revokeSessionToken,
+  SESSION_COOKIE_NAME,
   todayKstDateString,
   verifyGatePasscode,
 } from '../common/auth_session.mjs';
@@ -169,6 +172,13 @@ export class HealthController {
    * 역할: Max-Age=0 쿠키를 발급하여 브라우저의 인증 세션 쿠키를 만료(로그아웃)시킨다. (`POST /api/auth/logout`)
    */
   static postLogout(req, res) {
+    try {
+      const cookies = parseRequestCookies(req);
+      const cookieToken = cookies[SESSION_COOKIE_NAME];
+      const headerToken = String(req?.headers?.['x-auth-token'] || '').trim();
+      if (cookieToken) revokeSessionToken(cookieToken);
+      if (headerToken) revokeSessionToken(headerToken);
+    } catch (_) {}
     return sendJson(
       res,
       200,
@@ -216,7 +226,6 @@ export class HealthController {
         200,
         {
           success: true,
-          token,
           authTime: now,
           authDate,
           expiresIn,

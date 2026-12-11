@@ -25,6 +25,7 @@ export function getAppVersion() {
       path.resolve(__dirname, '../../version.json'),
       path.resolve(__dirname, '../version.json'),
       path.resolve(process.cwd(), 'version.json'),
+      path.resolve(__dirname, '../../package.json'),
     ];
 
     for (const p of candidatePaths) {
@@ -38,9 +39,8 @@ export function getAppVersion() {
     }
   } catch (err) {
     // Ignore and fallback
-    // [Antigravity-Comment] 파일 읽기/파싱 실패 시 서버 기동을 막지 않기 위해 예외를 삼키고 기본 버전으로 폴백
   }
-  return '0.0.7';
+  return '0.0.17';
 }
 
 // [Antigravity-Comment] 모듈 로드 시점에 1회 산출해 캐시하는 애플리케이션 버전 상수

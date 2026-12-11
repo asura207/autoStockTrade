@@ -1,6 +1,6 @@
 {
-  "version": "0.0.16",
+  "version": "0.0.17",
   "format": "0.0.X",
   "rule": "Git commit 1건당 patch 버전 1씩 증가 (0.0.1부터 순차 증가)",
-  "lastUpdated": "2026-12-10"
+  "lastUpdated": "2026-12-11"
 }

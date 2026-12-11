@@ -37,54 +37,44 @@ export const DEFAULT_LOG_SERVICES = {
   'tunnel.log': { pidFile: '.tunnel.pid', expectedCmd: 'cloudflared', supportsSigusr1: false },
 };
 
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
 /**
- * [Antigravity-Comment]
- * Date 객체 또는 epoch 밀리초를 로컬 시간대 기준 'YYYYMMDD' 문자열로 포맷합니다.
- *
- * @param {Date|number} [input=Date.now()] - 변환할 날짜/시각
- * @returns {string} 'YYYYMMDD' 형식의 날짜 문자열
+ * Date 객체 또는 epoch 밀리초를 KST(Asia/Seoul, UTC+9) 기준 'YYYYMMDD' 문자열로 포맷합니다.
  */
 export function formatLocalYyyymmdd(input = Date.now()) {
-  const d = input instanceof Date ? input : new Date(input);
-  const y = String(d.getFullYear()).padStart(4, '0');
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
+  const ms = input instanceof Date ? input.getTime() : Number(input);
+  const kst = new Date(ms + KST_OFFSET_MS);
+  const y = String(kst.getUTCFullYear()).padStart(4, '0');
+  const m = String(kst.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(kst.getUTCDate()).padStart(2, '0');
   return `${y}${m}${day}`;
 }
 
 /**
- * [Antigravity-Comment]
- * 'YYYYMMDD' 문자열을 로컬 시간대 기준 해당 날짜 자정(00:00:00.000)의 epoch 밀리초로 파싱합니다.
- * 윤년·월별 일수 불일치(예: 20260230)처럼 달력상 유효하지 않은 날짜는 null을 반환합니다.
- *
- * @param {string} yyyymmdd - 파싱할 8자리 날짜 문자열
- * @returns {number|null} 자정 epoch ms 또는 유효하지 않은 경우 null
+ * 'YYYYMMDD' 문자열을 KST(UTC+9) 기준 해당 날짜 자정(00:00:00.000 KST)의 epoch 밀리초로 파싱합니다.
  */
 export function parseYyyymmddToLocalStartMs(yyyymmdd) {
   if (!/^\d{8}$/.test(String(yyyymmdd || ''))) return null;
   const y = Number(yyyymmdd.slice(0, 4));
   const m = Number(yyyymmdd.slice(4, 6));
   const d = Number(yyyymmdd.slice(6, 8));
-  const dt = new Date(y, m - 1, d, 0, 0, 0, 0);
-  // [Antigravity-Comment] JS Date 자동 롤오버(예: 2월 30일 -> 3월 2일) 여부를 역검증하여 잘못된 날짜 차단
-  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) {
+  const utcMs = Date.UTC(y, m - 1, d, 0, 0, 0, 0);
+  const verify = new Date(utcMs);
+  if (verify.getUTCFullYear() !== y || verify.getUTCMonth() !== m - 1 || verify.getUTCDate() !== d) {
     return null;
   }
-  return dt.getTime();
+  return utcMs - KST_OFFSET_MS;
 }
 
 /**
- * [Antigravity-Comment]
- * 다음 로컬 자정까지 남은 밀리초를 계산합니다.
- * 자정 직전 조기 타이머 발화(early-tick skew)로 날짜가 바뀌기 전에 실행되는 것을 막기 위해 +150ms 버퍼를 더합니다.
- *
- * @param {number} [nowMs=Date.now()] - 현재 시각(epoch ms)
- * @returns {number} 다음 자정(+150ms)까지 남은 밀리초 (최소 1000ms)
+ * 다음 KST(UTC+9) 자정(+150ms 버퍼)까지 남은 밀리초를 계산합니다.
  */
 export function msUntilNextLocalMidnight(nowMs = Date.now()) {
-  const d = new Date(nowMs);
-  const nextMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 150).getTime();
-  return Math.max(1000, nextMidnight - nowMs);
+  const kst = new Date(nowMs + KST_OFFSET_MS);
+  const nextMidnightUtcMs = Date.UTC(kst.getUTCFullYear(), kst.getUTCMonth(), kst.getUTCDate() + 1, 0, 0, 0, 150);
+  const nextMidnightEpochMs = nextMidnightUtcMs - KST_OFFSET_MS;
+  return Math.max(1000, nextMidnightEpochMs - nowMs);
 }
 
 /**

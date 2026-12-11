@@ -51,6 +51,7 @@ export default function Header({
   setActiveMenu,
   botsCount = 11,
   riskGuardStatus = null,
+  sseConnected = false,
   onEmergencyKillSwitch,
   onReleaseKillSwitch,
   onLogout,
@@ -61,8 +62,7 @@ export default function Header({
   const regime = healthData?.marketRegime;
   // [Antigravity-Comment] 주문 방화벽 킬스위치 발동 여부를 boolean으로 정규화
   const killSwitchActive = Boolean(riskGuardStatus?.killSwitch?.active);
-  // [Antigravity-Comment] 앱 버전 3단 폴백: 서버 응답 -> Vite 주입 전역 상수(__APP_VERSION__) -> 하드코딩 기본값('0.0.7')
-  const appVersion = healthData?.version || (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.7');
+  const appVersion = healthData?.version || (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.17');
 
   // [Antigravity-Comment] KST 자정(00:00) 세션 만료까지 남은 시간을 표시하는 문자열 상태
   const [remainingSessionStr, setRemainingSessionStr] = React.useState('자정(00:00) 만료');
@@ -176,6 +176,12 @@ export default function Header({
               : healthData?.ollama?.reachable
               ? '연결됨'
               : '오프라인 (백업)'}
+          </span>
+        </div>
+        <div className="status-row">
+          <span className="status-label">실시간 SSE 스트림</span>
+          <span className={`status-pill ${sseConnected ? 'green' : 'yellow'}`}>
+            ● {sseConnected ? '실시간 연결' : '폴링 폴백'}
           </span>
         </div>
         {/* [Antigravity-Comment] 한국 증시(KRX) 장운영 단계 및 세부 배지 */}

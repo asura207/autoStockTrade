@@ -1,7 +1,7 @@
 # 🇰🇷 키움증권(시세조회) ⨉ 토스증권(주문체결) 기반 다중 전략 국내주식 자동매매 & 가상매매 AI 퀀트 시스템
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Version](https://img.shields.io/badge/Version-v0.0.16-orange.svg)](history.md)
+[![Version](https://img.shields.io/badge/Version-v0.0.17-orange.svg)](history.md)
 [![Changelog](https://img.shields.io/badge/Changelog-history.md-blueviolet.svg)](history.md)
 [![Node.js](https://img.shields.io/badge/Node.js-v20%2B-green.svg)](https://nodejs.org/)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
@@ -172,7 +172,7 @@ node scripts/build_installer.mjs
 | `bot_03_bb_rsi_reversion` | **볼린저 밴드 + RSI 평균회귀** | `BB-RSI #3` | 평균 회귀 | 볼린저 하단(-2σ) 터치 후 양봉 복귀 + RSI(14) ≤ 30 탈출 | 20일선 도달 또는 **+3.5% / -2.5%** | **33.4%** (주력) |
 | `bot_04_macd_volume_surge` | **MACD 골든크로스 거래량 폭발** | `MACD-SURGE #4` | 모멘텀 추종 | MACD(12,26,9) 시그널 상향 돌파 & 평균 거래량 300% 폭발 | 시그널 데드크로스 또는 **+5.5% / -2.5%** | 대기 / 선택 운용 |
 | `bot_05_supertrend_atr` | **슈퍼트렌드 ATR 추세추종** | `SUPER-ATR #5` | 채널 추세추종 | ATR(10)×3 변동성 채널 상단 돌파 & ADX ≥ 25 강세 추세 | 채널 하단 이탈 또는 **+8.0% / -3.0%** | 대기 / 선택 운용 |
-| `bot_06_envelope_sniper` | **엔벨로프 낙폭과대 스나이퍼** | `ENV-SNIPER #6` | 역추세 반등 | 20일선 대비 -7% 엔벨로프 하단 터치 & RSI ≤ 38 틱 반등 | 중심선(20일선) 복귀 또는 **+3.0% / -2.0%** | 대기 / 선택 운용 |
+| `bot_06_envelope_sniper` | **엔벨로프 낙폭과대 스나이퍼** | `ENV-SNIPER #6` | 역추세 반등 | 20일선 대비 -7% 엔벨로프 하단 터치 & RSI ≤ 40 틱 반등 | 중심선(20일선) 복귀 또는 **+3.0% / -2.0%** | 대기 / 선택 운용 |
 | `bot_07_ichimoku_cloud` | **일목균형표 구름대 돌파** | `ICHIMOKU #7` | 중기 추세돌파 | 전환선/기준선 호전 & 선행스팬 양운(Cloud Top) 상향 돌파 | 기준선 하향 이탈 또는 **+6.5% / -2.8%** | 대기 / 선택 운용 |
 | `bot_08_stoch_vwap_scalp` | **스토캐스틱 RSI + VWAP 초단타** | `VWAP-SCALP #8` | 장중 스캘핑 | 당일 VWAP(거래량가중평균가) 상단 지지 & Stoch-RSI 골든크로스 | VWAP 하향 이탈 또는 **+2.5% / -1.2%** | 대기 / 선택 운용 |
 | `bot_09_keltner_squeeze` | **켈트너 채널 스퀴즈 폭발** | `KELTNER #9` | 변동성 스퀴즈 | 볼린저밴드가 켈트너 채널 내 수축 후 에너지 응축 상향 돌파 | 밴드 중심선 이탈 또는 **+6.0% / -2.5%** | 대기 / 선택 운용 |
@@ -236,7 +236,7 @@ node scripts/build_installer.mjs
 
 ### 테스트
 
-- `npm test`: **117/117 통과**
+- `npm test`: **140+ 전 통과** (단위/통합 테스트 + 지표/알고리즘 QA + Pre-Trade Guard 9종)
 - `scripts/qa_quant_algorithms.mjs`: **100% 통과** (Dead Config 0건, config 키 31개 → 33개로 늘어 새로 추가한 `bot_06.rsi_max`, `bot_09.min_vol_ratio` 민감도 케이스 포함)
 - `scripts/test_pre_trade_guard.mjs`: **9/9 통과**
 - 테스트도 함께 고쳤다. VWAP를 명시적으로 주는 테스트 시나리오는 `isVwapApproximate: false`를 달았고, `bot_02` 파라미터 민감도 테스트는 실제 streak·수익률을 주입하게 바꿨다. `bot_11` 칼손절 테스트는 이미 있던 휩쏘 방지 규칙(진입 후 10분 유예, -1.2% 이하 급락만 즉시 발동)과 맞지 않아 유예가 끝난 포지션(660초 보유)으로 검증하게 고쳤다. 이 테스트는 이번 수정 전부터 코드와 맞지 않았다.

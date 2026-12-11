@@ -402,14 +402,25 @@ export function updateBotStrategyConfig(botId, payload = {}) {
     currentConfig = JSON.parse(existing.config_json || '{}');
   } catch (_) {}
 
-  const incomingConfig =
-    typeof payload.config_json === 'string'
-      ? JSON.parse(payload.config_json)
-      : (payload.config_json || {});
+  let incomingConfig = {};
+  if (typeof payload.config_json === 'string') {
+    try {
+      incomingConfig = JSON.parse(payload.config_json);
+    } catch (_) {
+      throw new Error('config_json은 올바른 JSON 형식이어야 합니다.');
+    }
+  } else if (payload.config_json && typeof payload.config_json === 'object') {
+    incomingConfig = payload.config_json;
+  }
 
-  // [Antigravity-Comment] 기존 config_json 키를 유지하면서 전달된 키만 덮어쓰고 숫자형 문자열은 숫자로 변환
+  // 봇별 허용 키 화이트리스트 적용 (DEFAULT_BOT_PRESETS 기반)
+  const preset = DEFAULT_BOT_PRESETS[botId];
+  const allowedKeys = preset?.config_json ? new Set([...Object.keys(preset.config_json), 'min_volume_krw', 'min_entry_score']) : null;
   const mergedConfig = { ...currentConfig };
   for (const [k, v] of Object.entries(incomingConfig)) {
+    if (allowedKeys && !allowedKeys.has(k)) {
+      throw new Error(`봇(${botId})에서 허용되지 않은 config_json 키입니다: ${k}`);
+    }
     const numVal = Number(v);
     mergedConfig[k] = Number.isNaN(numVal) ? v : numVal;
   }
@@ -1312,29 +1323,81 @@ export class BotService {
    * @param {Object} body 부분 업데이트 페이로드
    * @returns {{ success: boolean, message: string }}
    */
-  static updateBot(botId, body) {
+  static updateBot(botId, body = {}) {
     const db = getDb();
-    const nowIso = new Date().toISOString();
+    const existing = db.prepare('SELECT * FROM bots WHERE bot_id = ?').get(botId);
+    if (!existing) {
+      throw new Error(`존재하지 않는 봇입니다: ${botId}`);
+    }
 
+    // TP/SL 범위 검증 (updateBotStrategyConfig와 동일 기준 적용)
+    let nextTp = existing.take_profit_pct;
+    if (body.take_profit_pct !== undefined && body.take_profit_pct !== null) {
+      nextTp = Number(body.take_profit_pct);
+      if (!Number.isFinite(nextTp) || nextTp <= 0.3 || nextTp > 50) {
+        throw new Error('목표 익절률(take_profit_pct)은 +0.3% ~ +50.0% 사이여야 합니다.');
+      }
+      nextTp = Number(nextTp.toFixed(2));
+    }
+
+    let nextSl = existing.stop_loss_pct;
+    if (body.stop_loss_pct !== undefined && body.stop_loss_pct !== null) {
+      const rawSl = Number(body.stop_loss_pct);
+      if (!Number.isFinite(rawSl)) {
+        throw new Error('손절 제한선(stop_loss_pct)이 유효한 숫자가 아닙니다.');
+      }
+      nextSl = rawSl > 0 ? -Math.abs(rawSl) : rawSl;
+      if (nextSl >= -0.2 || nextSl < -30) {
+        throw new Error('손절 제한선(stop_loss_pct)은 -0.2% ~ -30.0% 사이여야 합니다.');
+      }
+      nextSl = Number(nextSl.toFixed(2));
+    }
+
+    let nextConfigJson = existing.config_json;
+    if (body.config_json !== undefined && body.config_json !== null) {
+      let currentCfg = {};
+      try { currentCfg = JSON.parse(existing.config_json || '{}'); } catch (_) {}
+      let incomingCfg = {};
+      if (typeof body.config_json === 'string') {
+        try { incomingCfg = JSON.parse(body.config_json); } catch (_) {
+          throw new Error('config_json은 올바른 JSON 형식이어야 합니다.');
+        }
+      } else if (typeof body.config_json === 'object') {
+        incomingCfg = body.config_json;
+      }
+      const preset = DEFAULT_BOT_PRESETS[botId];
+      const allowedKeys = preset?.config_json ? new Set([...Object.keys(preset.config_json), 'min_volume_krw', 'min_entry_score']) : null;
+      const merged = { ...currentCfg };
+      for (const [k, v] of Object.entries(incomingCfg)) {
+        if (allowedKeys && !allowedKeys.has(k)) {
+          throw new Error(`봇(${botId})에서 허용되지 않은 config_json 키입니다: ${k}`);
+        }
+        const numVal = Number(v);
+        merged[k] = Number.isNaN(numVal) ? v : numVal;
+      }
+      nextConfigJson = JSON.stringify(merged);
+    }
+
+    const nowIso = new Date().toISOString();
     db.prepare(`
       UPDATE bots
       SET nickname = COALESCE(?, nickname),
           allocation_ratio = COALESCE(?, allocation_ratio),
           allocated_capital = COALESCE(?, allocated_capital),
-          stop_loss_pct = COALESCE(?, stop_loss_pct),
-          take_profit_pct = COALESCE(?, take_profit_pct),
+          stop_loss_pct = ?,
+          take_profit_pct = ?,
           min_volume_krw = COALESCE(?, min_volume_krw),
-          config_json = COALESCE(?, config_json),
+          config_json = ?,
           updated_at = ?
       WHERE bot_id = ?
     `).run(
-      body.nickname || null,
-      body.allocation_ratio || null,
-      body.allocated_capital || null,
-      body.stop_loss_pct || null,
-      body.take_profit_pct || null,
-      body.min_volume_krw || null,
-      body.config_json ? JSON.stringify(body.config_json) : null,
+      body.nickname ?? null,
+      body.allocation_ratio ?? null,
+      body.allocated_capital ?? null,
+      nextSl,
+      nextTp,
+      body.min_volume_krw ?? null,
+      nextConfigJson,
       nowIso,
       botId
     );
@@ -1471,6 +1534,30 @@ export class BotService {
 
     if (winners.length === 0) {
       throw new Error('전략군별 주간 1위 후보 봇이 존재하지 않습니다.');
+    }
+
+    // 주간 로테이션 하한: 전원 주간수익률 음수이거나 (자동 로테이션 시) 전원 거래 0건·수익률<=0이면 선출 없음(현금 보유)
+    const allNegative = winners.every((b) => Number(b.weekly_return_pct || 0) < 0);
+    const allZeroTrades = opts.trigger === 'AUTO_MONDAY_0830' && winners.every(
+      (b) => (Number(b.weekly_trade_count || 0) + Number(b.virtual_open_count || 0)) === 0 && Number(b.weekly_return_pct || 0) <= 0
+    );
+    if (allNegative || allZeroTrades) {
+      execInTx(db, () => {
+        db.prepare('UPDATE bots SET is_real_selected = 0, is_real_running = 0, updated_at = ?').run(nowIso);
+        db.prepare(`
+          INSERT INTO system_settings (key, value, updated_at)
+          VALUES ('last_weekly_rotation_date', ?, ?)
+          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+        `).run(todayKst, nowIso);
+      });
+      return {
+        success: true,
+        skippedNoQualifiedWinner: true,
+        reason: allNegative ? 'ALL_WINNERS_NEGATIVE_RETURN' : 'ALL_WINNERS_ZERO_TRADES',
+        date: todayKst,
+        selectedBots: [],
+        message: '전략군별 1위 봇 전원 성과 하한 미달로 이번 주 실전 선출 없음(현금 관망) 처리되었습니다.',
+      };
     }
 
     // 2. 성과 기반 가중치 산정 (Floor 필터: 주간 수익률 <= -1.0% 또는 표본 부족 시 15.0 축소, 우수 >= +2.0%: 40.0, 기본: 33.3) -> 정확히 100.0% 정규화

@@ -764,13 +764,12 @@ export class KiwoomClient {
    * - 반환값: 유효한 Bearer 액세스 토큰 문자열 또는 `null`(키 미설정/네트워크 실패 시)
    */
   async getAccessToken(forceRefresh = false) {
-    if (forceRefresh) {
-      this.token = null;
-      this.tokenExpiresAt = 0;
-    }
     const now = Date.now();
-    if (this.token && this.tokenExpiresAt > now + 60000) {
+    if (!forceRefresh && this.token && this.tokenExpiresAt > now + 60000) {
       return this.token;
+    }
+    if (this._tokenPromise) {
+      return this._tokenPromise;
     }
 
     const config = this.loadConfig();
@@ -778,35 +777,86 @@ export class KiwoomClient {
       return null;
     }
 
-    await this.rateLimitWait();
+    this._tokenPromise = (async () => {
+      await this.rateLimitWait();
+      try {
+        const resp = await fetch(`${config.base_url}/oauth2/token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json;charset=UTF-8' },
+          body: JSON.stringify({
+            grant_type: 'client_credentials',
+            appkey: config.app_key,
+            secretkey: config.app_secret,
+            appsecret: config.app_secret,
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
 
-    try {
-      const resp = await fetch(`${config.base_url}/oauth2/token`, {
+        if (resp.ok) {
+          const data = await resp.json();
+          const issuedToken = data.token || data.access_token;
+          if (issuedToken) {
+            // forceRefresh 시에도 새 토큰 확보 성공 후에만 기존 토큰을 교체
+            this.token = issuedToken;
+            this.tokenExpiresAt = Date.now() + (data.expires_in ? data.expires_in * 1000 : 12 * 3600 * 1000);
+            return this.token;
+          }
+        }
+      } catch (e) {
+        console.warn(`[Kiwoom] 토큰 발급 시도 실패: ${e.message}`);
+      }
+      return forceRefresh ? (this.token && this.tokenExpiresAt > Date.now() ? this.token : null) : null;
+    })().finally(() => {
+      this._tokenPromise = null;
+    });
+
+    return this._tokenPromise;
+  }
+
+  /**
+   * 키움 REST TR 공용 요청 헬퍼 (rateLimitWait + 401 토큰 갱신 + 429/1700 지수 백오프 + return_code 검사)
+   */
+  async requestKiwoomTr(endpointPath, apiId, body = {}, { maxRetries = 2, extraHeaders = {}, timeoutMs = 8000 } = {}) {
+    const config = this.loadConfig();
+    let token = await this.getAccessToken(false);
+    if (!token) throw new Error('[Kiwoom] 인증 토큰을 발급받을 수 없습니다.');
+
+    let refreshed401 = false;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      await this.rateLimitWait();
+      const resp = await fetch(`${config.base_url}${endpointPath}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json;charset=UTF-8' },
-        body: JSON.stringify({
-          grant_type: 'client_credentials',
-          appkey: config.app_key,
-          secretkey: config.app_secret,
-          appsecret: config.app_secret,
-        }),
-        signal: AbortSignal.timeout(8000),
+        headers: {
+          'Content-Type': 'application/json;charset=UTF-8',
+          authorization: `Bearer ${token}`,
+          'api-id': apiId,
+          ...extraHeaders,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
-      if (resp.ok) {
-        const data = await resp.json();
-        const issuedToken = data.token || data.access_token;
-        if (issuedToken) {
-          this.token = issuedToken;
-          // 응답에 expires_in이 없으면 안전하게 12시간을 기본 만료 수명으로 간주
-          this.tokenExpiresAt = now + (data.expires_in ? data.expires_in * 1000 : 12 * 3600 * 1000);
-          return this.token;
-        }
+      if (resp.status === 401 && !refreshed401) {
+        refreshed401 = true;
+        token = await this.getAccessToken(true);
+        if (!token) throw new Error(`[Kiwoom] ${apiId} 401 후 토큰 재발급 실패`);
+        continue;
       }
-    } catch (e) {
-      console.warn(`[Kiwoom] 토큰 발급 시도 실패: ${e.message}`);
+
+      if (resp.status === 429 && attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 600 * (2 ** attempt)));
+        continue;
+      }
+
+      const data = await resp.json().catch(() => ({}));
+      const rc = data?.return_code !== undefined ? Number(data.return_code) : 0;
+      if ((rc === 1700 || resp.status >= 500) && attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 600 * (2 ** attempt)));
+        continue;
+      }
+      return { resp, data, returnCode: rc, isMock: Boolean(config.is_mock) };
     }
-    return null;
+    throw new Error(`[Kiwoom] ${apiId} 요청 재시도 한도 초과`);
   }
 
   /**
@@ -976,13 +1026,14 @@ export class KiwoomClient {
               openPrice: adjustKRXTickSize(openPrice),
               highPrice: adjustKRXTickSize(highPrice),
               lowPrice: adjustKRXTickSize(lowPrice),
-              askPrice1: currentPrice,
-              bidPrice1: currentPrice,
+              askPrice1: null,
+              bidPrice1: null,
               volume,
               volumeKrw: Math.round(currentPrice * volume),
               changeRate,
-              provider: '키움증권(실시간)',
-              isMock: false,
+              fetchedAt: new Date().toISOString(),
+              provider: config.is_mock ? '키움증권(모의)' : '키움증권(실시간)',
+              isMock: Boolean(config.is_mock),
             };
             this.priceCache.set(symbol, { ts: Date.now(), data: resObj });
             return resObj;
@@ -1024,11 +1075,12 @@ export class KiwoomClient {
             openPrice: adjustKRXTickSize(openPrice),
             highPrice: adjustKRXTickSize(highPrice),
             lowPrice: adjustKRXTickSize(lowPrice),
-            askPrice1: currentPrice,
-            bidPrice1: currentPrice,
+            askPrice1: null,
+            bidPrice1: null,
             volume,
             volumeKrw: Math.round(currentPrice * volume),
             changeRate,
+            fetchedAt: new Date().toISOString(),
             provider: 'KRX실시간(키움/네이버)',
             isMock: false,
           };
@@ -1099,7 +1151,7 @@ export class KiwoomClient {
                 high: high > 0 ? high : close,
                 low: low > 0 ? low : close,
                 close,
-                volume: volume >= 0 ? volume : 100000,
+                volume: Number.isFinite(volume) && volume >= 0 ? volume : 0,
               });
             }
           }
@@ -1421,17 +1473,19 @@ export class KiwoomClient {
             }
           }
         }
-        if (nextCache.kosdaqIndex && !nextCache.kosdaq60MA) {
-          nextCache.kosdaq60MA = Number((nextCache.kosdaqIndex * 0.995).toFixed(2));
-        }
+        // kosdaq60MA 가짜 산식(index*0.995) 제거: 실데이터 없으면 null 유지
         this._krIndexCache = nextCache;
       } catch (_) {}
     }
 
-    const kospiIndex = Number(this._krIndexCache?.kospiIndex || latestBriefing?.kospi_index || 2600.0);
-    const kosdaqIndex = Number(this._krIndexCache?.kosdaqIndex || latestBriefing?.kosdaq_index || 750.0);
-    const kospi20MA = Number(this._krIndexCache?.kospi20MA || latestBriefing?.kospi_20ma || kospiIndex);
-    const kosdaq60MA = Number(this._krIndexCache?.kosdaq60MA || latestBriefing?.kosdaq_60ma || kosdaqIndex);
+    const rawKospi = Number(this._krIndexCache?.kospiIndex || latestBriefing?.kospi_index || 0);
+    const rawKosdaq = Number(this._krIndexCache?.kosdaqIndex || latestBriefing?.kosdaq_index || 0);
+    const rawKospi20MA = Number(this._krIndexCache?.kospi20MA || latestBriefing?.kospi_20ma || 0);
+    const rawKosdaq60MA = Number(this._krIndexCache?.kosdaq60MA || latestBriefing?.kosdaq_60ma || 0);
+    const kospiIndex = rawKospi > 0 ? rawKospi : null;
+    const kosdaqIndex = rawKosdaq > 0 ? rawKosdaq : null;
+    const kospi20MA = rawKospi20MA > 0 ? rawKospi20MA : null;
+    const kosdaq60MA = rawKosdaq60MA > 0 ? rawKosdaq60MA : null;
 
     // 한·미 독립 체제 필터 판정 (kr_recommended_action 우선, 없을 때만 전역 fallback)
     const krAct = filterRow?.kr_recommended_action || filterRow?.recommended_action || 'NORMAL';
@@ -1463,8 +1517,9 @@ export class KiwoomClient {
       )
     );
 
-    const krRegime = isHalt ? 'HOLD_CASH' : isBear ? 'REDUCE_SIZE' : 'NORMAL';
-    const usRegime = isUsHalt ? 'HOLD_CASH' : isUsBear ? 'REDUCE_SIZE' : 'NORMAL';
+    const hasMarketData = Boolean(filterRow || kospiIndex !== null || kosdaqIndex !== null);
+    const krRegime = !hasMarketData ? 'UNKNOWN' : isHalt ? 'HOLD_CASH' : isBear ? 'REDUCE_SIZE' : 'NORMAL';
+    const usRegime = !hasMarketData ? 'UNKNOWN' : isUsHalt ? 'HOLD_CASH' : isUsBear ? 'REDUCE_SIZE' : 'NORMAL';
 
     return {
       targetMarket: 'KR',

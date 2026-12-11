@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { PROJECT_ROOT } from '../config/env.mjs';
+import { hashGatePasscode, isHashedPasscode } from '../common/auth_session.mjs';
 
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
@@ -1135,19 +1136,40 @@ export function initSqliteSchema(database) {
     `);
   } catch (_) {}
   try {
+    // 손익 0원 날조 백필 대신 결손 청산 내역을 감사 테이블(ledger_audit_logs)에 기록
     database.exec(`
-      UPDATE trades
-      SET sell_price = COALESCE(NULLIF(sell_price, 0), buy_price),
-          sell_qty = COALESCE(NULLIF(sell_qty, 0), buy_qty),
-          sell_amount = COALESCE(NULLIF(sell_amount, 0), buy_amount),
-          fee_and_tax = COALESCE(fee_and_tax, 0),
-          profit_krw = COALESCE(profit_krw, 0),
-          profit_pct = COALESCE(profit_pct, 0),
-          sell_date = COALESCE(sell_date, buy_date),
-          sell_reason = COALESCE(sell_reason, '[토스잔고동기화] 기존 포지션 종료 정합성 보정')
+      CREATE TABLE IF NOT EXISTS ledger_audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trade_id INTEGER,
+        stock_code TEXT,
+        audit_type TEXT,
+        detail TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    const missingPnlRows = database.prepare(`
+      SELECT id, stock_code FROM trades
       WHERE status = 'CLOSED'
         AND (sell_price IS NULL OR sell_price = 0 OR sell_qty IS NULL OR sell_qty = 0 OR sell_amount IS NULL OR profit_krw IS NULL OR profit_pct IS NULL)
-    `);
+    `).all();
+    if (missingPnlRows.length > 0) {
+      const insertAudit = database.prepare(`
+        INSERT INTO ledger_audit_logs (trade_id, stock_code, audit_type, detail)
+        SELECT ?, ?, 'MISSING_SELL_PNL', '결손 청산 감지 — 0원 날조 백필 차단 및 감사 기록'
+        WHERE NOT EXISTS (SELECT 1 FROM ledger_audit_logs WHERE trade_id = ? AND audit_type = 'MISSING_SELL_PNL')
+      `);
+      for (const r of missingPnlRows) {
+        insertAudit.run(r.id, r.stock_code, r.id);
+      }
+    }
+    try { database.exec('PRAGMA user_version = 18;'); } catch (_) {}
   } catch (_) {}
 }
 
@@ -1543,11 +1565,12 @@ export function initDatabase() {
     return dbInstance;
   } catch (err) {
     console.error(`[DB] PostgreSQL 연결 실패: ${err.message}`);
+    const allowFallback = String(process.env.ALLOW_SQLITE_FALLBACK || '').toLowerCase() === 'true';
     const envMode = (process.env.DB_MODE || '').toUpperCase();
-    // [Antigravity-Comment] 명시적 PG 강제 모드가 아닐 때만 로컬 SQLite(WAL)로 자동 폴백하여 무중단 기동 보장
-    if (envMode !== 'POSTGRESQL' && envMode !== 'POSTGRES') {
-      console.warn('[DB] PostgreSQL 대신 내장 SQLite(WAL 모드)로 자동 안전 폴백을 수행합니다.');
-      const sqlitePath = path.join(PROJECT_ROOT, 'data', 'auto_stock_trade.db');
+    // 명시적 ALLOW_SQLITE_FALLBACK=true 옵션일 때만 SQLite 폴백 허용 (조용한 폴백 차단, SQLITE_DB_PATH 존중)
+    if (allowFallback && envMode !== 'POSTGRESQL' && envMode !== 'POSTGRES') {
+      const sqlitePath = process.env.SQLITE_DB_PATH || path.join(PROJECT_ROOT, 'data', 'auto_stock_trade.db');
+      console.warn(`[DB] ALLOW_SQLITE_FALLBACK=true 감지 — SQLite(${sqlitePath})로 폴백합니다.`);
       dbInstance = new SqliteAdapter(sqlitePath);
       dbInstance.exec(SQLITE_SCHEMA_SQL);
       seedInitialData();
@@ -1621,8 +1644,9 @@ export function seedInitialData() {
   }).format(new Date());
 
   const configuredPasscode = process.env.GATE_PASSCODE || 'coin';
+  const hashedConfiguredPasscode = hashGatePasscode(configuredPasscode);
   const initSettings = [
-    { key: 'gate_passcode', value: configuredPasscode },
+    { key: 'gate_passcode', value: hashedConfiguredPasscode },
     { key: 'total_capital', value: '30000000' },
     { key: 'virtual_seed_money', value: '1000000' },
     { key: 'virtual_total_budget', value: '10000000' },
@@ -1635,7 +1659,7 @@ export function seedInitialData() {
     { key: 'gemini_auto_used', value: '0' },
     { key: 'ai_briefing_last_auto_slot', value: '' },
     { key: 'ai_briefing_last_trigger_type', value: 'AUTO' },
-    { key: 'daily_loss_limit_pct', value: '-3.5' },
+    { key: 'daily_loss_limit_pct', value: '-3.0' },
     { key: 'kill_switch_triggered_date', value: '' },
     { key: 'kill_switch_reason', value: '' },
     { key: 'guard_max_single_order_krw', value: '1000000' },
@@ -1663,14 +1687,17 @@ export function seedInitialData() {
   }
   seedWeeklyRotationSettings(dbInstance, nowIso);
 
-  // GATE_PASSCODE 환경변수가 명시된 경우 초기 기본값('coin')일 때만 덮어써서 사용자 설정 코드 보존
-  if (process.env.GATE_PASSCODE) {
-    dbInstance.prepare(`
-      UPDATE system_settings
-      SET value = ?, updated_at = ?
-      WHERE key = 'gate_passcode' AND value = 'coin'
-    `).run(process.env.GATE_PASSCODE, nowIso);
-  }
+  // 기동 시 기존 평문 gate_passcode 행을 scrypt 해시로 자동 마이그레이션
+  try {
+    const passRow = dbInstance.prepare("SELECT value FROM system_settings WHERE key = 'gate_passcode'").get();
+    const curVal = String(passRow?.value || '').trim();
+    if (curVal && !isHashedPasscode(curVal)) {
+      const targetPlain = (curVal === 'coin' && process.env.GATE_PASSCODE) ? process.env.GATE_PASSCODE : curVal;
+      dbInstance.prepare(`
+        UPDATE system_settings SET value = ?, updated_at = ? WHERE key = 'gate_passcode'
+      `).run(hashGatePasscode(targetPlain), nowIso);
+    }
+  } catch (_) {}
 
   // Ensure default market_regime_filter row exists
   dbInstance.prepare(`
@@ -1734,40 +1761,40 @@ export function migrateAndSeedTenBots(database = dbInstance) {
     `);
   } catch (_) {}
 
-  // 기존 실계좌 동기화로 포지션만 CLOSED되고 trades가 HOLDING으로 남은 고스트 레코드 및 NULL 정산 필드 정리
+  // 결손 청산 레코드는 0원 날조 백필하지 않고 ledger_audit_logs에 감사 기록
   try {
     database.exec(`
-      UPDATE trades
-      SET status = 'CLOSED',
-          sell_price = COALESCE(sell_price, buy_price),
-          sell_qty = COALESCE(sell_qty, buy_qty),
-          sell_amount = COALESCE(sell_amount, buy_amount),
-          fee_and_tax = COALESCE(fee_and_tax, 0),
-          profit_krw = COALESCE(profit_krw, 0),
-          profit_pct = COALESCE(profit_pct, 0),
-          sell_date = COALESCE(
-            sell_date,
-            (SELECT MAX(bp.closed_at) FROM bot_positions bp WHERE bp.trade_id = trades.id AND bp.status = 'CLOSED'),
-            buy_date
-          ),
-          sell_reason = COALESCE(sell_reason, '[토스잔고동기화] 기존 포지션 종료 정합성 보정')
+      CREATE TABLE IF NOT EXISTS ledger_audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trade_id INTEGER,
+        stock_code TEXT,
+        audit_type TEXT,
+        detail TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    const ghostHolding = database.prepare(`
+      SELECT id, stock_code FROM trades
       WHERE status = 'HOLDING'
         AND EXISTS (SELECT 1 FROM bot_positions bp WHERE bp.trade_id = trades.id AND bp.status = 'CLOSED')
         AND NOT EXISTS (SELECT 1 FROM bot_positions bp2 WHERE bp2.trade_id = trades.id AND bp2.status = 'OPEN')
-    `);
-    database.exec(`
-      UPDATE trades
-      SET sell_price = COALESCE(NULLIF(sell_price, 0), buy_price),
-          sell_qty = COALESCE(NULLIF(sell_qty, 0), buy_qty),
-          sell_amount = COALESCE(NULLIF(sell_amount, 0), buy_amount),
-          fee_and_tax = COALESCE(fee_and_tax, 0),
-          profit_krw = COALESCE(profit_krw, 0),
-          profit_pct = COALESCE(profit_pct, 0),
-          sell_date = COALESCE(sell_date, buy_date),
-          sell_reason = COALESCE(sell_reason, '[토스잔고동기화] 기존 포지션 종료 정합성 보정')
+    `).all();
+    const missingClosed = database.prepare(`
+      SELECT id, stock_code FROM trades
       WHERE status = 'CLOSED'
         AND (sell_price IS NULL OR sell_price = 0 OR sell_qty IS NULL OR sell_qty = 0 OR sell_amount IS NULL OR profit_krw IS NULL OR profit_pct IS NULL)
+    `).all();
+    const insAudit = database.prepare(`
+      INSERT INTO ledger_audit_logs (trade_id, stock_code, audit_type, detail)
+      SELECT ?, ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM ledger_audit_logs WHERE trade_id = ? AND audit_type = ?)
     `);
+    for (const r of ghostHolding) {
+      insAudit.run(r.id, r.stock_code, 'GHOST_HOLDING_CLOSED_POS', '포지션 CLOSED이나 원장 HOLDING 상태 — 0원 날조 차단', r.id, 'GHOST_HOLDING_CLOSED_POS');
+    }
+    for (const r of missingClosed) {
+      insAudit.run(r.id, r.stock_code, 'MISSING_SELL_PNL', '결손 청산 감지 — 0원 날조 백필 차단 및 감사 기록', r.id, 'MISSING_SELL_PNL');
+    }
   } catch (_) {}
 
   // Soft Regime Routing: ai_trade_decisions 레짐/전략군 메타 컬럼 안전 마이그레이션
@@ -1940,20 +1967,21 @@ export function migrateAndSeedTenBots(database = dbInstance) {
     }
   ];
 
-  // 재기동 시 사용자가 UI에서 튜닝한 stop_loss_pct, take_profit_pct, config_json은 보존하고 부호(음수)만 정규화
+  // 재기동 시 사용자가 UI에서 튜닝한 stop_loss_pct, take_profit_pct, min_volume_krw, config_json은 보존하고 NULL은 기본값(50억) 채움
   const upsertBot = database.prepare(`
     INSERT INTO bots (
       bot_id, name, nickname, strategy_type, description,
       is_virtual_running, virtual_initial_capital, virtual_krw,
       is_real_selected, is_real_running, real_allocation_ratio, real_allocated_capital, real_available_krw,
-      stop_loss_pct, take_profit_pct, config_json, trade_mode, is_running
-    ) VALUES (?, ?, ?, ?, ?, 1, 1000000, 1000000, ?, ?, ?, ?, ?, ?, ?, ?, 'VIRTUAL', 1)
+      min_volume_krw, stop_loss_pct, take_profit_pct, config_json, trade_mode, is_running
+    ) VALUES (?, ?, ?, ?, ?, 1, 1000000, 1000000, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'VIRTUAL', 1)
     ON CONFLICT(bot_id) DO UPDATE SET
       name = EXCLUDED.name,
       nickname = EXCLUDED.nickname,
       strategy_type = EXCLUDED.strategy_type,
       description = EXCLUDED.description,
       is_virtual_running = 1,
+      min_volume_krw = COALESCE(bots.min_volume_krw, EXCLUDED.min_volume_krw),
       stop_loss_pct = CASE
         WHEN bots.stop_loss_pct IS NULL OR bots.stop_loss_pct = 0 THEN EXCLUDED.stop_loss_pct
         ELSE -ABS(bots.stop_loss_pct)
@@ -1969,9 +1997,12 @@ export function migrateAndSeedTenBots(database = dbInstance) {
     upsertBot.run(
       b.bot_id, b.name, b.nickname, b.strategy_type, b.description,
       b.is_real_selected, b.is_real_running, b.real_allocation_ratio, b.real_allocated_capital, b.real_available_krw,
-      b.stop_loss_pct, b.take_profit_pct, b.config_json
+      b.min_volume_krw ?? 5000000000, b.stop_loss_pct, b.take_profit_pct, b.config_json
     );
   }
+  try {
+    database.exec('UPDATE bots SET min_volume_krw = 5000000000 WHERE min_volume_krw IS NULL');
+  } catch (_) {}
   seedWeeklyRotationSettings(database);
 }
 

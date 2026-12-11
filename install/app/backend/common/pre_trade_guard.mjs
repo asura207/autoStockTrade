@@ -429,7 +429,7 @@ export function acquireOrderLock(
     return { acquired: false, lockKey, existing };
   }
 
-  const cid = clientOrderId || `PTG_${normSide}_${sym}_${nowMs}_${crypto.randomBytes(3).toString('hex')}`;
+  const cid = clientOrderId || `PTG_${normSide}_${sym}_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const entry = {
     clientOrderId: cid,
     botId: String(botId || ''),
@@ -953,29 +953,41 @@ export function computeDailyRealPnlAndCount(db = getDb(), { tossBal = null, nowI
   let unrealizedPnl = 0;
   let totalOpenBuyAmt = 0;
   for (const pos of openPositions) {
-    const qty = Number(pos.qty || 0);
-    const buyAmt = Number(pos.buy_amount || 0);
-    const buyFee = Number(pos.buy_fee || 0);
+    const qty = safeFinite(pos.qty, 0);
+    const buyAmt = safeFinite(pos.buy_amount, 0);
     totalOpenBuyAmt += buyAmt;
     const h = holdingMap.get(String(pos.stock_code || '').toUpperCase());
-    const curPrice = Number(h?.currentPrice ?? pos.avg_buy_price ?? 0);
-    // [Antigravity-Comment] 토스 잔고에 원화 기준 미실현 손익이 직접 제공되면 우선 사용하고, 없으면 (현재가*수량 - 매수금액 - 매수수수료)로 산출
-    if (h?.unrealizedProfitKrw !== undefined && Number.isFinite(Number(h.unrealizedProfitKrw))) {
-      unrealizedPnl += Number(h.unrealizedProfitKrw);
-    } else if (curPrice > 0 && qty > 0) {
-      unrealizedPnl += Math.round(curPrice * qty) - buyAmt - buyFee;
+    const curPrice = safeFinite(h?.currentPrice ?? pos.avg_buy_price, 0);
+    let prevClose = safeFinite(h?.prevClose ?? h?.previousClose, 0);
+    if (prevClose <= 0) {
+      try {
+        const cRow = db.prepare(`
+          SELECT close FROM ohlcv_candles
+          WHERE stock_code = ? AND candle_date < ?
+          ORDER BY candle_date DESC
+          LIMIT 1
+        `).get(pos.stock_code, todayKst);
+        prevClose = safeFinite(cRow?.close, 0);
+      } catch (_) {}
+    }
+    // 전일 종가 대비 금일 변동분만 당일 미실현손익에 합산 (전일 종가 없으면 제외)
+    if (prevClose > 0 && curPrice > 0 && qty > 0) {
+      unrealizedPnl += Math.round((curPrice - prevClose) * qty);
     }
   }
   unrealizedPnl = Math.round(unrealizedPnl);
 
   const realBudgetSetting = safeFinite(readSystemSetting(db, 'real_total_budget', '0'), 0);
-  const tossTotalAsset = safeFinite(tossBal?.totalAssetAmount, 0);
   const tossCashTotal = safeFinite(tossBal?.availableCash, 0) + safeFinite(
     tossBal?.availableUsdKrw ?? (safeFinite(tossBal?.availableUsd, 0) * safeFinite(tossBal?.usdRate, 1345)),
     0
   );
-  // [Antigravity-Comment] 분모(기준 자본금)가 과소 추정되어 손실률이 과장되는 것을 막기 위해 여러 자본 지표 중 최댓값 채택
-  const baseBudgetKrw = Math.round(Math.max(tossTotalAsset, realBudgetSetting, totalOpenBuyAmt + tossCashTotal, totalOpenBuyAmt));
+  // 분모는 real_total_budget 고정 (미설정 시에만 보유+현금 폴백)
+  const baseBudgetKrw = Math.round(
+    realBudgetSetting > 0
+      ? realBudgetSetting
+      : (totalOpenBuyAmt + tossCashTotal > 0 ? totalOpenBuyAmt + tossCashTotal : totalOpenBuyAmt)
+  );
   const dailyPnlKrw = dailyRealizedPnl + unrealizedPnl;
   const dailyPnlPct = baseBudgetKrw > 0 ? parseFloat(((dailyPnlKrw / baseBudgetKrw) * 100).toFixed(2)) : 0;
 

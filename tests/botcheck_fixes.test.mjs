@@ -2665,18 +2665,16 @@ test('Audit Round 2: P0-1/P0-2/P0-3/P1-1/P1-2/P1-3/P1-4/P2-1/P2-2 comprehensive 
   assert.ok(translated.includes("'MAX(1,2) IFNULL(a,b)'"), translated);
   assert.ok(translated.includes('WHERE id = $1'), translated);
 
-  // [P1-2] CLOSED trades with NULL settlement fields are backfilled by initSqliteSchema
+  // [P1-2] CLOSED trades with NULL settlement fields are logged to ledger_audit_logs instead of fabricating 0-PnL
   db.prepare(`
     INSERT INTO trades (id, bot_id, trade_mode, stock_code, stock_name, buy_price, buy_qty, buy_amount, buy_date, sell_date, status, sell_reason)
     VALUES (999001, 'bot_02_inst_dual_momentum', 'REAL', 'MSFT', '마이크로소프트', 731258, 0.004622, 3380, '2026-11-10T14:30:00.957Z', '2026-11-10T14:30:07.498Z', 'CLOSED', '[토스잔고동기화] 기존 포지션 종료 정합성 보정')
   `).run();
   initSqliteSchema(db);
-  const fixedTrade = db.prepare('SELECT * FROM trades WHERE id = 999001').get();
-  assert.equal(Number(fixedTrade.sell_price), 731258);
-  assert.equal(Number(fixedTrade.sell_qty), 0.004622);
-  assert.equal(Number(fixedTrade.sell_amount), 3380);
-  assert.equal(Number(fixedTrade.profit_krw), 0);
-  assert.equal(Number(fixedTrade.profit_pct), 0);
+  const auditedTrade = db.prepare('SELECT * FROM trades WHERE id = 999001').get();
+  assert.equal(auditedTrade.profit_krw, null);
+  const auditRow = db.prepare("SELECT * FROM ledger_audit_logs WHERE trade_id = 999001 AND audit_type = 'MISSING_SELL_PNL'").get();
+  assert.ok(auditRow, '결손 청산 레코드가 ledger_audit_logs에 감사 기록되어야 합니다');
 
   // [P0-1] SELL error containing '잔고', '보유', or '404' MUST NOT force-close position when broker still holds the stock
   db.prepare("UPDATE bots SET is_real_selected = 1, is_real_running = 1 WHERE bot_id = 'bot_06_envelope_sniper'").run();

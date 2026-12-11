@@ -133,6 +133,16 @@ const BACKUP_TABLES_SPEC = [
     selectSql: 'SELECT unique_key, ticker, stock_name, buy_date, qty, buy_price_usd, buy_amount_usd, fx_rate, buy_price_krw, buy_amount_krw, source, memo, created_at, updated_at FROM overseas_stock_purchases ORDER BY buy_date ASC, id ASC',
     mirrorDeletes: true,
   },
+  {
+    table: 'ohlcv_candles',
+    conflictKey: 'id',
+    selectSql: 'SELECT * FROM ohlcv_candles ORDER BY id DESC LIMIT 10000',
+  },
+  {
+    table: 'investor_daily_flows',
+    conflictKey: 'id',
+    selectSql: 'SELECT * FROM investor_daily_flows ORDER BY id DESC LIMIT 5000',
+  },
 ];
 
 /**
@@ -241,10 +251,16 @@ export async function syncPgToSqliteBackup({
         continue;
       }
       if (!Array.isArray(rows) || rows.length === 0) {
-        // PG 원장 테이블이 비어 있고 삭제 미러링이 활성화된 경우 SQLite 잔존 행도 비움
+        // PG 0건 응답 시 SQLite에 기존 데이터가 다수 존재하면 일시 장애 오삭제로 간주해 전체 삭제 차단
         if (spec.mirrorDeletes && Array.isArray(rows)) {
           try {
-            sqliteDb.prepare(`DELETE FROM ${spec.table}`).run();
+            const localCountRow = sqliteDb.prepare(`SELECT COUNT(*) AS c FROM ${spec.table}`).get();
+            const localCount = Number(localCountRow?.c || 0);
+            if (localCount <= 5) {
+              sqliteDb.prepare(`DELETE FROM ${spec.table}`).run();
+            } else {
+              console.warn(`[PG Sync] ${spec.table} PG 0건 응답이나 SQLite 기존 ${localCount}건 존재 — 안전 가드로 전체 삭제 스킵`);
+            }
           } catch (_) {}
         }
         syncedCounts[spec.table] = 0;

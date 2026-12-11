@@ -8,7 +8,7 @@ process.env.AUTOSTOCK_TEST_MODE = '1';
 
 const { initDatabase, getDb } = await import('../backend/db/index.mjs');
 const { Router } = await import('../backend/routes/router.mjs');
-const { resetAuthSessionStateForTest } = await import('../backend/common/auth_session.mjs');
+const { resetAuthSessionStateForTest, hashGatePasscode } = await import('../backend/common/auth_session.mjs');
 
 await initDatabase();
 
@@ -56,7 +56,7 @@ test('2. Rejects removed hardcoded bypass passcodes and issues real HMAC cookie 
     INSERT INTO system_settings (key, value, updated_at)
     VALUES ('gate_passcode', ?, ?)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-  `).run('custom-secret-99', nowIso);
+  `).run(hashGatePasscode('custom-secret-99'), nowIso);
 
   const { server, baseUrl, port } = await createTestServer();
   try {
@@ -83,11 +83,13 @@ test('2. Rejects removed hardcoded bypass passcodes and issues real HMAC cookie 
     assert.equal(okResp.status, 200);
     const okData = await okResp.json();
     assert.equal(okData.success, true);
-    assert.notEqual(okData.token, 'AUTH_GATE_PASSED_2026');
-    assert.ok(okData.token.includes('.'), 'Expected signed token payload.sig');
+    assert.equal(okData.token, undefined, 'Login response body must not expose raw session token');
 
     const setCookie = okResp.headers.get('set-cookie') || '';
     assert.ok(setCookie.includes('autoStockTrader_session='), 'Expected HttpOnly session cookie');
+    const cookieVal = decodeURIComponent(setCookie.split(';')[0].split('=').slice(1).join('='));
+    assert.notEqual(cookieVal, 'AUTH_GATE_PASSED_2026');
+    assert.ok(cookieVal.includes('.'), 'Expected signed token payload.sig in cookie');
     assert.ok(setCookie.includes('HttpOnly'));
     assert.ok(setCookie.includes('SameSite=Lax'));
     const cookieHeader = setCookie.split(';')[0];
@@ -160,7 +162,7 @@ test('4. Hashes gate_passcode with scrypt in DB and rejects disallowed system_se
     INSERT INTO system_settings (key, value, updated_at)
     VALUES ('gate_passcode', ?, ?)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-  `).run('initial-pass-123', nowIso);
+  `).run(hashGatePasscode('initial-pass-123'), nowIso);
 
   const { server, baseUrl } = await createTestServer();
   try {

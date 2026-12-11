@@ -360,13 +360,19 @@ export default function App() {
     } catch {}
   }, []);
 
-  /** [Antigravity-Comment] 실전 매매 전용 기간별 통계(`daily` | `weekly` | `monthly`) 조회 */
-  const fetchStats = useCallback(async (mode = 'REAL', period = statsPeriodTab) => {
+  const [apiError, setApiError] = useState(null);
+
+  /** [Antigravity-Comment] 매매 수익/통계(`REAL` | `VIRTUAL`) 기간별(`daily` | `weekly` | `monthly`) 조회 */
+  const fetchStats = useCallback(async (mode = statsModeFilter || 'REAL', period = statsPeriodTab) => {
     try {
-      const data = await api.getStats('REAL', period);
+      const targetMode = mode || 'REAL';
+      const data = await api.getStats(targetMode, period);
       setStatsData(data);
-    } catch {}
-  }, [statsPeriodTab]);
+      setApiError(null);
+    } catch (err) {
+      setApiError(`통계 데이터 조회 실패: ${err?.message || '서버 응답 오류'}`);
+    }
+  }, [statsModeFilter, statsPeriodTab]);
 
   /**
    * [Antigravity-Comment] 검색어/감성태그/기간 필터를 적용해 증시 뉴스 목록(페이지당 50건) 조회
@@ -383,7 +389,9 @@ export default function App() {
       setNewsList(data.news || []);
       setNewsCounts(data.counts || { total: 0, bullish: 0, bearish: 0, neutral: 0 });
       setNewsPagination(data.pagination || { page: 1, limit: 50, total: 0, totalPages: 1 });
-    } catch {}
+    } catch (err) {
+      setApiError(`뉴스 목록 조회 실패: ${err?.message || '네트워크 오류'}`);
+    }
   }, [newsQuery, selectedTag, startDate, endDate]);
 
   // [Antigravity-Comment] 최초 마운트 시 초기 설정(온보딩) 완료 여부 점검: 미초기화 컨테이너면 이전 브라우저 캐시 세션을 비우고 5단계 마법사로 진입
@@ -1095,15 +1103,18 @@ export default function App() {
     const isReal = targetPos?.trade_mode === 'REAL';
     const posName = targetPos ? `${targetPos.stock_name} (${targetPos.stock_code})` : `포지션 #${positionId}`;
     const posQty = targetPos?.qty ?? '전량';
+    const estAmountStr = targetPos?.evalAmount
+      ? `${Math.round(targetPos.evalAmount).toLocaleString()}원`
+      : '시장가 산정';
 
     setModalInfo({
       type: 'confirm',
       confirmColor: 'danger',
       confirmText: '📉 즉시 청산(매도)',
-      title: isReal ? '🚨 Python 실전 즉시 청산(매도) 확인' : '🧪 가상 보유 종목 매도(청산) 확인',
+      title: isReal ? '🚨 Python 실전 즉시 청산(매도) 2차 확인' : '🧪 가상 보유 종목 매도(청산) 확인',
       message: isReal
-        ? `실전 보유 종목을 시장가로 즉시 청산(매도)하시겠습니까?\n\n• 대상 종목: ${posName}\n• 매도 수량: ${posQty}주\n• 실행 엔진: 🐍 Python Core Executor (토스증권 Open API)\n\n'확인 진행'을 누르시면 토스증권 실계좌로 즉시 매도 주문이 집행됩니다.`
-        : `가상 보유 종목을 시장가로 매도(청산)하시겠습니까?\n\n• 대상 종목: ${posName}\n• 매도 수량: ${posQty}주\n\n'확인 진행'을 누르시면 가상 계좌로 매도 대금이 환원됩니다.`,
+        ? `실전 보유 종목을 시장가로 즉시 청산(매도)하시겠습니까?\n\n• 대상 종목: ${posName}\n• 매도 수량: ${posQty}주\n• 예상 청산금액: ${estAmountStr}\n• 실행 엔진: 🐍 Python Core Executor (토스증권 Open API)\n\n'확인 진행'을 누르시면 토스증권 실계좌로 즉시 매도 주문이 집행됩니다.`
+        : `가상 보유 종목을 시장가로 매도(청산)하시겠습니까?\n\n• 대상 종목: ${posName}\n• 매도 수량: ${posQty}주\n• 예상 청산금액: ${estAmountStr}\n\n'확인 진행'을 누르시면 가상 계좌로 매도 대금이 환원됩니다.`,
       onConfirm: () => {
         proceedSell();
       },
@@ -1374,8 +1385,12 @@ export default function App() {
   /** [Antigravity-Comment] 시스템 보안 입장 코드(Passcode) 변경 저장 및 기본 코드('coin') 여부 메타 갱신 */
   const handleSaveGatePasscode = async (newPasscode) => {
     const cleanCode = (newPasscode || '').trim();
-    if (!cleanCode) {
-      setModalInfo({ title: '오류', message: '변경할 입장 코드를 입력해주세요.', type: 'error' });
+    if (cleanCode.length < 4) {
+      setModalInfo({ title: '오류', message: '변경할 입장 코드는 최소 4자 이상이어야 합니다.', type: 'error' });
+      return;
+    }
+    if (cleanCode.toLowerCase() === 'coin') {
+      setModalInfo({ title: '보안 오류', message: '기본 입장 코드(coin)는 보안상 사용할 수 없습니다.', type: 'error' });
       return;
     }
     setModalInfo({
@@ -1387,7 +1402,7 @@ export default function App() {
       onConfirm: async () => {
         try {
           await api.saveSettings({ settings: { gate_passcode: cleanCode } });
-          setGatePasscodeMeta({ configured: true, isDefault: cleanCode === 'coin' });
+          setGatePasscodeMeta({ configured: true, isDefault: false });
           setModalInfo({
             title: '입장 코드 변경 완료',
             message: '시스템 보안 입장 코드가 안전하게 변경되었습니다.',
@@ -1476,29 +1491,43 @@ export default function App() {
   const handleImportBackup = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
 
     try {
       const reader = new FileReader();
       reader.onload = async (evt) => {
         try {
           const parsed = JSON.parse(evt.target.result);
-          const res = await fetch('/api/backup/import', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(parsed),
+          setModalInfo({
+            type: 'confirm',
+            confirmColor: 'danger',
+            confirmText: '♻️ 백업 복원 실행',
+            title: '⚠️ 데이터베이스 백업 복원 확인',
+            message: `선택한 백업 파일(${file.name})로 시스템 설정 및 봇 파라미터를 복원하시겠습니까?\n\n복원 직전 현재 상태는 서버에 자동 스냅샷 백업됩니다.`,
+            onConfirm: async () => {
+              try {
+                const res = await fetch('/api/backup/import', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(parsed),
+                });
+                if (res.status === 401) {
+                  window.dispatchEvent(new CustomEvent('kis:auth-expired'));
+                }
+                const data = await res.json();
+                if (res.ok) {
+                  setModalInfo({ title: '복원 성공', message: data.message, type: 'success' });
+                  fetchSettingsAndBalance();
+                  fetchBots();
+                } else {
+                  setModalInfo({ title: '복원 실패', message: data.message, type: 'error' });
+                }
+              } catch (err) {
+                setModalInfo({ title: '복원 오류', message: err.message, type: 'error' });
+              }
+            },
           });
-          if (res.status === 401) {
-            window.dispatchEvent(new CustomEvent('kis:auth-expired'));
-          }
-          const data = await res.json();
-          if (res.ok) {
-            setModalInfo({ title: '복원 성공', message: data.message, type: 'success' });
-            fetchSettingsAndBalance();
-            fetchBots();
-          } else {
-            setModalInfo({ title: '복원 실패', message: data.message, type: 'error' });
-          }
         } catch (err) {
           setModalInfo({ title: '파일 파싱 오류', message: err.message, type: 'error' });
         }
@@ -1743,6 +1772,7 @@ export default function App() {
         setActiveMenu={setActiveMenu}
         botsCount={bots?.length || 11}
         riskGuardStatus={riskGuardStatus}
+        sseConnected={sseConnected}
         onEmergencyKillSwitch={handleEmergencyKillSwitch}
         onReleaseKillSwitch={handleReleaseKillSwitch}
         onLogout={() => {
@@ -1754,6 +1784,50 @@ export default function App() {
 
       {/* [Antigravity-Comment] 우측 80% 메인 대시보드 콘텐츠 영역 */}
       <main className="main-content">
+        {/* API 조회 실패 에러 배너 + 재시도 버튼 */}
+        {apiError && (
+          <div
+            style={{
+              background: 'rgba(180, 83, 9, 0.2)',
+              border: '1px solid rgba(251, 191, 36, 0.55)',
+              borderRadius: '8px',
+              padding: '10px 14px',
+              marginBottom: '12px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '10px',
+              fontSize: '12.5px',
+              color: '#fde68a',
+            }}
+          >
+            <span>⚠️ {apiError}</span>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '11px', padding: '4px 10px' }}
+                onClick={() => {
+                  setApiError(null);
+                  fetchHealth();
+                  fetchBots();
+                  fetchTradesAndPositions();
+                  fetchStats();
+                }}
+              >
+                🔄 다시 시도
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '11px', padding: '4px 8px' }}
+                onClick={() => setApiError(null)}
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
         {/* [Antigravity-Comment] 전역 일일 실전 킬스위치 발동 시 상단에 상시 표시되는 긴급 경고 배너 */}
         {riskGuardStatus?.killSwitch?.active && (
           <div
