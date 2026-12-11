@@ -40,7 +40,7 @@ export function getAppVersion() {
   } catch (err) {
     // Ignore and fallback
   }
-  return '0.0.20';
+  return '0.0.21';
 }
 
 // [Antigravity-Comment] 모듈 로드 시점에 1회 산출해 캐시하는 애플리케이션 버전 상수

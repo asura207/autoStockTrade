@@ -1,6 +1,6 @@
 {
   "name": "auto-stock-trader",
-  "version": "0.0.20",
+  "version": "0.0.21",
   "description": "Kiwoom (Quotes) x Toss (Orders) Hybrid KR/US AI Quant Auto & Virtual Trading System",
   "type": "module",
   "main": "backend/node_server.mjs",
@@ -11,7 +11,7 @@
     "bump": "node scripts/bump_version.mjs",
     "docker:up": "docker compose up -d --build",
     "docker:down": "docker compose down",
-    "test": "USE_POSTGRES=false SQLITE_DB_PATH=:memory: AUTOSTOCK_TEST_MODE=1 node --test tests/onboarding_flow.test.mjs tests/trading_regression.test.mjs tests/log_rotation.test.mjs tests/auth_security.test.mjs tests/ollama_news_fallback.test.mjs tests/qa_fixes_regression.test.mjs tests/risk_and_backtest.test.mjs tests/infra_llm_observability.test.mjs tests/sse_and_ui_smoke.test.mjs tests/botcheck_fixes.test.mjs tests/overseas_dividends.test.mjs tests/us_23h_trading.test.mjs tests/investor_flow.test.mjs tests/scheduler.test.mjs && USE_POSTGRES=false SQLITE_DB_PATH=:memory: AUTOSTOCK_TEST_MODE=1 node scripts/test_quant_indicators.mjs && USE_POSTGRES=false SQLITE_DB_PATH=:memory: AUTOSTOCK_TEST_MODE=1 node scripts/qa_quant_algorithms.mjs && USE_POSTGRES=false SQLITE_DB_PATH=:memory: AUTOSTOCK_TEST_MODE=1 node scripts/test_pre_trade_guard.mjs",
+    "test": "USE_POSTGRES=false SQLITE_DB_PATH=:memory: AUTOSTOCK_TEST_MODE=1 node --test tests/onboarding_flow.test.mjs tests/trading_regression.test.mjs tests/log_rotation.test.mjs tests/auth_security.test.mjs tests/ollama_news_fallback.test.mjs tests/qa_fixes_regression.test.mjs tests/risk_and_backtest.test.mjs tests/infra_llm_observability.test.mjs tests/sse_and_ui_smoke.test.mjs tests/regression/botcheck_part1_broker_sync.test.mjs tests/regression/botcheck_part2_guard_and_llm.test.mjs tests/regression/botcheck_part3_real_trading.test.mjs tests/regression/botcheck_part4_audits.test.mjs tests/overseas_dividends.test.mjs tests/us_23h_trading.test.mjs tests/investor_flow.test.mjs tests/scheduler.test.mjs && USE_POSTGRES=false SQLITE_DB_PATH=:memory: AUTOSTOCK_TEST_MODE=1 node scripts/test_quant_indicators.mjs && USE_POSTGRES=false SQLITE_DB_PATH=:memory: AUTOSTOCK_TEST_MODE=1 node scripts/qa_quant_algorithms.mjs && USE_POSTGRES=false SQLITE_DB_PATH=:memory: AUTOSTOCK_TEST_MODE=1 node scripts/test_pre_trade_guard.mjs",
     "test:pg": "node scripts/test_pg_smoke.mjs"
   },
   "keywords": [

@@ -21,6 +21,19 @@
 
 ## 🚀 버전별 상세 변경 내역 (Changelog)
 
+### [0.0.21] - 2026-12-11
+- **커밋 성격**: `refactor`
+- **커밋 메시지**: `refactor(frontend,tests): modularize styles.css, SettingsPanel, App.jsx hooks, and botcheck regression tests (v0.0.21)`
+- **주요 내용**: 3단계 프론트엔드 및 테스트 대형 파일 4종(`styles.css`, `SettingsPanel.jsx`, `App.jsx`, `botcheck_fixes.test.mjs`) 모듈 분리 리팩터링을 완료하여 전체 2,000줄 이상 초대형 파일 분리를 마무리했다.
+- **세부 변경사항**:
+  - **스타일 분리 (`frontend/src/styles.css`: 2,379줄 → 5줄)**: `frontend/src/styles/` 하위 4개 모듈(`tokens_and_base.css`, `layout_and_sidebar.css`, `components.css`, `panels_and_responsive.css`)로 분리.
+  - **설정 패널 분리 (`frontend/src/components/settings/SettingsPanel.jsx`: 2,288줄 → 1,300줄)**: `BotStrategyTunerSection.jsx`(535줄), `RiskGuardSettingsSection.jsx`(465줄) 분리 및 re-export 유지.
+  - **루트 앱 훅 분리 (`frontend/src/App.jsx`: 2,135줄 → 1,650줄)**: `utils/gateSession.js`, `hooks/useSettingsHandlers.js`, `hooks/useAiAndKillSwitchHandlers.js`로 분리.
+  - **회귀 테스트 분리 (`tests/botcheck_fixes.test.mjs`: 3,579줄 → 4개 스위트)**: `tests/regression/botcheck_part1_broker_sync.test.mjs` ~ `part4_audits.test.mjs` 4개 도메인 스위트로 분할하고 `package.json` `test` 스크립트 연동.
+  - **검증**: `npm run build`(`/install` 동기화) 및 `npm test` **140/140 PASS** + QA 3종 전수 통과.
+
+---
+
 ### [0.0.20] - 2026-12-11
 - **커밋 성격**: `refactor`
 - **커밋 메시지**: `refactor(trade,ai,llm): modularize trade_service, llm_decision_service, and ai_service into cohesive submodules with Facade compatibility (v0.0.20)`
