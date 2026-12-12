@@ -167,7 +167,7 @@ await runScenario('S1', '동시 중복 매수 차단 (IN_FLIGHT_LOCK)', async ()
     brokerBalance: healthyKrBalance,
     executeFn: async () => {
       brokerCalls += 1;
-      return { success: true, orderId: 'MOCK_OK_1' };
+      return { success: true, orderId: 'MOCK_OK_1', filledQty: 2 };
     },
   });
   assert.equal(okRes.success, true);
@@ -502,7 +502,7 @@ await runScenario('S7', '일일 손실 킬스위치 발동 + 신규 BUY 차단 +
     },
     executeFn: async () => {
       brokerCalls += 1;
-      return { success: true, orderId: 'TORD_STICKY_SELL_OK' };
+      return { success: true, orderId: 'TORD_STICKY_SELL_OK', filledQty: 5 };
     },
   });
   assert.equal(sellAllowed.success, true, '킬스위치 발동 중에도 기존 포지션 SELL은 정상 허용되어야 함');

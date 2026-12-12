@@ -1,3 +1,4 @@
+import { confirmedQuantity, needsReconciliation } from "../../common/order_fill.mjs";
 /**
  * 중앙 보호 실전 주문 게이트웨이 (Pre-Trade Guard + 체결 확정 게이트 + In-Flight 락)
  */
@@ -265,7 +266,12 @@ export async function executeProtectedRealOrder({
       : (params) => pythonBridge.executeOrder(params);
     let orderRes = await executor(orderParams);
 
-    if (!orderRes || orderRes.success === false) {
+    if (!orderRes || (orderRes.success === false && needsReconciliation(orderRes))) {
+      const message = orderRes?.message || '브로커 응답 미확정';
+      markSymbolReconcileRequired(sym, message, { minutes: 10, db, botId, nowMs });
+      return { ...orderRes, success: false, isPendingFill: true, clientOrderId: lock.clientOrderId, message };
+    }
+    if (orderRes.success === false) {
       const errMsg = orderRes?.message || '실전 주문 거부';
       // [Antigravity-Comment] 비시스템적 업무 거부(수량 부족, 장외 시간)가 아닐 때만 연속 주문 오류 카운터에 누적
       if (!isNonSystemicBusinessOrderError(errMsg)) {
@@ -281,14 +287,9 @@ export async function executeProtectedRealOrder({
       };
     }
 
-    // 체결 확정 게이트: 미체결(isPendingFill / SUBMITTED + filledQty<=0) 응답은 재조회 후 미확정이면 원장 기록 보류
     const rawStatus = String(orderRes.orderStatus || orderRes.status || '').toUpperCase();
-    const rawFilledQty = Number(orderRes.filledQty ?? orderRes.filled_qty ?? 0);
-    const pendingByStatus = rawStatus === 'SUBMITTED' || rawStatus === 'PENDING' || rawStatus === 'OPEN';
-    const isUnconfirmedFill = Boolean(orderRes.isPendingFill) || (pendingByStatus && !(Number.isFinite(rawFilledQty) && rawFilledQty > 0));
-
-    if (isUnconfirmedFill) {
-      let confirmedFilledQty = Number.isFinite(rawFilledQty) && rawFilledQty > 0 ? rawFilledQty : 0;
+    if (needsReconciliation(orderRes)) {
+      let confirmedFilledQty = confirmedQuantity(orderRes);
       let confirmedAvgPrice = Number(orderRes.executionPrice || 0);
       let confirmedStatus = rawStatus || 'SUBMITTED';
 
@@ -300,7 +301,7 @@ export async function executeProtectedRealOrder({
           });
           if (st?.found) {
             confirmedStatus = String(st.status || confirmedStatus).toUpperCase();
-            if (Number(st.filledQty) > 0) confirmedFilledQty = Number(st.filledQty);
+            if (confirmedQuantity(st)) confirmedFilledQty = confirmedQuantity(st);
             if (Number(st.avgPrice) > 0) {
               confirmedAvgPrice = market === 'US'
                 ? Math.round(Number(st.avgPrice) * (resolvedFxRate || 1340))
@@ -310,8 +311,7 @@ export async function executeProtectedRealOrder({
         } catch (_) {}
       }
 
-      const filledStatuses = new Set(['FILLED', 'COMPLETED', 'EXECUTED', 'PARTIAL', 'PARTIAL_CANCELLED']);
-      if (!filledStatuses.has(confirmedStatus) && confirmedFilledQty <= 0) {
+      if (!confirmedFilledQty) {
         markSymbolReconcileRequired(sym, `주문 접수 후 체결 미확정(${confirmedStatus}) — 원장 기록 보류 및 대사 대기`, {
           minutes: 10,
           db,
@@ -333,7 +333,7 @@ export async function executeProtectedRealOrder({
         ...orderRes,
         orderStatus: confirmedStatus,
         isPendingFill: false,
-        filledQty: confirmedFilledQty > 0 ? confirmedFilledQty : orderRes.filledQty,
+        filledQty: confirmedFilledQty,
         executionPrice: confirmedAvgPrice > 0 ? confirmedAvgPrice : orderRes.executionPrice,
       };
     }
@@ -343,6 +343,7 @@ export async function executeProtectedRealOrder({
     return {
       ...orderRes,
       success: true,
+      filledQty: confirmedQuantity(orderRes),
       isPendingFill: false,
       clientOrderId: lock.clientOrderId,
     };

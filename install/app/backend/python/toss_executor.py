@@ -502,29 +502,32 @@ class TossPythonExecutor:
                         filled_qty = float(post_st.get('filledQty'))
                     if float(post_st.get('avgPrice') or 0.0) > 0:
                         avg_raw_price = float(post_st.get('avgPrice'))
-                if filled_qty <= 0:
+                # 취소 API 접수만으로는 잔량 취소를 단정할 수 없다.
+                if order_status not in (rejected_statuses | filled_statuses):
                     return {
                         'success': False,
-                        'status': 'CANCELLED_UNFILLED' if cancel_res.get('success') else 'CANCEL_UNCERTAIN',
-                        'orderStatus': 'CANCELLED_UNFILLED' if cancel_res.get('success') else (order_status or 'SUBMITTED'),
-                        'isPendingFill': not bool(cancel_res.get('success')),
-                        'executor': 'Python Toss Executor v1.4',
+                        'status': 'CANCEL_UNCERTAIN',
+                        'orderStatus': 'CANCEL_UNCERTAIN',
+                        'isPendingFill': True,
                         'orderId': order_id,
                         'clientOrderId': client_order_id,
-                        'filled_qty': filled_qty,
                         'filledQty': filled_qty,
-                        'symbol': symbol,
-                        'side': side,
-                        'orderType': payload['orderType'],
-                        'market': market,
-                        'sessionCode': session_code,
-                        'message': f"지정가 미체결 타임아웃({wait_limit_sec}초) 자동 취소 처리",
+                        'executionPriceRaw': avg_raw_price,
+                        'message': '지정가 주문 잔량 취소 미확정 — 대사 대기',
                         'cancelResponse': cancel_res,
-                        'response': res,
                     }
-                # 부분체결 후 잔여 수량 취소 완료 -> 체결된 수량(filled_qty)만 반환하고 잔여 취소 결과 포함
-                order_status = 'PARTIAL_CANCELLED' if cancel_res.get('success') else 'PARTIAL'
+                if order_status in rejected_statuses and filled_qty <= 0:
+                    return {
+                        'success': False, 'status': 'CANCELLED_UNFILLED',
+                        'orderStatus': 'CANCELLED_UNFILLED', 'isPendingFill': False,
+                        'orderId': order_id, 'clientOrderId': client_order_id,
+                        'filledQty': 0, 'message': '지정가 주문 미체결 취소 확인',
+                        'cancelResponse': cancel_res,
+                    }
 
+        # 취소/만료는 잔량에만 적용된다. 이미 체결된 수량과 평균가는 보존한다.
+        if order_status in rejected_statuses and filled_qty > 0:
+            order_status = 'PARTIAL_CANCELLED'
         if order_status in rejected_statuses:
             return {
                 'success': False,
@@ -550,7 +553,7 @@ class TossPythonExecutor:
             'orderId': order_id,
             'clientOrderId': client_order_id,
             'orderStatus': order_status or 'SUBMITTED',
-            'isPendingFill': order_status not in filled_statuses and filled_qty <= 0,
+            'isPendingFill': filled_qty <= 0,
             'filledQty': filled_qty if filled_qty > 0 else None,
             'executionPrice': execution_price_krw,
             'executionPriceRaw': avg_raw_price if avg_raw_price > 0 else None,

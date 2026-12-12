@@ -1,3 +1,4 @@
+import { confirmedQuantity } from "./order_fill.mjs";
 /**
  * [Antigravity-Comment]
  * backend/common/risk_guard.mjs
@@ -71,7 +72,7 @@ function upsertSetting(db, key, value, nowIso) {
  */
 export function isTimeoutError(err) {
   if (!err) return false;
-  if (err.isTimeout === true) return true;
+  if (err.isTimeout === true || err.isAmbiguousTimeout === true) return true;
   const msg = String(err.message || err).toLowerCase();
   return msg.includes('타임아웃') || msg.includes('timeout') || msg.includes('etimedout') || msg.includes('sigterm');
 }
@@ -310,7 +311,7 @@ export function hasActiveOrderIntent(db, { botId, symbol, side, windowSec = 60, 
         AND symbol = ?
         AND side = ?
         AND status IN ('PENDING', 'TIMEOUT_UNKNOWN')
-        AND created_at >= ?
+        AND (status = 'TIMEOUT_UNKNOWN' OR created_at >= ?)
       ORDER BY id DESC
       LIMIT 1
     `).get(String(botId), String(symbol), String(side).toUpperCase(), cutoffIso);
@@ -395,6 +396,8 @@ export function createOrderIntent(db, {
 export function updateOrderIntentStatus(db, clientOrderId, {
   status,
   brokerOrderId = null,
+  filledQty = null,
+  avgFillPrice = null,
   errorMsg = null,
   nowIso = new Date().toISOString(),
   rethrow = false,
@@ -405,12 +408,15 @@ export function updateOrderIntentStatus(db, clientOrderId, {
       UPDATE order_intents
       SET status = ?,
           broker_order_id = COALESCE(?, broker_order_id),
+          filled_qty = COALESCE(?, filled_qty),
+          avg_fill_price = COALESCE(?, avg_fill_price),
           error_msg = COALESCE(?, error_msg),
           updated_at = ?
       WHERE client_order_id = ?
     `).run(
       String(status),
       brokerOrderId ? String(brokerOrderId) : null,
+      filledQty, avgFillPrice,
       errorMsg ? String(errorMsg).slice(0, 500) : null,
       nowIso,
       String(clientOrderId)
@@ -424,7 +430,7 @@ export function updateOrderIntentStatus(db, clientOrderId, {
  * [Antigravity-Comment]
  * 타임아웃으로 체결 여부가 미확정(`TIMEOUT_UNKNOWN`) 상태인 실전 주문을 브로커 상태 및 실잔고와 대사(Reconciliation)합니다.
  * - 3단계 대사 흐름:
- *   1) 브로커 주문 상태 직접 조회(`orderStatusFn`): 체결 완료 계열이면 `CONFIRMED`, 취소/거부/실패 계열이면 `FAILED` 확정
+ *   1) 브로커 주문 상태 직접 조회(`orderStatusFn`): 종료 상태와 누적 체결 수량을 함께 확인하고 미체결 취소만 실패 처리
  *   2) 토스 실시간 보유 잔고(`tossBal.holdings`) 기반 폴백: `holdingsVerified !== false`인 검증된 실잔고일 때만
  *      매수(BUY)는 신규 편입 또는 보유 수량 증가 시 `CONFIRMED`, 매도(SELL)는 전량 청산 또는 수량 감소 시 `CONFIRMED` 처리
  *   3) 만료 타임아웃(`maxUnknownAgeMs`, 기본 5분): 끝내 확인되지 않으면 `FAILED`로 만료 처리하여 주문 락(Lock) 교착 상태를 해소
@@ -476,40 +482,38 @@ export async function reconcileTimeoutOrderIntents(db, {
       pendingSwept += 1;
     }
 
-    let resolved = false;
     let brokerVerified = false;
-
-    // 1) 브로커 주문 상태 직접 조회 (order-status)
+    let st = null;
     if (typeof orderStatusFn === 'function') {
-      try {
-        const st = await orderStatusFn(intent);
-        if (st) {
-          brokerVerified = true;
-        }
-        if (st && st.found) {
-          const upper = String(st.status || '').toUpperCase();
-          if (['FILLED', 'CONFIRMED', 'EXECUTED', 'DONE', 'COMPLETED'].includes(upper)) {
-            updateOrderIntentStatus(db, intent.client_order_id, {
-              status: 'CONFIRMED',
-              brokerOrderId: st.orderId || intent.broker_order_id,
-              nowIso,
-            });
-            confirmed += 1;
-            resolved = true;
-          } else if (['CANCELED', 'CANCELLED', 'REJECTED', 'FAILED', 'EXPIRED'].includes(upper)) {
-            updateOrderIntentStatus(db, intent.client_order_id, {
-              status: 'FAILED',
-              errorMsg: `Broker status: ${upper}`,
-              nowIso,
-            });
-            failed += 1;
-            resolved = true;
-          }
-        }
-      } catch (_) {}
+      try { st = await orderStatusFn(intent); } catch { /* 잔고 대사로 재확인 */ }
     }
-
-    if (resolved) continue;
+    if (st?.found) {
+      const status = String(st.status || '').toUpperCase();
+      const qty = Math.max(confirmedQuantity(st), confirmedQuantity(intent));
+      const cancelled = ['CANCELED', 'CANCELLED', 'REJECTED', 'FAILED', 'EXPIRED'].includes(status);
+      const complete = ['FILLED', 'CONFIRMED', 'EXECUTED', 'DONE', 'COMPLETED', 'PARTIAL_CANCELLED'].includes(status);
+      const details = {
+        brokerOrderId: st.orderId || intent.broker_order_id,
+        filledQty: qty || null,
+        // 브로커 통화 기준 평균 체결가 (KRW 또는 USD)
+        avgFillPrice: Number(st.avgPrice) > 0 ? Number(st.avgPrice) : null,
+        nowIso, rethrow: true,
+      };
+      if ((cancelled || complete) && qty > 0) {
+        updateOrderIntentStatus(db, intent.client_order_id, { ...details, status: 'CONFIRMED' });
+        confirmed += 1;
+      } else if (cancelled) {
+        updateOrderIntentStatus(db, intent.client_order_id, {
+          ...details, status: 'FAILED', errorMsg: `Broker status: ${status}`,
+        });
+        failed += 1;
+      } else {
+        // OPEN, 부분체결 진행 중, 체결 수량 누락은 시간 경과만으로 실패 확정하지 않는다.
+        updateOrderIntentStatus(db, intent.client_order_id, { ...details, status: 'TIMEOUT_UNKNOWN' });
+        stillUnknown += 1;
+      }
+      continue;
+    }
 
     // 2) 토스 실시간 보유 잔고 기반 대사 폴백 (holdingsVerified=false 부분 장애 시 오판 차단)
     if (tossBal && !tossBal.isMock && tossBal.holdingsVerified !== false && Array.isArray(tossBal.holdings)) {
@@ -553,7 +557,7 @@ export async function reconcileTimeoutOrderIntents(db, {
 
     // 3) 5분 경과 후에도 브로커 조회/잔고 검증이 실제로 성공한 경우에만 미체결(FAILED) 확정.
     //    브로커 확인 불가 시 FAILED로 단정하지 않고 TIMEOUT_UNKNOWN 유지 + 재시도 대상 보존.
-    if (brokerVerified && Number.isFinite(createdMs) && (nowMs - createdMs) >= maxUnknownAgeMs) {
+    if (brokerVerified && !intent.broker_order_id && !confirmedQuantity(intent) && Number.isFinite(createdMs) && (nowMs - createdMs) >= maxUnknownAgeMs) {
       updateOrderIntentStatus(db, intent.client_order_id, {
         status: 'FAILED',
         errorMsg: '타임아웃 대사 만료 (브로커 미체결 확인)',

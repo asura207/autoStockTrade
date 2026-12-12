@@ -1345,6 +1345,23 @@ export default function App() {
             </div>
           </div>
         )}
+        {riskGuardStatus?.aiHealth && (
+          <aside className="ai-health" aria-label="최근 자동 분석 상태">
+            {['FLASH', 'PRO'].map(tier => {
+              const info = riskGuardStatus.aiHealth[tier];
+              if (!info) return <span key={tier}>{tier} 분석 대기</span>;
+              const fallback = info.provider === 'quant_fallback';
+              return (
+                <span key={tier} className={fallback ? 'ai-warning' : ''}>
+                  <strong>{tier} {fallback ? '퀀트 안전 모드' : info.provider}</strong>
+                  {' · '}{new Date(info.updatedAt).toLocaleString('ko-KR')}
+                  {' · 연속 실패 Gemini '}{info.failures.Gemini}회 / Ollama {info.failures.Ollama}회
+                </span>
+              );
+            })}
+            {riskGuardStatus.aiHealth.blocked && <strong role="alert" className="ai-warning">AI 장기 장애로 신규 자동매수 보류</strong>}
+          </aside>
+        )}
         {/* [Antigravity-Comment] 전역 일일 실전 킬스위치 발동 시 상단에 상시 표시되는 긴급 경고 배너 */}
         {riskGuardStatus?.killSwitch?.active && (
           <div

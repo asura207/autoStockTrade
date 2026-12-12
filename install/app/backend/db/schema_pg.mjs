@@ -230,6 +230,8 @@ CREATE TABLE IF NOT EXISTS order_intents (
   side TEXT NOT NULL,
   market TEXT NOT NULL,
   requested_qty NUMERIC DEFAULT 0,
+  filled_qty NUMERIC,
+  avg_fill_price NUMERIC,
   requested_amount_krw NUMERIC DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'PENDING',
   broker_order_id TEXT,
@@ -239,6 +241,8 @@ CREATE TABLE IF NOT EXISTS order_intents (
   updated_at TEXT NOT NULL
 );
 ALTER TABLE order_intents ADD COLUMN IF NOT EXISTS reason TEXT;
+ALTER TABLE order_intents ADD COLUMN IF NOT EXISTS filled_qty NUMERIC;
+ALTER TABLE order_intents ADD COLUMN IF NOT EXISTS avg_fill_price NUMERIC;
 CREATE INDEX IF NOT EXISTS idx_order_intents_lookup ON order_intents (bot_id, symbol, side, status, created_at);
 
 CREATE TABLE IF NOT EXISTS ohlcv_candles (

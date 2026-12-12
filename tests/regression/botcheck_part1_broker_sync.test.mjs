@@ -121,7 +121,7 @@ test('P0-1b: Phase B-1 SELL decrements tossBal.holdings so duplicate OPEN positi
   pythonBridge.executeOrder = async (params) => {
     if (params.side === 'SELL') {
       brokerSellCalls += 1;
-      return { success: true, orderId: 'TORD_SELL_1', executionPrice: 140000 };
+      return { success: true, orderId: 'TORD_SELL_1', filledQty: 0.01, executionPrice: 140000 };
     }
     return { success: false, message: 'unexpected' };
   };
@@ -280,7 +280,7 @@ test('P0-2 (2026-11-21): SELL post-execution DB failure preserves LEDGER_SYNC_FA
   `);
 
   const origExec = pythonBridge.executeOrder;
-  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_SELL_OK_TX_FAIL', executionPrice: 400000 });
+  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_SELL_OK_TX_FAIL', filledQty: 0.01, executionPrice: 400000 });
 
   try {
     const allBots = db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all();
@@ -421,7 +421,7 @@ test('P0-2 (botCheck): executeAiRealBuyWithIntent records LEDGER_SYNC_FAILED on 
   `);
 
   const origExec = pythonBridge.executeOrder;
-  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_AI_BUY_OK' });
+  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_AI_BUY_OK', filledQty: 0.005 });
 
   try {
     await assert.rejects(

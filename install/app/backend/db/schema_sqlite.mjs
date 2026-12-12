@@ -218,6 +218,8 @@ CREATE TABLE IF NOT EXISTS order_intents (
   side TEXT NOT NULL,
   market TEXT NOT NULL,
   requested_qty REAL DEFAULT 0,
+  filled_qty REAL,
+  avg_fill_price REAL,
   requested_amount_krw REAL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'PENDING',
   broker_order_id TEXT,
@@ -351,6 +353,8 @@ export function initSqliteSchema(database) {
     `ALTER TABLE ai_trade_decisions ADD COLUMN avoid_tickers_json TEXT DEFAULT '[]'`,
     `ALTER TABLE ai_market_briefings ADD COLUMN analysis_type TEXT DEFAULT 'MARKET_BRIEFING'`,
     `ALTER TABLE order_intents ADD COLUMN reason TEXT`,
+    `ALTER TABLE order_intents ADD COLUMN filled_qty DOUBLE PRECISION`,
+    `ALTER TABLE order_intents ADD COLUMN avg_fill_price DOUBLE PRECISION`,
     `ALTER TABLE overseas_dividends ADD COLUMN gross_amount_krw INTEGER DEFAULT 0`,
     `ALTER TABLE overseas_dividends ADD COLUMN tax_amount_krw INTEGER DEFAULT 0`,
   ];

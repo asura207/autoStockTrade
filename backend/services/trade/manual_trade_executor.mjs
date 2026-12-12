@@ -1,3 +1,4 @@
+import { confirmedQuantity, fillDetails, needsReconciliation } from "../../common/order_fill.mjs";
 /**
  * 웹 수동 매수/매도 실행기 (가상 아레나 및 KR/US 온주·소수점·부분청산 실전 매매)
  */
@@ -174,9 +175,11 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
               });
               throw orderErr;
             }
-            if (!orderRes || orderRes.success === false) {
+            if (needsReconciliation(orderRes) || orderRes.success === false) {
               updateOrderIntentStatus(db, intent.clientOrderId, {
-                status: 'FAILED',
+                status: needsReconciliation(orderRes) ? 'TIMEOUT_UNKNOWN' : 'FAILED',
+                ...fillDetails(orderRes),
+                brokerOrderId: orderRes?.orderId,
                 errorMsg: orderRes?.message || '미국 1주 온주 실전 매수 주문 실행 실패',
                 nowIso,
               });
@@ -185,9 +188,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
             const actualUnitPriceKrw = Number(orderRes.executionPrice) > 0
               ? Math.round(Number(orderRes.executionPrice))
               : unitPriceKrw;
-            const actualFilledQty = Number(orderRes.filledQty) > 0
-              ? Number(orderRes.filledQty)
-              : 1;
+            const actualFilledQty = confirmedQuantity(orderRes);
             const actualTotalCostKrw = Math.round(actualUnitPriceKrw * actualFilledQty);
             const fee = calculateOrderBuyFee(actualTotalCostKrw, targetStock.code, 'US');
             const orderNo = orderRes.orderId || `TORD_${Date.now()}`;
@@ -222,6 +223,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
                 });
                 updateOrderIntentStatus(db, intent.clientOrderId, {
                   status: 'CONFIRMED',
+                  ...fillDetails(orderRes),
                   brokerOrderId: orderNo,
                   nowIso,
                   rethrow: true,
@@ -234,6 +236,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
               // [Antigravity-Comment] 브로커 체결은 성공했으나 로컬 원장 DB 트랜잭션 실패 시 사후 정합성 복구 대상(LEDGER_SYNC_FAILED)으로 표시
               updateOrderIntentStatus(db, intent.clientOrderId, {
                 status: 'LEDGER_SYNC_FAILED',
+                ...fillDetails(orderRes),
                 brokerOrderId: orderNo,
                 errorMsg: `수동 매수 체결 후 원장 기록 실패: ${txErr.message}`,
                 nowIso,
@@ -254,9 +257,9 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
               side: 'BUY',
               stockName: targetStock.name,
               stockCode: targetStock.code,
-              price: unitPriceKrw,
-              qty: 1,
-              amount: unitPriceKrw,
+              price: actualUnitPriceKrw,
+              qty: actualFilledQty,
+              amount: actualTotalCostKrw,
               reason: buyReason,
               orderId: orderRes.orderId,
             });
@@ -330,9 +333,11 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
               });
               throw orderErr;
             }
-            if (!orderRes || orderRes.success === false) {
+            if (needsReconciliation(orderRes) || orderRes.success === false) {
               updateOrderIntentStatus(db, intent.clientOrderId, {
-                status: 'FAILED',
+                status: needsReconciliation(orderRes) ? 'TIMEOUT_UNKNOWN' : 'FAILED',
+                ...fillDetails(orderRes),
+                brokerOrderId: orderRes?.orderId,
                 errorMsg: orderRes?.message || '미국 소수점 실전 매수 주문 실행 실패',
                 nowIso,
               });
@@ -342,19 +347,15 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
             const executionPrice = Number(orderRes.executionPrice) > 0
               ? Math.round(Number(orderRes.executionPrice))
               : priceInfo.currentPrice;
-            // [Antigravity-Comment] 브로커 실체결 수량이 있으면 우선 사용하고, 금액 주문 미확정 시 원화 주문금액/체결가 비율로 추정 기록
-            const fractionalQty = Number(orderRes.filledQty) > 0
-              ? parseFloat(Number(orderRes.filledQty).toFixed(6))
-              : parseFloat((targetKrw / executionPrice).toFixed(6));
-            const actualSpentKrw = Number(orderRes.executionPrice) > 0 && Number(orderRes.filledQty) > 0
-              ? Math.round(executionPrice * fractionalQty)
-              : targetKrw;
+            const fractionalQty = confirmedQuantity(orderRes);
+            const actualSpentKrw = Math.round(executionPrice * fractionalQty);
+            const spentUsd = actualSpentKrw / usdRate;
             const fee = calculateOrderBuyFee(actualSpentKrw, targetStock.code, 'US');
             const orderNo = orderRes.orderId || `TORD_${Date.now()}`;
 
             if (tossBal) {
-              if (tossBal.availableUsd !== undefined && Number(tossBal.availableUsd) >= targetUsd) {
-                tossBal.availableUsd = Math.max(0, parseFloat((Number(tossBal.availableUsd) - targetUsd).toFixed(2)));
+              if (tossBal.availableUsd !== undefined && Number(tossBal.availableUsd) >= spentUsd) {
+                tossBal.availableUsd = Math.max(0, parseFloat((Number(tossBal.availableUsd) - spentUsd).toFixed(2)));
               } else if (tossBal.availableCash !== undefined) {
                 tossBal.availableCash = Math.max(0, Number(tossBal.availableCash) - actualSpentKrw - fee);
               }
@@ -379,17 +380,19 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
                 });
                 updateOrderIntentStatus(db, intent.clientOrderId, {
                   status: 'CONFIRMED',
+                  ...fillDetails(orderRes),
                   brokerOrderId: orderNo,
                   nowIso,
                   rethrow: true,
                 });
-                const manualMsg = `[🐍 Python 실전매수(수동)] 미국 소수점: ${targetStock.name} ($${targetUsd.toFixed(2)}, 약 ${fractionalQty}주)`;
+                const manualMsg = `[🐍 Python 실전매수(수동)] 미국 소수점: ${targetStock.name} ($${spentUsd.toFixed(2)}, 약 ${fractionalQty}주)`;
                 db.prepare('UPDATE bots SET real_status_msg = ?, last_status_msg = ?, updated_at = ? WHERE bot_id = ?')
                   .run(manualMsg, manualMsg, nowIso, botId);
               });
             } catch (txErr) {
               updateOrderIntentStatus(db, intent.clientOrderId, {
                 status: 'LEDGER_SYNC_FAILED',
+                ...fillDetails(orderRes),
                 brokerOrderId: orderNo,
                 errorMsg: `수동 소수점 매수 체결 후 원장 기록 실패: ${txErr.message}`,
                 nowIso,
@@ -412,14 +415,14 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
               stockCode: targetStock.code,
               price: executionPrice,
               qty: fractionalQty,
-              amount: targetKrw,
+              amount: actualSpentKrw,
               reason: buyReason,
               orderId: orderRes.orderId,
             });
 
             return {
               success: true,
-              message: `[실전 Python] 미국 소수점 금액 매수 성공: ${targetStock.name} ($${targetUsd.toFixed(2)}, 약 ${fractionalQty}주)`,
+              message: `[실전 Python] 미국 소수점 금액 매수 성공: ${targetStock.name} ($${spentUsd.toFixed(2)}, 약 ${fractionalQty}주)`,
               orderRes,
             };
           }
@@ -472,9 +475,11 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
             });
             throw orderErr;
           }
-          if (!orderRes || orderRes.success === false) {
+          if (needsReconciliation(orderRes) || orderRes.success === false) {
             updateOrderIntentStatus(db, intent.clientOrderId, {
-              status: 'FAILED',
+              status: needsReconciliation(orderRes) ? 'TIMEOUT_UNKNOWN' : 'FAILED',
+              ...fillDetails(orderRes),
+              brokerOrderId: orderRes?.orderId,
               errorMsg: orderRes?.message || '국내 1주 온주 실전 매수 주문 실행 실패',
               nowIso,
             });
@@ -484,9 +489,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
           const executionPrice = Number(orderRes.executionPrice) > 0
             ? Math.round(Number(orderRes.executionPrice))
             : priceInfo.currentPrice;
-          const actualBuyQty = Number(orderRes.filledQty) > 0
-            ? Number(orderRes.filledQty)
-            : buyQty;
+          const actualBuyQty = confirmedQuantity(orderRes);
           const actualTotalCost = Math.round(executionPrice * actualBuyQty);
           const fee = calculateOrderBuyFee(actualTotalCost, targetStock.code, 'KR');
           const orderNo = orderRes.orderId || `TORD_${Date.now()}`;
@@ -514,17 +517,19 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
               });
               updateOrderIntentStatus(db, intent.clientOrderId, {
                 status: 'CONFIRMED',
+                ...fillDetails(orderRes),
                 brokerOrderId: orderNo,
                 nowIso,
                 rethrow: true,
               });
-              const manualMsg = `[🐍 Python 실전매수(수동)] ${targetStock.name} ${buyQty}주 (${totalCost.toLocaleString()}원)`;
+              const manualMsg = `[🐍 Python 실전매수(수동)] ${targetStock.name} ${actualBuyQty}주 (${actualTotalCost.toLocaleString()}원)`;
               db.prepare('UPDATE bots SET real_status_msg = ?, last_status_msg = ?, updated_at = ? WHERE bot_id = ?')
                 .run(manualMsg, manualMsg, nowIso, botId);
             });
           } catch (txErr) {
             updateOrderIntentStatus(db, intent.clientOrderId, {
               status: 'LEDGER_SYNC_FAILED',
+              ...fillDetails(orderRes),
               brokerOrderId: orderNo,
               errorMsg: `수동 국내 매수 체결 후 원장 기록 실패: ${txErr.message}`,
               nowIso,
@@ -546,15 +551,15 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
             stockName: targetStock.name,
             stockCode: targetStock.code,
             price: executionPrice,
-            qty: buyQty,
-            amount: totalCost,
+            qty: actualBuyQty,
+            amount: actualTotalCost,
             reason: buyReason,
             orderId: orderRes.orderId,
           });
 
           return {
             success: true,
-            message: `[실전 Python] 국내 1주 온주 매수 성공: ${targetStock.name} ${buyQty}주`,
+            message: `[실전 Python] 국내 1주 온주 매수 성공: ${targetStock.name} ${actualBuyQty}주`,
             orderRes,
           };
         }
@@ -665,18 +670,19 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
             orderRes,
           };
         }
-        if (orderRes?.isPendingFill) {
+        if (needsReconciliation(orderRes)) {
           updateOrderIntentStatus(db, sellIntent.clientOrderId, {
             status: 'TIMEOUT_UNKNOWN',
-            brokerOrderId: orderRes.orderId || null,
-            errorMsg: orderRes.message || '수동 매도 체결 미확정 — 원장 기록 보류 및 대사 대기',
+            ...fillDetails(orderRes),
+            brokerOrderId: orderRes?.orderId || null,
+            errorMsg: orderRes?.message || '수동 매도 체결 미확정 — 원장 기록 보류 및 대사 대기',
             nowIso,
           });
           return {
             success: false,
             isPendingFill: true,
-            orderStatus: orderRes.orderStatus || 'SUBMITTED',
-            message: orderRes.message || '수동 매도 주문이 접수되었으나 체결이 아직 확정되지 않아 원장 기록을 보류했습니다.',
+            orderStatus: orderRes?.orderStatus || 'SUBMITTED',
+            message: orderRes?.message || '수동 매도 주문이 접수되었으나 체결이 아직 확정되지 않아 원장 기록을 보류했습니다.',
             orderRes,
           };
         }
@@ -690,9 +696,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
         }
 
         // [Antigravity-Comment] 체결가·체결수량은 브로커 확정값(orderRes.executionPrice/filledQty) 우선 적용
-        const resolvedSellQty = Number(orderRes.filledQty) > 0
-          ? Math.min(posQty, Number(orderRes.filledQty))
-          : posQty;
+        const resolvedSellQty = Math.min(posQty, confirmedQuantity(orderRes));
         const resolvedExecPrice = Number(orderRes.executionPrice) > 0
           ? Number(orderRes.executionPrice)
           : executionPrice;
@@ -709,7 +713,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
         const profitPct = soldBuyAmt > 0 ? parseFloat(((profitKrw / soldBuyAmt) * 100).toFixed(2)) : 0;
         const sellOrderNo = orderRes.orderId || `TORD_S_${Date.now()}`;
 
-        if (isPartialFill && orderRes.orderId) {
+        if (isPartialFill && orderRes.orderStatus !== 'PARTIAL_CANCELLED' && orderRes.orderId) {
           try {
             await pythonBridge.cancelOrder({ orderId: orderRes.orderId, clientOrderId: sellIntent.clientOrderId });
           } catch (_) {}
@@ -746,6 +750,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
             });
             updateOrderIntentStatus(db, sellIntent.clientOrderId, {
               status: 'CONFIRMED',
+              ...fillDetails(orderRes),
               brokerOrderId: sellOrderNo,
               nowIso,
               rethrow: true,
@@ -757,6 +762,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
         } catch (txErr) {
           updateOrderIntentStatus(db, sellIntent.clientOrderId, {
             status: 'LEDGER_SYNC_FAILED',
+            ...fillDetails(orderRes),
             brokerOrderId: sellOrderNo,
             errorMsg: `수동 매도 체결 후 원장 기록 실패: ${txErr.message}`,
             nowIso,
@@ -788,8 +794,8 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
           side: 'SELL',
           stockName: targetPos.stock_name,
           stockCode: targetPos.stock_code,
-          price: executionPrice,
-          qty: posQty,
+          price: resolvedExecPrice,
+          qty: resolvedSellQty,
           amount: sellAmount,
           profitKrw,
           profitPct,
@@ -799,7 +805,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
 
         return {
           success: true,
-          message: `[실전 Python] 매도 청산 완료: ${targetPos.stock_name} ${targetPos.qty}주 (손익: ${profitKrw.toLocaleString()}원)`,
+          message: `[실전 Python] ${isPartialFill ? "부분 매도" : "매도 청산 완료"}: ${targetPos.stock_name} ${resolvedSellQty}주 (손익: ${profitKrw.toLocaleString()}원)`,
           orderRes,
         };
       }

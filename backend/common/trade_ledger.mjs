@@ -366,3 +366,37 @@ export function closeTradeAndPosition(db, {
     return { partial: false, remainingQty: 0 };
   });
 }
+
+// 잔고 감소와 대사 체결량이 일치하는 미반영 매도만 복원한다. 호출자가 트랜잭션을 제공한다.
+export function recoverPartialSell(db, pos, remaining, usdRate) {
+  const sold = Number(pos.qty) - Number(remaining);
+  if (!(sold > 0 && remaining > 0 && pos.trade_id)) return false;
+  const intent = db.prepare(`
+    SELECT i.* FROM order_intents i
+    WHERE i.bot_id = ? AND i.symbol = ? AND i.side = 'SELL' AND i.status = 'CONFIRMED'
+      AND i.created_at >= ? AND ABS(i.filled_qty - ?) < 0.0000005
+      AND NOT EXISTS (SELECT 1 FROM trades t
+        WHERE t.sell_order_no = i.broker_order_id OR t.sell_order_no = i.client_order_id)
+    ORDER BY i.id DESC LIMIT 1
+  `).get(pos.bot_id, pos.stock_code, pos.created_at, sold);
+  if (!intent) return false;
+  const rate = intent.market === 'US' ? Number(usdRate) : 1;
+  const sellPrice = Math.round(Number(intent.avg_fill_price) * rate);
+  // 가격이 확인되기 전에는 일반 수량 보정으로 거래 이력을 소실하지 않는다.
+  if (!(sellPrice > 0 && Number.isFinite(sellPrice))) return true;
+  const sellQty = Number(intent.filled_qty);
+  const ratio = sellQty / Number(pos.qty);
+  const cost = Math.round(Number(pos.buy_amount) * ratio);
+  const sellAmount = Math.round(sellPrice * sellQty);
+  const { totalSellCosts } = calculateOrderSellCosts(sellAmount, pos.stock_code, intent.market);
+  const feeAndTax = totalSellCosts + Math.round(Number(pos.buy_fee || 0) * ratio);
+  const profitKrw = sellAmount - cost - feeAndTax;
+  closeTradeAndPosition(db, {
+    positionId: pos.id, tradeId: pos.trade_id, allowPartial: true,
+    sellOrderNo: intent.broker_order_id || intent.client_order_id,
+    sellPrice, sellQty, sellAmount, sellDate: intent.updated_at, feeAndTax, profitKrw,
+    profitPct: cost > 0 ? Number((profitKrw * 100 / cost).toFixed(2)) : 0,
+    sellReason: '[원장복원] 부분 매도 체결 확인',
+  });
+  return true;
+}

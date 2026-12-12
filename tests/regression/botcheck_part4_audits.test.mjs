@@ -144,7 +144,7 @@ test('Audit Round 2: P0-1/P0-2/P0-3/P1-1/P1-2/P1-3/P1-4/P2-1/P2-2 comprehensive 
   const executedManualOrders = [];
   pythonBridge.executeOrder = async (params) => {
     executedManualOrders.push(params);
-    return { success: true, orderId: `TORD_MANUAL_${params.symbol}_${params.side}` };
+    return { success: true, filledQty: params.side === 'SELL' ? params.quantity : 0.05, orderId: `TORD_MANUAL_${params.symbol}_${params.side}` };
   };
   tossClient.getAccountBalance = async () => ({
     isMock: false,

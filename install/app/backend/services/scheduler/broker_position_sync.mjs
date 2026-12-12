@@ -8,6 +8,7 @@ import {
   calculateOrderSellCosts,
   openTradeAndPosition,
   closeTradeAndPosition,
+  recoverPartialSell,
 } from "../../common/trade_ledger.mjs";
 import { updateOrderIntentStatus } from "../../common/risk_guard.mjs";
 import { withDbTransaction } from "./real_order_state.mjs";
@@ -177,6 +178,8 @@ export function syncRealHoldingsWithDbImpl(db, activeRealBots, tossBal, nowIso, 
         const primary = realRows[0] || existingList[0];
 
         // 정상 실주문 포지션은 환율 변동에 따른 avg_buy_price/buy_amount 왜곡을 막기 위해 수량 불일치 또는 TOSS_SYNC 행만 단가·금액 갱신
+        if (existingList.length === 1 && Number(primary.qty) > qty &&
+            withDbTransaction(db, () => recoverPartialSell(db, primary, qty, tossBal.usdRate))) continue;
         const isPrimaryTossSync = String(primary.order_no || '').startsWith('TOSS_SYNC_');
         const qtyChanged = Math.abs(Number(primary.qty || 0) - qty) > 0.000001;
         const priceBroken = !primary.avg_buy_price || Number(primary.avg_buy_price) <= 0;

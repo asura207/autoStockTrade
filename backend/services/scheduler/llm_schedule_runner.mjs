@@ -1,3 +1,4 @@
+import { aiHealth } from "../../common/ai_health.mjs";
 /**
  * 듀얼 트랙 LLM 시황/레짐 스케줄러(30분 Flash / 60분 Pro) 및 스마트 캐시 연장 구현체
  */
@@ -347,6 +348,7 @@ export async function refreshFlashDecisionsImpl({ triggerType = 'AUTO', slotKey 
       const recentNews = db ? llmDecisionService.loadRecentNewsFromDb(db, 20) : [];
       const marketSnapshot = llmDecisionService.buildMarketSnapshotFromDb(db, currentFact);
 
+      const failedProviders = [];
       let usedEngineLabel = 'Gemini Flash';
       let handledByOllama = false;
 
@@ -382,6 +384,7 @@ export async function refreshFlashDecisionsImpl({ triggerType = 'AUTO', slotKey 
           usedEngineLabel = `Ollama(${ollamaResult.model || env.OLLAMA_NEWS_MODEL})`;
           console.log(`[SchedulerService] ✅ [30분 Ollama] 로컬 뉴스/레짐 분석 완료 (${ollamaResult.latencyMs}ms, regime=${ollamaResult.market_regime}, conf=${ollamaResult.confidence}%)`);
         } catch (ollamaErr) {
+          failedProviders.push("Ollama");
           console.warn(`[OllamaFallback] 로컬 맥북 연결 실패 -> Gemini Flash 백업 전환 (${ollamaErr?.message || ollamaErr})`);
         }
       }
@@ -418,6 +421,7 @@ export async function refreshFlashDecisionsImpl({ triggerType = 'AUTO', slotKey 
         }
 
         if (tier2Failed) {
+          failedProviders.push("Gemini");
           let handledByBackup = false;
           const backupConfigured =
             env.BACKUP_LLM_PROVIDER !== 'none' &&
@@ -482,6 +486,9 @@ export async function refreshFlashDecisionsImpl({ triggerType = 'AUTO', slotKey 
       }
 
       // [Antigravity-Comment] 다음 스마트 캐싱 비교를 위해 현재 지수/레짐/뉴스 수 스냅샷 저장
+      aiHealth.record('FLASH', handledByOllama ? 'Ollama'
+        : !failedProviders.includes('Gemini') ? 'Gemini'
+        : usedEngineLabel.startsWith('BackupLLM') ? env.BACKUP_LLM_PROVIDER : 'quant_fallback', failedProviders);
       this.lastLlmAnalysisTime = Date.now();
       this.lastFlashFailureMs = 0;
       this.lastFlashSlotKey = slotKey;
@@ -567,6 +574,7 @@ export async function refreshProAnalysisImpl({ triggerType = 'AUTO', slotKey = '
 
       const recentNews = db ? llmDecisionService.loadRecentNewsFromDb(db, 20) : [];
       const marketSnapshot = llmDecisionService.buildMarketSnapshotFromDb(db, currentFact);
+      const failedProProviders = [];
       let usedProEngineLabel = 'Gemini Pro';
       let proGeminiFailed = false;
       let proGeminiErrorMsg = '';
@@ -601,6 +609,7 @@ export async function refreshProAnalysisImpl({ triggerType = 'AUTO', slotKey = '
 
       // 2순위: Gemini Pro 실패/429 한도 소진 시 맥북 프로 로컬 Ollama(qwen3-news) 백업 전환
       if (proGeminiFailed) {
+        failedProProviders.push("Gemini");
         let handledByOllamaBackup = false;
         if (env.USE_LOCAL_OLLAMA_NEWS === true) {
           console.warn(`[OllamaFallback] 1시간 Pro Gemini 실패(${proGeminiErrorMsg}) -> 맥북 로컬 Ollama(${env.OLLAMA_NEWS_MODEL}) 백업 전환`);
@@ -633,6 +642,7 @@ export async function refreshProAnalysisImpl({ triggerType = 'AUTO', slotKey = '
             handledByOllamaBackup = true;
             usedProEngineLabel = `Ollama(${ollamaRes.model || env.OLLAMA_NEWS_MODEL}) 60M 백업`;
           } catch (ollamaErr) {
+            failedProProviders.push("Ollama");
             metricsCollector.recordLlmCall('ollama', { success: false, latencyMs: Date.now() - tOllama });
             console.warn(`[OllamaFallback] 1시간 Pro 로컬 Ollama 백업도 실패 -> 3순위 순수 퀀트 안전 모드 전환 (${ollamaErr?.message || ollamaErr})`);
           }
@@ -665,6 +675,8 @@ export async function refreshProAnalysisImpl({ triggerType = 'AUTO', slotKey = '
         }
       }
 
+      aiHealth.record('PRO', !proGeminiFailed ? 'Gemini'
+        : failedProProviders.includes('Ollama') || !env.USE_LOCAL_OLLAMA_NEWS ? 'quant_fallback' : 'Ollama', failedProProviders);
       // [Antigravity-Comment] 다음 스마트 캐싱 판단용 Pro 팩트 스냅샷 갱신
       this.lastProFailureMs = 0;
       this.lastProSlotKey = slotKey;

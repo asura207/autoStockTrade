@@ -135,10 +135,10 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
   const changePct = finiteOr(stock.change_pct ?? stock.changeRate ?? stock.changePercent, 0);
   const rawVolRatio = stock.volume_ratio ?? stock.volumeRatio;
   const volumeRatio = rawVolRatio !== undefined && rawVolRatio !== null ? finiteOr(rawVolRatio, NaN) : NaN;
-  // 시가가 누락된 경우 현재가와 등락률로 당일 시가를 역산해 근사
-  const openPrice = finiteOr(stock.open || stock.openPrice, price * (1 - changePct / 100));
-  const high = finiteOr(stock.high || stock.highPrice, price);
-  const low = finiteOr(stock.low || stock.lowPrice, price);
+  // 실제 시가·고가·저가가 없는 경우 대체 시세를 만들지 않는다.
+  const openPrice = finiteOr(stock.open || stock.openPrice, NaN);
+  const high = finiteOr(stock.high || stock.highPrice, NaN);
+  const low = finiteOr(stock.low || stock.lowPrice, NaN);
 
   const candles = Array.isArray(stock.candles) && stock.candles.length >= 20 ? stock.candles : null;
   const closes = candles ? candles.map((c) => Number(c.close)).filter((v) => Number.isFinite(v) && v > 0) : null;
@@ -150,9 +150,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
   // MA60이 없으면 현재가*0.98로 추정하지 않는다. 없으면 NaN으로 두고,
   // 60일선을 쓰는 봇(bot_02, bot_10)은 NaN 비교로 자동 차단되거나 명시적으로 차단한다.
   const ma60 = stock.ma60 !== undefined && stock.ma60 !== null ? finiteOr(stock.ma60, NaN) : NaN;
-  const ema20 = stock.ema20 !== undefined && stock.ema20 !== null ? finiteOr(stock.ema20, NaN) : ma20;
+  const ema20 = stock.ema20 !== undefined && stock.ema20 !== null ? finiteOr(stock.ema20, NaN) : NaN;
   const rsi = stock.rsi14 !== undefined && stock.rsi14 !== null ? finiteOr(stock.rsi14, NaN) : NaN;
-  const prevRsi = stock.prevRsi14 !== undefined && stock.prevRsi14 !== null ? finiteOr(stock.prevRsi14, NaN) : rsi;
+  const prevRsi = stock.prevRsi14 !== undefined && stock.prevRsi14 !== null ? finiteOr(stock.prevRsi14, NaN) : NaN;
   // 전일 변동폭: 명시값이 없으면 직전 캔들(캔들이 있을 때만)로 계산한다.
   // 당일 고저폭이나 현재가*1.5%로 추정하지 않는다. 둘 다 없으면 NaN이고 bot_01이 차단한다.
   const prevRangeFromCandles = candles && candles.length >= 2
@@ -162,7 +162,7 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
   const prevRange = prevRangeRaw !== undefined && prevRangeRaw !== null && Number.isFinite(Number(prevRangeRaw))
     ? Math.max(1, Number(prevRangeRaw))
     : prevRangeFromCandles;
-  const atr = Math.max(0, finiteOr(stock.atr, Number.isFinite(prevRange) ? prevRange : 0));
+  const atr = finiteOr(stock.atr, NaN);
   // ADX가 없으면 25(기준값과 동일)로 추정하지 않는다. 없으면 NaN이고 bot_05가 차단한다.
   const adx = stock.adx !== undefined && stock.adx !== null ? finiteOr(stock.adx, NaN) : NaN;
   const vwap = stock.vwap !== undefined && stock.vwap !== null ? finiteOr(stock.vwap, NaN) : NaN;
@@ -239,6 +239,14 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
   // 에는 통과시키되, 그 결과는 장중 VWAP 검증이 아니라는 점을 호출자가 알아야 한다.
   const isApproximateVwap = stock.isVwapApproximate === true;
   const vwapBlocked = isApproximateVwap && !options?.allowApproximateVwap;
+
+  const requiresOpen = ['VOLATILITY_BREAKOUT', 'MEAN_REVERSION', 'SUPERTREND',
+    'ICHIMOKU_BREAKOUT', 'JACK_KELLOGG_VWAP', 'MA_PULLBACK'].includes(bot.strategy_type);
+  const requiresLow = ['MEAN_REVERSION', 'ENVELOPE_REVERSAL'].includes(bot.strategy_type);
+  if ((requiresOpen && !(openPrice > 0)) || (requiresLow && !(low > 0))
+      || (bot.strategy_type === 'JACK_KELLOGG_VWAP' && !(high > 0))) {
+    return { shouldBuy: false, score: 0, reason: '전략 필수 시가·고가·저가 데이터 부족' };
+  }
 
   switch (bot.strategy_type) {
     // 1. 래리 윌리엄스 변동성 돌파 (VOL-BREAK #1)
@@ -367,8 +375,8 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       const volMult = finiteOr(cfg.vol_mult, 3.0);
       let hist = finiteOr(stock.macdHistogram, NaN);
       let prevHist = finiteOr(stock.prevMacdHistogram, NaN);
-      let macdLine = finiteOr(stock.macdLine, 0);
-      let signalLine = finiteOr(stock.signalLine, 0);
+      let macdLine = finiteOr(stock.macdLine, NaN);
+      let signalLine = finiteOr(stock.signalLine, NaN);
       // 커스텀 (fast, slow, signal) 파라미터가 지정된 경우 종가 시계열로 동적 재계산
       if ((fastP !== 12 || slowP !== 26 || sigP !== 9) && closes && closes.length >= 4) {
         const dynMacd = calcMACD(closes, fastP, slowP, sigP);
@@ -378,7 +386,7 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
         prevHist = dynMacd.prevHistogram;
       }
       // FIX: 직전 히스토그램이 없으면 -1로 추정해 양전환으로 만들지 않는다. 없으면 차단한다.
-      if (!Number.isFinite(hist) || !Number.isFinite(prevHist)) {
+      if (![hist, prevHist, macdLine, signalLine].every(Number.isFinite)) {
         return { shouldBuy: false, score: 0, reason: '[MACD-SURGE] MACD 히스토그램 데이터 없음 진입 차단' };
       }
       // MACD선이 0선과 시그널선 위에서 히스토그램 양전환 또는 20% 이상 가속 확장 시 골든크로스 인정
@@ -536,10 +544,10 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       const stochKPeriod = Math.max(2, Math.floor(finiteOr(cfg.stoch_k, 14)));
       const stochDPeriod = Math.max(2, Math.floor(finiteOr(cfg.stoch_d, 3)));
       const vwapMargin = finiteOr(cfg.vwap_margin, 0.002);
-      let stochK = finiteOr(stock.stochK, 50);
-      let stochD = finiteOr(stock.stochD, 50);
-      let prevStochK = finiteOr(stock.prevStochK, stochK);
-      let prevStochD = finiteOr(stock.prevStochD, stochD);
+      let stochK = finiteOr(stock.stochK, NaN);
+      let stochD = finiteOr(stock.stochD, NaN);
+      let prevStochK = finiteOr(stock.prevStochK, NaN);
+      let prevStochD = finiteOr(stock.prevStochD, NaN);
       if ((stochKPeriod !== 14 || stochDPeriod !== 3) && closes && closes.length >= 6) {
         const dynStoch = calcStochRSI(closes, 14, stochKPeriod, 3, stochDPeriod);
         stochK = dynStoch.stochK;
@@ -548,6 +556,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
         prevStochD = dynStoch.prevStochD;
       }
 
+      if (![stochK, stochD, prevStochK, prevStochD].every(Number.isFinite)) {
+        return { shouldBuy: false, score: 0, reason: '[VWAP] Stoch RSI 데이터 부족' };
+      }
       const isVwapSupported = price >= vwap * (1 + vwapMargin);
       // 과매도 영역(%K <= 30)에서 %K가 %D를 상향 돌파하는 골든크로스 확인
       const isStochOversoldCross = stochK <= 30 && stochK > stochD && prevStochK <= prevStochD;
@@ -574,6 +585,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       const minVolRatio = finiteOr(cfg.min_vol_ratio, 1.15);
       const useCustomKc = emaPeriod !== 20 || (cfg.atr_mult !== undefined && atrMult !== 1.5) || !stock.kcUpper;
       const kcEma = (emaPeriod !== 20 && closes && closes.length >= 3) ? calcEMA(closes, emaPeriod) : ema20;
+      if (useCustomKc && (!(kcEma > 0) || !(atr > 0))) {
+        return { shouldBuy: false, score: 0, reason: '[KELTNER] EMA/ATR 데이터 부족' };
+      }
       const kcUpper = useCustomKc
         ? (kcEma + atr * atrMult)
         : finiteOr(stock.kcUpper, kcEma + atr * atrMult);

@@ -3,3 +3,14 @@
 @import "./styles/layout_and_sidebar.css";
 @import "./styles/components.css";
 @import "./styles/panels_and_responsive.css";
+
+.ai-health {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  border-bottom: 1px solid currentColor;
+}
+.ai-health .ai-warning { color: #f59e0b; }

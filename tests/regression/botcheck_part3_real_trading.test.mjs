@@ -143,7 +143,7 @@ test('2026-11-22 P0-2: 탈락 봇(is_real_selected=0)의 Stickiness REAL 포지�
     brokerCalled += 1;
     assert.equal(params.side, 'SELL');
     assert.equal(params.symbol, 'AAPL');
-    return { success: true, orderId: 'TORD_MANUAL_STICKY_SELL_1' };
+    return { success: true, orderId: 'TORD_MANUAL_STICKY_SELL_1', filledQty: params.quantity };
   };
 
   try {
@@ -201,7 +201,7 @@ test('2026-11-22 P1-1 & P2-2: isLedgerSyncFailed 예외 시 404/잔고 오인 �
   `);
 
   const origExec = pythonBridge.executeOrder;
-  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_SELL_LSF_404', executionPrice: 450000 });
+  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_SELL_LSF_404', filledQty: 0.01, executionPrice: 450000 });
 
   try {
     const allBots = db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all();
@@ -282,7 +282,7 @@ test('2026-11-22 P0-1: AiService.evaluateAndTrade 실전 매수는 봇 가용예
   });
   pythonBridge.executeOrder = async (params) => {
     capturedOrders.push(params);
-    return { success: true, orderId: 'TORD_AI_CAP_OK' };
+    return { success: true, orderId: 'TORD_AI_CAP_OK', filledQty: 0.0185 };
   };
 
   try {
@@ -348,7 +348,7 @@ test('2026-11-22 P0-2: 수동 실전 매도 시 타 봇 소유 positionId도 원
     holdings: [{ stockCode: 'MSFT', stockName: '마이크로소프트', qty: 0.01, avgBuyPrice: 500000, currentPrice: 480000 }],
   });
   tossClient.getCurrentPrice = async () => ({ symbol: 'MSFT', currentPrice: 480000, exchangeRate: 1350, isMock: false });
-  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_MANUAL_B2_OWNED' });
+  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_MANUAL_B2_OWNED', filledQty: 0.01 });
 
   try {
     // 요청 botId는 bot_06이지만 positionId 소유자는 bot_02
@@ -622,7 +622,7 @@ test('2026-11-22 (Round 2) P0-1 & P0-2: 매도 원장 커밋 후 UPDATE bots 예
 
   const origExec = pythonBridge.executeOrder;
   const origNotify = NotificationService.notifyRealTrade;
-  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_SELL_COMMIT_OK', executionPrice: 400000 });
+  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'TORD_SELL_COMMIT_OK', filledQty: 0.01, executionPrice: 400000 });
 
   try {
     const tossBal = {
@@ -765,7 +765,7 @@ test('2026-11-22 (Round 2) P1-1, P1-2 & P1-3: 토스 부분장애 백오프 캐�
   pythonBridge.executeOrder = async (params) => {
     if (params.side === 'SELL' && params.symbol === 'SBUX') {
       manualRealSellCalled = true;
-      return { success: true, orderId: 'TORD_MANUAL_STICKY_SELL' };
+      return { success: true, orderId: 'TORD_MANUAL_STICKY_SELL', filledQty: 0.01 };
     }
     return { success: false };
   };

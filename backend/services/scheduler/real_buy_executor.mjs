@@ -1,3 +1,5 @@
+import { analysisLabel } from "../../common/ai_health.mjs";
+import { confirmedQuantity, fillDetails, needsReconciliation } from "../../common/order_fill.mjs";
 /**
  * 실전 신규 매수 우선순위(KR_UNIT / US_UNIT / US_FRACTIONAL) 실행 및 미국 23시간 지정가 라우팅
  */
@@ -254,7 +256,7 @@ export async function executeDefaultPriorityRealBuy({
           metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
           continue;
         }
-        const execReason = `[${realBot.nickname}][${gate.regime} x${gate.regimeMultiplier}] ${quantSig.reason || stock.name + ' 퀀트 진입'} | ${gate.reason}`;
+        const execReason = `${analysisLabel()} [${realBot.nickname}][${gate.regime} x${gate.regimeMultiplier}] ${quantSig.reason || stock.name + ' 퀀트 진입'} | ${gate.reason}`;
         const intent = createOrderIntent(db, {
           botId: realBot.bot_id,
           symbol: stock.code,
@@ -292,9 +294,20 @@ export async function executeDefaultPriorityRealBuy({
           handleRealOrderFailureCooldown('KR', stock.code, krErr.message, nowMs);
           lastBuyErrorMsg = `[⚠️ 실전 매수 오류 대기] ${sellPrefix}${stock.name} — ${String(krErr.message || 'KR 주문 오류').replace(/\s+/g, ' ').slice(0, 70)}`;
           console.warn(`[SchedulerService] KR_UNIT 매수 실패 -> 하위 우선순위 Fallback 진행: ${krErr.message}`);
+          if (isTimeoutError(krErr)) return false;
           continue;
         }
 
+        if (needsReconciliation(orderRes)) {
+          updateOrderIntentStatus(db, intent.clientOrderId, {
+            status: 'TIMEOUT_UNKNOWN', brokerOrderId: orderRes?.orderId,
+            ...fillDetails(orderRes),
+            errorMsg: orderRes?.message || '체결 미확정 — 대사 대기', nowIso,
+          });
+          reservedSymbolsInCycle.add(stock.code);
+          updateRealBotIdleStatus(db, realBot, `[체결 확인 대기] ${stock.name}`, nowIso);
+          return false;
+        }
         if (!orderRes || orderRes.success === false) {
           updateOrderIntentStatus(db, intent.clientOrderId, {
             status: 'FAILED',
@@ -306,19 +319,9 @@ export async function executeDefaultPriorityRealBuy({
           console.warn(`[SchedulerService] KR_UNIT 매수 거부(${orderRes?.message || '실패'}) -> 하위 우선순위 Fallback 진행`);
           continue;
         }
-        if (!(Number(orderRes.filledQty) > 0)) {
-          updateOrderIntentStatus(db, intent.clientOrderId, {
-            status: 'TIMEOUT_UNKNOWN',
-            orderId: orderRes.orderId || null,
-            errorMsg: 'KR_UNIT 체결 수량 미확정(filledQty<=0) — 원장 기록 보류 및 대사 필요',
-            nowIso,
-          });
-          lastBuyErrorMsg = `[⏳ 체결 확인 대기] ${sellPrefix}${stock.name} — 체결 수량 미확정`;
-          continue;
-        }
         reservedSymbolsInCycle.add(stock.code);
         const filledPrice = Number(orderRes.executionPrice) > 0 ? Math.round(Number(orderRes.executionPrice)) : unitPrice;
-        const filledQty = Math.round(Number(orderRes.filledQty));
+        const filledQty = confirmedQuantity(orderRes);
         const filledAmt = filledPrice * filledQty;
         const fee = calculateOrderBuyFee(filledAmt, stock.code, 'KR');
         const orderId = orderRes.orderId || `TORD_${Date.now()}`;
@@ -365,6 +368,7 @@ export async function executeDefaultPriorityRealBuy({
 
             updateOrderIntentStatus(db, intent.clientOrderId, {
               status: 'CONFIRMED',
+              ...fillDetails(orderRes),
               brokerOrderId: orderRes.orderId || intent.clientOrderId,
               nowIso,
               rethrow: true,
@@ -378,6 +382,7 @@ export async function executeDefaultPriorityRealBuy({
         } catch (txErr) {
           updateOrderIntentStatus(db, intent.clientOrderId, {
             status: 'LEDGER_SYNC_FAILED',
+            ...fillDetails(orderRes),
             brokerOrderId: orderId,
             errorMsg: `체결 후 원장 기록 실패: ${txErr.message}`,
             nowIso,
@@ -387,14 +392,14 @@ export async function executeDefaultPriorityRealBuy({
         }
 
         if (tossBal && tossBal.availableCash !== undefined) {
-          tossBal.availableCash = Math.max(0, Number(tossBal.availableCash || 0) - unitPrice - fee);
+          tossBal.availableCash = Math.max(0, Number(tossBal.availableCash || 0) - filledAmt - fee);
         }
         realExecuted = true;
         executedDetail = {
           stockCode: stock.code,
           regime: gate.regime,
           regimeMultiplier: gate.regimeMultiplier,
-          orderBudgetKrw: unitPrice,
+          orderBudgetKrw: filledAmt,
         };
 
         try {
@@ -404,9 +409,9 @@ export async function executeDefaultPriorityRealBuy({
             side: 'BUY',
             stockName: stock.name,
             stockCode: stock.code,
-            qty: 1,
-            price: unitPrice,
-            amount: unitPrice,
+            qty: filledQty,
+            price: filledPrice,
+            amount: filledAmt,
             reason: execReason,
             orderId,
           });
@@ -523,7 +528,7 @@ export async function executeDefaultPriorityRealBuy({
             )
           : null;
         const usOrderType = useExtendedLimit ? 'LIMIT' : 'MARKET';
-        const execReason = `[${realBot.nickname}][${gate.regime} x${gate.regimeMultiplier}][${resolvedUsSession.session}] ${quantSig.reason || stock.name + ' 퀀트 진입'} | ${gate.reason}`;
+        const execReason = `${analysisLabel()} [${realBot.nickname}][${gate.regime} x${gate.regimeMultiplier}][${resolvedUsSession.session}] ${quantSig.reason || stock.name + ' 퀀트 진입'} | ${gate.reason}`;
         const intent = createOrderIntent(db, {
           botId: realBot.bot_id,
           symbol: stock.code,
@@ -565,9 +570,20 @@ export async function executeDefaultPriorityRealBuy({
           handleRealOrderFailureCooldown('US', stock.code, usUnitErr.message, nowMs);
           lastBuyErrorMsg = `[⚠️ 실전 매수 오류 대기] ${sellPrefix}${stock.name} — ${String(usUnitErr.message || 'US 온주 오류').replace(/\s+/g, ' ').slice(0, 70)}`;
           console.warn(`[SchedulerService] US_UNIT 매수 실패 -> 하위 우선순위 Fallback 진행: ${usUnitErr.message}`);
+          if (isTimeoutError(usUnitErr)) return false;
           continue;
         }
 
+        if (needsReconciliation(orderRes)) {
+          updateOrderIntentStatus(db, intent.clientOrderId, {
+            status: 'TIMEOUT_UNKNOWN', brokerOrderId: orderRes?.orderId,
+            ...fillDetails(orderRes),
+            errorMsg: orderRes?.message || '체결 미확정 — 대사 대기', nowIso,
+          });
+          reservedSymbolsInCycle.add(stock.code);
+          updateRealBotIdleStatus(db, realBot, `[체결 확인 대기] ${stock.name}`, nowIso);
+          return false;
+        }
         if (!orderRes || orderRes.success === false) {
           updateOrderIntentStatus(db, intent.clientOrderId, {
             status: 'FAILED',
@@ -579,20 +595,11 @@ export async function executeDefaultPriorityRealBuy({
           console.warn(`[SchedulerService] US_UNIT 매수 거부(${orderRes?.message || '실패'}) -> 하위 우선순위 Fallback 진행`);
           continue;
         }
-        if (!(Number(orderRes.filledQty) > 0)) {
-          updateOrderIntentStatus(db, intent.clientOrderId, {
-            status: 'TIMEOUT_UNKNOWN',
-            orderId: orderRes.orderId || null,
-            errorMsg: 'US_UNIT 체결 수량 미확정(filledQty<=0) — 원장 기록 보류 및 대사 필요',
-            nowIso,
-          });
-          lastBuyErrorMsg = `[⏳ 체결 확인 대기] ${sellPrefix}${stock.name} — 체결 수량 미확정`;
-          continue;
-        }
         reservedSymbolsInCycle.add(stock.code);
         const filledPriceKrw = Number(orderRes.executionPrice) > 0 ? Math.round(Number(orderRes.executionPrice)) : unitPriceKrw;
-        const filledQtyUs = Number(orderRes.filledQty);
+        const filledQtyUs = confirmedQuantity(orderRes);
         const filledAmtKrw = Math.round(filledPriceKrw * filledQtyUs);
+        const spentUsd = filledAmtKrw / (priceInfo.exchangeRate || defaultUsdRate || 1345);
         const fee = calculateOrderBuyFee(filledAmtKrw, stock.code, 'US');
         const orderId = orderRes.orderId || `TORD_${Date.now()}`;
         const botLogPrefix = gate.regime === 'FALLBACK_PURE_QUANT'
@@ -638,6 +645,7 @@ export async function executeDefaultPriorityRealBuy({
 
             updateOrderIntentStatus(db, intent.clientOrderId, {
               status: 'CONFIRMED',
+              ...fillDetails(orderRes),
               brokerOrderId: orderRes.orderId || intent.clientOrderId,
               nowIso,
               rethrow: true,
@@ -651,6 +659,7 @@ export async function executeDefaultPriorityRealBuy({
         } catch (txErr) {
           updateOrderIntentStatus(db, intent.clientOrderId, {
             status: 'LEDGER_SYNC_FAILED',
+            ...fillDetails(orderRes),
             brokerOrderId: orderId,
             errorMsg: `체결 후 원장 기록 실패: ${txErr.message}`,
             nowIso,
@@ -660,10 +669,10 @@ export async function executeDefaultPriorityRealBuy({
         }
 
         if (tossBal) {
-          if (tossBal.availableUsd !== undefined && actualUsd >= unitPriceUsdNum) {
-            tossBal.availableUsd = Math.max(0, parseFloat((actualUsd - unitPriceUsdNum).toFixed(2)));
+          if (tossBal.availableUsd !== undefined && actualUsd >= spentUsd) {
+            tossBal.availableUsd = Math.max(0, parseFloat((actualUsd - spentUsd).toFixed(2)));
           } else if (tossBal.availableCash !== undefined) {
-            tossBal.availableCash = Math.max(0, actualKrw - unitPriceKrw - fee);
+            tossBal.availableCash = Math.max(0, actualKrw - filledAmtKrw - fee);
           }
         }
         realExecuted = true;
@@ -671,7 +680,7 @@ export async function executeDefaultPriorityRealBuy({
           stockCode: stock.code,
           regime: gate.regime,
           regimeMultiplier: gate.regimeMultiplier,
-          orderBudgetKrw: unitPriceKrw,
+          orderBudgetKrw: filledAmtKrw,
         };
 
         try {
@@ -681,9 +690,9 @@ export async function executeDefaultPriorityRealBuy({
             side: 'BUY',
             stockName: stock.name,
             stockCode: stock.code,
-            qty: 1,
-            price: unitPriceKrw,
-            amount: unitPriceKrw,
+            qty: filledQtyUs,
+            price: filledPriceKrw,
+            amount: filledAmtKrw,
             reason: execReason,
             orderId,
           });
@@ -814,7 +823,7 @@ export async function executeDefaultPriorityRealBuy({
         metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
         continue;
       }
-      const execReason = `[${realBot.nickname}][${gate.regime} x${gate.regimeMultiplier}] ${quantSig.reason || stock.name + ' 소수점 진입'} | ${gate.reason}`;
+      const execReason = `${analysisLabel()} [${realBot.nickname}][${gate.regime} x${gate.regimeMultiplier}] ${quantSig.reason || stock.name + ' 소수점 진입'} | ${gate.reason}`;
       const intent = createOrderIntent(db, {
         botId: realBot.bot_id,
         symbol: stock.code,
@@ -859,9 +868,20 @@ export async function executeDefaultPriorityRealBuy({
         }
         // KR_UNIT / US_UNIT과 동일하게 하위 우선순위 Fallback 진행 (throw 시 KR_UNIT 기회 상실 및 오인 쿨다운 방지)
         console.warn(`[SchedulerService] US_FRACTIONAL 매수 실패 -> 하위 우선순위 Fallback 진행: ${fracErr.message}`);
+        if (isTimeoutError(fracErr)) return false;
         continue;
       }
 
+      if (needsReconciliation(orderRes)) {
+        updateOrderIntentStatus(db, intent.clientOrderId, {
+          status: 'TIMEOUT_UNKNOWN', brokerOrderId: orderRes?.orderId,
+          ...fillDetails(orderRes),
+          errorMsg: orderRes?.message || '체결 미확정 — 대사 대기', nowIso,
+        });
+        reservedSymbolsInCycle.add(stock.code);
+        updateRealBotIdleStatus(db, realBot, `[체결 확인 대기] ${stock.name}`, nowIso);
+        return false;
+      }
       if (!orderRes || orderRes.success === false) {
         const failText = orderRes?.message || '미국 소수점 실전 매수 주문 실행 실패';
         updateOrderIntentStatus(db, intent.clientOrderId, {
@@ -879,22 +899,13 @@ export async function executeDefaultPriorityRealBuy({
         console.warn(`[SchedulerService] US_FRACTIONAL 매수 거부(${failText}) -> 하위 우선순위 Fallback 진행`);
         continue;
       }
-      if (!(Number(orderRes.filledQty) > 0)) {
-        updateOrderIntentStatus(db, intent.clientOrderId, {
-          status: 'TIMEOUT_UNKNOWN',
-          orderId: orderRes.orderId || null,
-          errorMsg: 'US_FRACTIONAL 체결 수량 미확정(filledQty<=0) — 원장 기록 보류 및 대사 필요',
-          nowIso,
-        });
-        lastBuyErrorMsg = `[⏳ 체결 확인 대기] ${sellPrefix}${stock.name} — 체결 수량 미확정`;
-        continue;
-      }
       reservedSymbolsInCycle.add(stock.code);
       const unitPriceKrw = Number(orderRes.executionPrice) > 0
         ? Math.round(Number(orderRes.executionPrice))
         : Number(priceInfo.currentPrice || stock.current_price || 1);
-      const fractionalQty = parseFloat(Number(orderRes.filledQty).toFixed(6));
+      const fractionalQty = confirmedQuantity(orderRes);
       const actualCostKrw = Math.max(1, Math.round(unitPriceKrw * fractionalQty));
+      const spentUsd = actualCostKrw / usdRate;
       const fee = calculateOrderBuyFee(actualCostKrw, stock.code, 'US');
       const orderId = orderRes.orderId || `TORD_${Date.now()}`;
       const botLogPrefix = gate.regime === 'FALLBACK_PURE_QUANT'
@@ -919,7 +930,7 @@ export async function executeDefaultPriorityRealBuy({
           });
 
           const deductCost = actualCostKrw + fee;
-          const buyStatusMsg = `${botLogPrefix} 미국 소수점: ${stock.name} $${targetUsd.toFixed(2)} (${fractionalQty}주, ${quantSig.score}점)`;
+          const buyStatusMsg = `${botLogPrefix} 미국 소수점: ${stock.name} $${spentUsd.toFixed(2)} (${fractionalQty}주, ${quantSig.score}점)`;
           db.prepare(`
             UPDATE bots
             SET real_available_krw = CASE WHEN COALESCE(real_available_krw, 0) > ? THEN COALESCE(real_available_krw, 0) - ? ELSE 0 END,
@@ -931,7 +942,7 @@ export async function executeDefaultPriorityRealBuy({
             deductCost,
             deductCost,
             buyStatusMsg,
-            `${botLogPrefix} 소수점 매수: ${stock.name} ($${targetUsd.toFixed(2)})`,
+            `${botLogPrefix} 소수점 매수: ${stock.name} ($${spentUsd.toFixed(2)})`,
             nowIso,
             realBot.bot_id
           );
@@ -940,6 +951,7 @@ export async function executeDefaultPriorityRealBuy({
 
           updateOrderIntentStatus(db, intent.clientOrderId, {
             status: 'CONFIRMED',
+            ...fillDetails(orderRes),
             brokerOrderId: orderRes.orderId || intent.clientOrderId,
             nowIso,
             rethrow: true,
@@ -953,6 +965,7 @@ export async function executeDefaultPriorityRealBuy({
       } catch (txErr) {
         updateOrderIntentStatus(db, intent.clientOrderId, {
           status: 'LEDGER_SYNC_FAILED',
+          ...fillDetails(orderRes),
           brokerOrderId: orderId,
           errorMsg: `체결 후 원장 기록 실패: ${txErr.message}`,
           nowIso,
@@ -962,10 +975,10 @@ export async function executeDefaultPriorityRealBuy({
       }
 
       if (tossBal) {
-        if (tossBal.availableUsd !== undefined && Number(tossBal.availableUsd) >= targetUsd) {
-          tossBal.availableUsd = Math.max(0, parseFloat((Number(tossBal.availableUsd || 0) - targetUsd).toFixed(2)));
+        if (tossBal.availableUsd !== undefined && Number(tossBal.availableUsd) >= spentUsd) {
+          tossBal.availableUsd = Math.max(0, parseFloat((Number(tossBal.availableUsd || 0) - spentUsd).toFixed(2)));
         } else if (tossBal.availableCash !== undefined) {
-          tossBal.availableCash = Math.max(0, Number(tossBal.availableCash || 0) - targetKrw - fee);
+          tossBal.availableCash = Math.max(0, Number(tossBal.availableCash || 0) - actualCostKrw - fee);
         }
       }
       realExecuted = true;
@@ -974,7 +987,7 @@ export async function executeDefaultPriorityRealBuy({
         stockCode: stock.code,
         regime: gate.regime,
         regimeMultiplier: gate.regimeMultiplier,
-        orderBudgetKrw: targetKrw,
+        orderBudgetKrw: actualCostKrw,
       };
 
       try {
@@ -986,7 +999,7 @@ export async function executeDefaultPriorityRealBuy({
           stockCode: stock.code,
           qty: fractionalQty,
           price: unitPriceKrw,
-          amount: targetKrw,
+          amount: actualCostKrw,
           reason: execReason,
           orderId,
         });

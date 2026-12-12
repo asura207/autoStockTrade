@@ -1,7 +1,7 @@
 # 🇰🇷 키움증권(시세조회) ⨉ 토스증권(주문체결) 기반 다중 전략 국내주식 자동매매 & 가상매매 AI 퀀트 시스템
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Version](https://img.shields.io/badge/Version-v0.0.22-orange.svg)](history.md)
+[![Version](https://img.shields.io/badge/Version-v0.0.23-orange.svg)](history.md)
 [![Changelog](https://img.shields.io/badge/Changelog-history.md-blueviolet.svg)](history.md)
 [![Node.js](https://img.shields.io/badge/Node.js-v20%2B-green.svg)](https://nodejs.org/)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
@@ -391,6 +391,14 @@ sudo ./scripts/setup_postgresql.sh
 - 백엔드 API (`/api/*`)와 게이트 보안 패스코드(기본값 `coin`)가 그대로 연동됩니다.
 
 ---
+
+### AI 장애 및 주문 대사
+
+대시보드에서 최근 자동 분석의 Flash·Pro 공급자와 Gemini·Ollama 연속 실패 횟수를 확인할 수 있습니다. 자동매수 사유에도 최근 분석 모드를 기록합니다. 상태와 연속 실패 횟수는 서버 재시작 시 초기화됩니다.
+
+`.env`의 `AI_OUTAGE_BLOCK_MINUTES`는 기본값이 `0`입니다. 양수로 설정하면 Flash 또는 Pro 중 하나라도 퀀트 안전 모드를 해당 시간(분) 이상 유지할 때 신규 실전 자동매수를 보류합니다. 수동 주문과 매도는 이 설정의 영향을 받지 않습니다.
+
+브로커 체결 수량이나 취소 결과가 미확정이면 `TIMEOUT_UNKNOWN`으로 남겨 대사합니다. 미확정 매수 금액은 주문 가능 금액에서 보수적으로 제외합니다. `order_intents.filled_qty`는 누적 체결 수량, `avg_fill_price`는 브로커 통화 기준 평균 체결가입니다. 기존 DB에는 시작 시 두 열이 추가됩니다.
 
 ## 5. 형상 관리 (Git) 및 보안 규칙
 

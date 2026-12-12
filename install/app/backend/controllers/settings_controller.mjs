@@ -1,3 +1,4 @@
+import { aiHealth } from "../common/ai_health.mjs";
 /**
  * [Antigravity-Comment]
  * 파일 역할: 시스템 환경설정, 증권사/LLM API 키 관리(.env 및 broker_config.json 동기화), 예산 배분,
@@ -798,6 +799,7 @@ export class SettingsController {
         } catch (_) {}
       }
       const status = getRiskGuardStatus({ db, tossBal });
+      status.aiHealth = aiHealth.snapshot();
       return sendJson(res, 200, { success: true, ...status });
     } catch (err) {
       return sendError(res, 500, err.message);

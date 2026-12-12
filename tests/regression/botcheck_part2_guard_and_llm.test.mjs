@@ -151,7 +151,7 @@ test('4th P1-3: executeAiRealBuyWithIntent는 60초 내 활성 order_intent 중�
   const events = [];
   const unsub = dashboardEventBus.subscribe((evt) => events.push(evt.type));
   const origExec = pythonBridge.executeOrder;
-  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'AI_ORD_OK_1' });
+  pythonBridge.executeOrder = async () => ({ success: true, orderId: 'AI_ORD_OK_1', filledQty: 0.01 });
   try {
     await executeAiRealBuyWithIntent({
       db,

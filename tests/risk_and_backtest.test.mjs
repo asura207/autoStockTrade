@@ -44,7 +44,7 @@ test('Track A-1. Daily Loss Kill-Switch (-4.0% <= -3.5%) blocks Phase B-2 new bu
   tossClient.getMinFractionalOrderBudgetKrw = async () => 1345;
   pythonBridge.executeOrder = async (req) => {
     calls.push(req);
-    return { success: true, orderId: `KS_ORD_${calls.length}` };
+    return { success: true, filledQty: req.quantity, orderId: `KS_ORD_${calls.length}` };
   };
 
   try {
@@ -207,6 +207,7 @@ test('Track A-2. order_intents blocks duplicate live orders within 60s and recon
       orderStatusFn: async (intent) => ({
         found: true,
         status: 'FILLED',
+        filledQty: 1,
         orderId: `BROKER_${intent.client_order_id}`,
       }),
       nowIso: '2026-11-19T02:00:20.000Z',

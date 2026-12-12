@@ -152,6 +152,8 @@ export function migrateAndSeedTenBots(database) {
     `ALTER TABLE trades ADD COLUMN buy_reason TEXT`,
     `ALTER TABLE trades ADD COLUMN sell_reason TEXT`,
     `ALTER TABLE order_intents ADD COLUMN reason TEXT`,
+    `ALTER TABLE order_intents ADD COLUMN filled_qty DOUBLE PRECISION`,
+    `ALTER TABLE order_intents ADD COLUMN avg_fill_price DOUBLE PRECISION`,
     `ALTER TABLE overseas_dividends ADD COLUMN gross_amount_krw INTEGER DEFAULT 0`,
     `ALTER TABLE overseas_dividends ADD COLUMN tax_amount_krw INTEGER DEFAULT 0`,
     `ALTER TABLE ai_market_briefings ADD COLUMN related_news TEXT`,

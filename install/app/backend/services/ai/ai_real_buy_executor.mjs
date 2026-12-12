@@ -1,3 +1,4 @@
+import { confirmedQuantity, fillDetails, needsReconciliation } from "../../common/order_fill.mjs";
 /**
  * AI 즉시 매수 실전 주문 실행기 (order_intents + Pre-Trade Guard + 원장 기록)
  */
@@ -93,10 +94,12 @@ export async function executeAiRealBuyWithIntent({
     throw err;
   }
 
-  if (!orderRes || orderRes.success === false) {
+  if (needsReconciliation(orderRes) || orderRes.success === false) {
     const failMsg = orderRes?.message || 'AI 실전 매수 주문 실패';
     updateOrderIntentStatus(db, intent.clientOrderId, {
-      status: 'FAILED',
+      status: needsReconciliation(orderRes) ? 'TIMEOUT_UNKNOWN' : 'FAILED',
+      ...fillDetails(orderRes),
+      brokerOrderId: orderRes?.orderId,
       errorMsg: failMsg,
       nowIso,
     });
@@ -106,12 +109,8 @@ export async function executeAiRealBuyWithIntent({
   const actualPrice = Number(orderRes.executionPrice) > 0
     ? Math.round(Number(orderRes.executionPrice))
     : price;
-  const actualQty = Number(orderRes.filledQty) > 0
-    ? Number(orderRes.filledQty)
-    : (Number(qty) > 0 ? Number(qty) : parseFloat((orderBudgetKrw / actualPrice).toFixed(6)));
-  const actualAmountKrw = Number(orderRes.executionPrice) > 0 && Number(orderRes.filledQty) > 0
-    ? Math.round(actualPrice * actualQty)
-    : orderBudgetKrw;
+  const actualQty = confirmedQuantity(orderRes);
+  const actualAmountKrw = Math.round(actualPrice * actualQty);
   const fee = calculateOrderBuyFee(actualAmountKrw, stock.code, market);
   const orderId = orderRes.orderId || `TORD_${Date.now()}`;
   const deductCost = actualAmountKrw + fee;
@@ -144,6 +143,7 @@ export async function executeAiRealBuyWithIntent({
       `).run(deductCost, deductCost, aiBuyMsg, aiBuyMsg, nowIso, botId);
       updateOrderIntentStatus(db, intent.clientOrderId, {
         status: 'CONFIRMED',
+        ...fillDetails(orderRes),
         brokerOrderId: orderId,
         nowIso,
         rethrow: true,
@@ -157,6 +157,7 @@ export async function executeAiRealBuyWithIntent({
   } catch (txErr) {
     updateOrderIntentStatus(db, intent.clientOrderId, {
       status: 'LEDGER_SYNC_FAILED',
+      ...fillDetails(orderRes),
       brokerOrderId: orderId,
       errorMsg: `AI 실전 매수 체결 후 원장 기록 실패: ${txErr.message}`,
       nowIso,
@@ -168,9 +169,7 @@ export async function executeAiRealBuyWithIntent({
   // 실계좌 잔고 객체가 전달된 경우 메모리상의 가용 달러/원화를 즉시 차감해 후속 봇 동기화 오차를 줄임
   if (tossBal && !tossBal.isMock) {
     const usdRate = Number(exchangeRate || tossBal.usdRate || 1345);
-    const spentUsd = orderAmount !== null && orderAmount !== undefined
-      ? Number(orderAmount)
-      : (usdRate > 0 ? orderBudgetKrw / usdRate : 0);
+    const spentUsd = actualAmountKrw / usdRate;
     if (market === 'US' && tossBal.availableUsd !== undefined && Number(tossBal.availableUsd) >= spentUsd) {
       tossBal.availableUsd = Math.max(0, parseFloat((Number(tossBal.availableUsd) - spentUsd).toFixed(2)));
     } else if (tossBal.availableCash !== undefined) {
@@ -192,9 +191,9 @@ export async function executeAiRealBuyWithIntent({
       side: 'BUY',
       stockName: stock.name,
       stockCode: stock.code,
-      price,
-      qty,
-      amount: orderBudgetKrw,
+      price: actualPrice,
+      qty: actualQty,
+      amount: actualAmountKrw,
       reason: buyReason,
       orderId,
     });

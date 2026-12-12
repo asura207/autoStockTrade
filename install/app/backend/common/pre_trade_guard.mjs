@@ -1,3 +1,4 @@
+import { aiHealth } from "./ai_health.mjs";
 /** [Antigravity-Comment]
  * backend/common/pre_trade_guard.mjs
  *
@@ -25,9 +26,9 @@
  */
 
 import crypto from 'node:crypto';
-import { getDb } from '../db/index.mjs';
+import { getDb, runTransaction } from '../db/index.mjs';
 import { getBrokerAccountMode } from '../config/env.mjs';
-import { isUsSymbol, calculateOrderSellCosts, closeTradeAndPosition } from './trade_ledger.mjs';
+import { isUsSymbol, calculateOrderSellCosts, closeTradeAndPosition, recoverPartialSell } from './trade_ledger.mjs';
 import { updateOrderIntentStatus } from './risk_guard.mjs';
 import { NotificationService } from './notification_service.mjs';
 import { dashboardEventBus } from './event_bus.mjs';
@@ -1478,6 +1479,10 @@ export function validatePreTradeOrder({
   // ==========================================================================
   const settings = getGuardSettings(db);
 
+  if (!isManual && aiHealth.snapshot(nowMs).blocked) {
+    return block('AI_OUTAGE', 'AI 분석 장기 장애로 신규 자동매수 보류');
+  }
+
   // [규칙 3] 일일 킬스위치 발동 여부 검사
   const ks = isKillSwitchActive(db, nowIso);
   if (ks.active) {
@@ -1552,10 +1557,23 @@ export function validatePreTradeOrder({
     const fx = safeFinite(exchangeRate ?? stock?.exchangeRate ?? brokerBalance.usdRate, 1345);
     const availKrw = safeFinite(brokerBalance.availableCash, 0);
     const availUsd = safeFinite(brokerBalance.availableUsd, 0);
-    const totalPowerKrw = isUs
+    // 취소 결과가 미확정인 주문은 다음 잔고 조회가 끝나기 전에 재사용하지 않는다.
+    let reservedKrw = 0;
+    if (db) {
+      try {
+        reservedKrw = Number(db.prepare(`
+          SELECT COALESCE(SUM(requested_amount_krw), 0) AS reserved
+          FROM order_intents WHERE side = 'BUY' AND status = 'TIMEOUT_UNKNOWN'
+        `).get()?.reserved || 0);
+      } catch {
+        return block('ORDER_RESERVE_UNKNOWN', '미확정 매수 예약금 조회 실패');
+      }
+    }
+    const buyingPower = isUs
       ? (availKrw + Math.floor(availUsd * fx))
       : availKrw;
 
+    const totalPowerKrw = Math.max(0, buyingPower - reservedKrw);
     // [Antigravity-Comment] 원화/외화 환산 오차 50원 버퍼를 허용하되, 가용 예수금 미달 시 브로커 거부를 기다리지 않고 사전 차단
     if (resolvedBudget > 0 && totalPowerKrw + 50 < resolvedBudget) {
       return block(
@@ -1786,6 +1804,10 @@ export async function reconcileLocalWithBroker({
     const bHold = brokerHoldingMap.get(code);
     if (!bHold) continue;
     const totalLocalQty = posList.reduce((acc, p) => acc + Number(p.qty || 0), 0);
+    if (posList.length === 1 && totalLocalQty > Number(bHold.qty)) {
+      const recover = () => recoverPartialSell(db, posList[0], bHold.qty, balance.usdRate);
+      if (db.transaction ? db.transaction(recover)() : runTransaction(recover)) continue;
+    }
     if (posList.length === 1 && Math.abs(Number(bHold.qty) - totalLocalQty) > 0.0001) {
       const pos = posList[0];
       const detail = `[${code}] 수량 불일치 감지 (로컬 ${pos.qty}주 vs 토스 실계좌 ${bHold.qty}주) -> 토스 실계좌 수량 기준으로 보정`;

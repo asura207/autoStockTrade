@@ -1,3 +1,4 @@
+import { confirmedQuantity, fillDetails, needsReconciliation } from "../../common/order_fill.mjs";
 /**
  * Track B 실전 매매 통합 파이프라인 (Phase B-1 보유 포지션 청산 + Phase B-2 신규 매수 Soft Regime Routing)
  */
@@ -240,6 +241,18 @@ export async function runRealTradingTrackWithSoftRouting({
         continue;
       }
 
+      if (needsReconciliation(orderRes)) {
+        if (sellIntent) {
+          updateOrderIntentStatus(db, sellIntent.clientOrderId, {
+            status: 'TIMEOUT_UNKNOWN',
+            ...fillDetails(orderRes),
+            brokerOrderId: orderRes?.orderId || null,
+            errorMsg: orderRes?.message || '자동 매도 체결 미확정 — 원장 기록 보류 및 대사 대기',
+            nowIso,
+          });
+        }
+        continue;
+      }
       if (orderRes && orderRes.success === false) {
         if (sellIntent) {
           updateOrderIntentStatus(db, sellIntent.clientOrderId, {
@@ -286,20 +299,7 @@ export async function runRealTradingTrackWithSoftRouting({
         }
         continue;
       }
-      if (orderRes?.isPendingFill) {
-        if (sellIntent) {
-          updateOrderIntentStatus(db, sellIntent.clientOrderId, {
-            status: 'TIMEOUT_UNKNOWN',
-            brokerOrderId: orderRes.orderId || null,
-            errorMsg: orderRes.message || '자동 매도 체결 미확정 — 원장 기록 보류 및 대사 대기',
-            nowIso,
-          });
-        }
-        continue;
-      }
-      const resolvedSellQty = Number(orderRes?.filledQty) > 0
-        ? Math.min(posQty, Number(orderRes.filledQty))
-        : posQty;
+      const resolvedSellQty = Math.min(posQty, confirmedQuantity(orderRes));
       const isPartialFill = resolvedSellQty < posQty - 1e-6;
       const executionPrice = Number(orderRes?.executionPrice || curPrice);
       const soldRatio = posQty > 0 ? (resolvedSellQty / posQty) : 1;
@@ -311,7 +311,7 @@ export async function runRealTradingTrackWithSoftRouting({
       const profitKrw = (sellAmount - soldBuyAmt) - feeAndTax;
       const profitPct = soldBuyAmt > 0 ? parseFloat(((profitKrw / soldBuyAmt) * 100).toFixed(2)) : 0;
 
-      if (isPartialFill && orderRes?.orderId && typeof pythonBridge?.cancelOrder === 'function') {
+      if (isPartialFill && orderRes?.orderStatus !== "PARTIAL_CANCELLED" && orderRes?.orderId && typeof pythonBridge?.cancelOrder === 'function') {
         try {
           await pythonBridge.cancelOrder({ orderId: orderRes.orderId, clientOrderId: sellIntent?.clientOrderId || '' });
         } catch (_) {}
@@ -338,6 +338,7 @@ export async function runRealTradingTrackWithSoftRouting({
             if (sellIntent) {
               updateOrderIntentStatus(db, sellIntent.clientOrderId, {
                 status: 'CONFIRMED',
+                ...fillDetails(orderRes),
                 brokerOrderId: orderRes?.orderId || sellIntent.clientOrderId,
                 nowIso,
                 rethrow: true,
@@ -349,6 +350,7 @@ export async function runRealTradingTrackWithSoftRouting({
           if (sellIntent) {
             updateOrderIntentStatus(db, sellIntent.clientOrderId, {
               status: 'LEDGER_SYNC_FAILED',
+              ...fillDetails(orderRes),
               brokerOrderId: orderRes?.orderId || sellIntent.clientOrderId,
               errorMsg: `매도 체결 후 원장 기록 실패: ${txErr.message}`,
               nowIso,
@@ -361,6 +363,7 @@ export async function runRealTradingTrackWithSoftRouting({
         if (sellIntent) {
           updateOrderIntentStatus(db, sellIntent.clientOrderId, {
             status: 'CONFIRMED',
+            ...fillDetails(orderRes),
             brokerOrderId: orderRes?.orderId || sellIntent.clientOrderId,
             nowIso,
           });
@@ -385,14 +388,14 @@ export async function runRealTradingTrackWithSoftRouting({
             .map((h) => {
               const hCode = String(h?.stockCode || h?.symbol || '').toUpperCase();
               if (hCode !== soldCode) return h;
-              const nextQty = Math.max(0, Number(h.qty || 0) - posQty);
+              const nextQty = Math.max(0, Number(h.qty || 0) - resolvedSellQty);
               return nextQty > 0.000001 ? { ...h, qty: nextQty } : null;
             })
             .filter(Boolean);
         }
       }
 
-      closedOwnerBotIds.add(ownerBot.bot_id);
+      if (!isPartialFill) closedOwnerBotIds.add(ownerBot.bot_id);
       // 1.2 손절 청산 시 손절 쿨다운(기본 60분), 일반 청산 시 5분 재진입 쿨다운 영속 등록
       try {
         const isStopLossExit = profitKrw < 0 || /손절|칼손절|stoploss/i.test(sellReason);
@@ -412,13 +415,13 @@ export async function runRealTradingTrackWithSoftRouting({
         profitPct,
       });
 
-      const sellStatusMsg = `[🐍 Python 실전매도(${ownerBot.nickname})] ${pos.stock_name} ${posQty}주 @ ${executionPrice.toLocaleString()}원 (${profitPct >= 0 ? '+' : ''}${profitPct}%, 이유: ${sellReason})`;
+      const sellStatusMsg = `[🐍 Python 실전매도(${ownerBot.nickname})] ${pos.stock_name} ${resolvedSellQty}주 @ ${executionPrice.toLocaleString()}원 (${profitPct >= 0 ? '+' : ''}${profitPct}%, 이유: ${sellReason})`;
       ownerBot.real_status_msg = sellStatusMsg;
       markRecentRealExecution(ownerBot.bot_id, nowMs);
       try {
         db.prepare("UPDATE bots SET real_status_msg = ?, last_status_msg = ?, updated_at = ? WHERE bot_id = ?").run(
           sellStatusMsg,
-          `[🐍 Python 실전매도] ${pos.stock_name} 매도 완료`,
+          `[🐍 Python 실전매도] ${pos.stock_name} ${isPartialFill ? "부분 매도" : "매도 완료"}`,
           nowIso,
           ownerBot.bot_id
         );
@@ -438,7 +441,7 @@ export async function runRealTradingTrackWithSoftRouting({
             stockName: pos.stock_name,
             stockCode: pos.stock_code,
             price: executionPrice,
-            qty: posQty,
+            qty: resolvedSellQty,
             amount: sellAmount,
             profitKrw,
             profitPct,
