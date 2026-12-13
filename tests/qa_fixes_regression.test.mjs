@@ -437,7 +437,7 @@ test('QA-9. US candle fallback without usMetaCache, intraday RVOL sessionProgres
   // 2) usMetaCache가 비어 있어도(재기동 직후) 실캔들에서 거래량·고저·등락률을 복원하고 장중 RVOL을 보정해야 함
   if (kiwoomClient.usMetaCache) kiwoomClient.usMetaCache.delete('AMZN');
   const realUsCandles = Array.from({ length: 30 }, (_, idx) => ({
-    date: `2026-11-${String((idx % 28) + 1).padStart(2, '0')}`,
+    date: new Date(Date.UTC(2026, 10, 2 + idx)).toISOString().slice(0, 10),
     currency: 'KRW',
     open: 338000,
     high: 344000,
@@ -454,14 +454,14 @@ test('QA-9. US candle fallback without usMetaCache, intraday RVOL sessionProgres
       currentPrice: 341000,
       currentPriceUsd: 253.5,
       exchangeRate: 1345,
-      volume: 100000, // 토스 실시간 기본 더미값
+      volume: null,
       changeRate: 0,
       isMock: false,
       candles: realUsCandles,
     },
     { nowMs: Date.parse('2026-12-01T16:45:00Z') }
   );
-  assert.equal(amznQuote.volume, 21000000, '더미 100,000 대신 실캔들 거래량 복원 필수');
+  assert.equal(amznQuote.volume, 21000000, '누락 시 실캔들 거래량 복원 필수');
   assert.equal(amznQuote.open, 338000);
   assert.equal(amznQuote.low, 334000);
   assert.ok(amznQuote.change_pct > 1.5, '전일 종가 대비 등락률 역산 복원 필수');

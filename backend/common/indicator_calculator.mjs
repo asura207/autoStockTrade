@@ -412,7 +412,7 @@ export function generateSyntheticCandles(currentPrice, changePct = 0, count = 60
  *   일목균형표, Stoch-RSI, VWAP, 20일 수익률 등을 모두 계산해 병합 반환합니다.
  * - 매개변수:
  *   - `stock`: 종목 현재가·거래량·등락률 등 기본 시세 메타 객체
- *   - `candles`: 일봉 OHLCV 배열 (유효 종가 20개 미만이면 `generateSyntheticCandles`로 자동 대체)
+ *   - `candles`: 일봉 OHLCV 배열 (유효 OHLC 20개 미만이면 데이터 부족 처리)
  * - 반환값: 원본 `stock` 필드를 유지하면서 계산된 기술적 지표 필드가 모두 보강된 새 객체 (부수효과 없음)
  */
 export function enrichStockWithIndicators(stock = {}, candles = []) {
@@ -423,7 +423,7 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
 
   // 캔들이 20봉 미만이면 합성 캔들로 자동 대체하지 않고 데이터 부족(fail-closed) 상태로 반환
   const validInputCandles = Array.isArray(candles)
-    ? candles.filter((c) => c && Number.isFinite(Number(c.close)) && Number(c.close) > 0)
+    ? candles.filter(c => c && [c.open, c.high, c.low, c.close].every(v => Number.isFinite(Number(v)) && Number(v) > 0))
     : [];
   const hasExplicitVwapEarly = safeStock.vwap !== undefined && safeStock.vwap !== null && Number.isFinite(Number(safeStock.vwap)) && Number(safeStock.vwap) > 0;
   if (validInputCandles.length < 20) {
@@ -496,10 +496,9 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
   const usedSyntheticCandles = Boolean(safeStock.isSyntheticCandles);
   const candleList = validInputCandles.map((c) => {
     const cl = Number(c.close);
-    const op = Number.isFinite(Number(c.open)) && Number(c.open) > 0 ? Number(c.open) : cl;
-    // 고가는 시가/종가 이상, 저가는 시가/종가 이하가 되도록 OHLC 정합성 보정
-    const hi = Number.isFinite(Number(c.high)) && Number(c.high) > 0 ? Math.max(Number(c.high), op, cl) : Math.max(op, cl);
-    const lo = Number.isFinite(Number(c.low)) && Number(c.low) > 0 ? Math.min(Number(c.low), op, cl) : Math.min(op, cl);
+    const op = Number(c.open);
+    const hi = Number(c.high);
+    const lo = Number(c.low);
     const vol = Number.isFinite(Number(c.volume)) && Number(c.volume) > 0 ? Number(c.volume) : 1;
     return { ...c, open: op, high: hi, low: lo, close: cl, volume: vol };
   });
@@ -620,7 +619,7 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
     candleCount: validInputCandles.length,
     missingIndicators,
     hasInsufficientData: Boolean(usedSyntheticCandles || missingIndicators.length > 0),
-    candles: Array.isArray(safeStock.candles) && safeStock.candles.length >= 20 ? safeStock.candles : candleList,
+    candles: candleList,
     current_price: effectivePrice,
     price: effectivePrice,
     change_pct: changePct,

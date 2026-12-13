@@ -1,3 +1,4 @@
+import { freshQuote } from './quote_safety.mjs';
 import { aiHealth } from "./ai_health.mjs";
 /** [Antigravity-Comment]
  * backend/common/pre_trade_guard.mjs
@@ -921,19 +922,10 @@ function validateBadTickAndSanity({
     }
   }
 
-  // 6) 시세 타임스탬프 지연(Stale Quote > 60초) 검증 (신규 BUY 시 적용 — 오래된 캐시 시세로 오매수 방지)
-  if (side === 'BUY' && stock) {
-    const rawTs = stock.quoteTimestampMs ?? stock.fetchedAt ?? stock.quoteTimestamp ?? stock.timestamp;
-    if (rawTs !== undefined && rawTs !== null && rawTs !== '') {
-      const tsMs = typeof rawTs === 'number' ? rawTs : Date.parse(String(rawTs));
-      if (Number.isFinite(tsMs) && tsMs > 0 && (nowMs - tsMs) > 60000) {
-        return {
-          ok: false,
-          ruleCode: 'BAD_TICK',
-          reason: `시세 지연(Stale Quote: ${Math.round((nowMs - tsMs) / 1000)}초 경과 > 60초) 차단`,
-        };
-      }
-    }
+  // 시각을 제공하는 브로커 시세는 원천 시각과 수신 시각 모두 검증한다.
+  if (side === 'BUY' && stock && ['quoteTimestampMs', 'quoteTimestamp', 'timestamp', 'fetchedAt', 'tradeDate', 'tradingDate']
+      .some(key => key in stock) && !freshQuote(stock, isUsSymbol(stockCode, market) ? 'US' : 'KR', nowMs)) {
+    return { ok: false, ruleCode: 'BAD_TICK', reason: '시세 지연(Stale Quote), 시각 누락 또는 거래일 불일치' };
   }
 
   return { ok: true };

@@ -550,12 +550,13 @@ export class TossClient {
                 bidPrice1: null,
                 askPrice1Usd: null,
                 bidPrice1Usd: null,
-                volume: 100000,
+                volume: null,
                 changeRate: 0.0,
                 exchangeRate: usdRate,
                 provider: '토스증권(실시간)',
                 isMock: false,
-                timestamp: priceItem.timestamp || new Date().toISOString(),
+                timestamp: priceItem.timestamp,
+                fetchedAt: new Date(now).toISOString(),
               };
             } else {
               const currentPriceKrw = Math.round(rawPrice);
@@ -568,11 +569,12 @@ export class TossClient {
                 currentPrice: adjustKRXTickSize(currentPriceKrw),
                 askPrice1: null,
                 bidPrice1: null,
-                volume: 100000,
+                volume: null,
                 changeRate: 0.0,
                 provider: '토스증권(실시간)',
                 isMock: false,
-                timestamp: priceItem.timestamp || new Date().toISOString(),
+                timestamp: priceItem.timestamp,
+                fetchedAt: new Date(now).toISOString(),
               };
             }
 
@@ -642,12 +644,13 @@ export class TossClient {
               bidPrice1: null,
               askPrice1Usd: null,
               bidPrice1Usd: null,
-              volume: 100000,
+              volume: null,
               changeRate: 0.0,
               exchangeRate: usdRate,
               provider: '토스증권(실시간)',
               isMock: false,
               timestamp: it.timestamp,
+              fetchedAt: new Date().toISOString(),
             };
             this.priceCache.set(it.symbol, { timestamp: Date.now(), data: formatted });
             return formatted;
@@ -733,6 +736,7 @@ export class TossClient {
           return {
             isOpen: true,
             phase: 'REGULAR',
+            calendarVerified: true,
             isFractionalOrderable,
             nextFractionalTime: nextRegTimeLabel,
             badge: isFractionalOrderable ? '🟢 미국 정규장 진행중 (소수점 즉시체결)' : '🟢 미국 정규장 마감임박 (온주만 가능)',
@@ -871,7 +875,7 @@ export class TossClient {
       bidPrice1: null,
       askPrice1Usd: null,
       bidPrice1Usd: null,
-      volume: 100000,
+      volume: null,
       changeRate: 0.0,
       exchangeRate: usdRate,
       provider: '토스증권(가상시뮬레이션)',

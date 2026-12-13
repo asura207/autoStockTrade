@@ -1,3 +1,4 @@
+import { getActiveSymbolCooldown } from '../../common/pre_trade_guard.mjs';
 import { analysisLabel } from "../../common/ai_health.mjs";
 import { confirmedQuantity, fillDetails, needsReconciliation } from "../../common/order_fill.mjs";
 /**
@@ -252,6 +253,7 @@ export async function executeDefaultPriorityRealBuy({
         }
 
         // [Antigravity-Comment] 동일 봇·종목·방향 60초 내 중복 주문 의도(OrderIntent) 차단
+        if (getActiveSymbolCooldown(stock.code, { db, nowMs })) continue;
         if (hasActiveOrderIntent(db, { botId: realBot.bot_id, symbol: stock.code, side: 'BUY', windowSec: 60, nowMs })) {
           metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
           continue;
@@ -510,6 +512,7 @@ export async function executeDefaultPriorityRealBuy({
           continue;
         }
 
+        if (getActiveSymbolCooldown(stock.code, { db, nowMs })) continue;
         if (hasActiveOrderIntent(db, { botId: realBot.bot_id, symbol: stock.code, side: 'BUY', windowSec: 60, nowMs })) {
           metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
           continue;
@@ -819,6 +822,7 @@ export async function executeDefaultPriorityRealBuy({
         continue;
       }
 
+      if (getActiveSymbolCooldown(stock.code, { db, nowMs })) continue;
       if (hasActiveOrderIntent(db, { botId: realBot.bot_id, symbol: stock.code, side: 'BUY', windowSec: 60, nowMs })) {
         metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
         continue;

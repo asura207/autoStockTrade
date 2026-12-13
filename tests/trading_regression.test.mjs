@@ -321,6 +321,7 @@ test('3. MarketService & Indicator: 당일 장중 VWAP 산출 및 미국 실시�
   if (!kiwoomClient.usMetaCache) kiwoomClient.usMetaCache = new Map();
   const prevMeta = kiwoomClient.usMetaCache.get('AAPL');
   kiwoomClient.usMetaCache.set('AAPL', {
+    tradeDate: new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York'}).format(new Date()).replaceAll('-',''),
     prevCloseUsd: 200,
     openUsd: 202,
     highUsd: 206,
@@ -340,7 +341,7 @@ test('3. MarketService & Indicator: 당일 장중 VWAP 산출 및 미국 실시�
         currentPriceUsd: 200,
         exchangeRate: 1345,
         changeRate: 0,
-        volume: 100000,
+        volume: null,
         isMock: true,
         candles: customCandles,
       }
@@ -348,6 +349,11 @@ test('3. MarketService & Indicator: 당일 장중 VWAP 산출 및 미국 실시�
     assert.equal(q.isMock, true);
     assert.equal(q.isSyntheticCandles, false);
     assert.equal(q.volume, 45123000);
+    const reported = await MarketService.buildEnrichedQuote(
+      { code: "AAPL", market: "US" },
+      { stockCode: "AAPL", market: "US", currentPrice: 269000, volume: 100000, candles: customCandles }
+    );
+    assert.equal(reported.volume, 100000, "실제 거래량 10만 주 보존");
     assert.equal(q.open, 202 * 1345);
     assert.equal(q.high, 206 * 1345);
     assert.equal(q.low, 199 * 1345);
@@ -362,15 +368,17 @@ test('4. VirtualEngine: isMock 차단, 미국 0.25% vs 국내 0.015%+0.18% 수�
   const botId = 'bot_01_volatility_breakout';
 
   let mockMode = true;
+  const fillTime = Date.parse('2026-12-08T16:00:00Z');
   const fakeClient = {
+    tossClient: { getUsMarketStatus: async () => ({ calendarVerified:true, phase:'REGULAR', isOpen:true, isFractionalOrderable:true }) },
     async getCurrentPrice(code) {
       if (code === 'AAPL') {
-        return { stockCode: 'AAPL', stockName: '애플', currentPrice: 200000, askPrice1: 200000, bidPrice1: 210000, isFractional: true, isMock: mockMode };
+        return { fetchedAt:fillTime, stockCode: 'AAPL', stockName: '애플', currentPrice: 200000, askPrice1: 200000, bidPrice1: 210000, isFractional: true, isMock: mockMode };
       }
       return { stockCode: code, stockName: '삼성전자', currentPrice: 50000, askPrice1: 50000, bidPrice1: 52000, isFractional: false, isMock: mockMode };
     },
   };
-  const ve = new VirtualPaperTradingEngine(getDb, fakeClient);
+  const ve = new VirtualPaperTradingEngine(getDb, fakeClient, () => fillTime);
 
   await assert.rejects(() => ve.executeVirtualBuy({ botId, stockCode: 'AAPL', requestedBudget: 200000 }), /Mock/);
 

@@ -849,7 +849,11 @@ test('7th P1-1, P1-4, P2-1, P2-2: 매도 422 쿨다운 격리, usMarketOverview 
   `).run();
   const vEngine = new VirtualPaperTradingEngine(
     () => db,
-    { getCurrentPrice: async () => ({ stockCode: 'AAPL', stockName: '애플', currentPrice: 300000, askPrice1: 300000, bidPrice1: 300000, isFractional: true, isMock: false }) }
+    {
+      tossClient: { getUsMarketStatus: async () => ({ calendarVerified:true, phase:'REGULAR', isOpen:true, isFractionalOrderable:true }) },
+      getCurrentPrice: async () => ({ fetchedAt:'2026-12-08T16:00:00Z', stockCode: 'AAPL', stockName: '애플', currentPrice: 300000, askPrice1: 300000, bidPrice1: 300000, isFractional: true, isMock: false }),
+    },
+    () => Date.parse('2026-12-08T16:00:00Z')
   );
   await vEngine.executeVirtualBuy({ botId: 'bot_06_envelope_sniper', stockCode: 'AAPL', stockName: '애플', requestedBudget: 100000, isFractional: true });
   const b6AfterVirt = db.prepare("SELECT real_status_msg, last_status_msg FROM bots WHERE bot_id = 'bot_06_envelope_sniper'").get();

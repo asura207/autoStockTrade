@@ -1,3 +1,4 @@
+import { getActiveSymbolCooldown } from '../../common/pre_trade_guard.mjs';
 import { confirmedQuantity, fillDetails, needsReconciliation } from "../../common/order_fill.mjs";
 /**
  * 웹 수동 매수/매도 실행기 (가상 아레나 및 KR/US 온주·소수점·부분청산 실전 매매)
@@ -124,6 +125,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
           });
           // 우선순위가 미국 1주 온주 우선이고 단일 통화(USD 또는 원화 자동환전+5% 버퍼) 잔고가 1주 매수에 충분한 경우: 미국 1주 온주 매수
           if (preferUsUnit && effectiveUsCash >= unitPriceKrw && unitPriceKrw > 0 && hasSingleCurrencyPower) {
+            if (getActiveSymbolCooldown(targetStock.code, { db })) throw new Error(`[${targetStock.code}] 재진입 쿨다운 활성`);
             if (hasActiveOrderIntent(db, { botId, symbol: targetStock.code, side: 'BUY', windowSec: 60 })) {
               throw new Error(`[${targetStock.code} BUY] 60초 내 진행 중인 실전 매수 의도(order_intents)가 존재하여 중복 수동 주문을 차단합니다.`);
             }
@@ -289,6 +291,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
               throw new Error(`주문 가능 달러/원화 환전 여유금 부족 (최소 $1.00 필요, 보유 외화: $${actualUsd.toFixed(2)}, 원화: ${actualKrw.toLocaleString()}원)`);
             }
 
+            if (getActiveSymbolCooldown(targetStock.code, { db })) throw new Error(`[${targetStock.code}] 재진입 쿨다운 활성`);
             if (hasActiveOrderIntent(db, { botId, symbol: targetStock.code, side: 'BUY', windowSec: 60 })) {
               throw new Error(`[${targetStock.code} BUY] 60초 내 진행 중인 실전 매수 의도(order_intents)가 존재하여 중복 수동 주문을 차단합니다.`);
             }
@@ -435,6 +438,7 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
             throw new Error(`주문 가능 예수금 부족 (필요: ${totalCost.toLocaleString()}원, 잔여: ${availableCash.toLocaleString()}원)`);
           }
 
+          if (getActiveSymbolCooldown(targetStock.code, { db })) throw new Error(`[${targetStock.code}] 재진입 쿨다운 활성`);
           if (hasActiveOrderIntent(db, { botId, symbol: targetStock.code, side: 'BUY', windowSec: 60 })) {
             throw new Error(`[${targetStock.code} BUY] 60초 내 진행 중인 실전 매수 의도(order_intents)가 존재하여 중복 수동 주문을 차단합니다.`);
           }

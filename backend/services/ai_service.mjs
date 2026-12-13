@@ -888,7 +888,7 @@ export class AiService {
                   executedResult = await executeAiRealBuyWithIntent({
                     db,
                     bot,
-                    stock,
+                    stock: { ...stock, ...priceInfo },
                     market: 'US',
                     qty: 1,
                     price: unitPriceKrw,
@@ -910,7 +910,7 @@ export class AiService {
                   executedResult = await executeAiRealBuyWithIntent({
                     db,
                     bot,
-                    stock,
+                    stock: { ...stock, ...priceInfo },
                     market: 'US',
                     qty: fractionalQty,
                     orderAmount: targetUsd,
@@ -944,7 +944,7 @@ export class AiService {
                 executedResult = await executeAiRealBuyWithIntent({
                   db,
                   bot,
-                  stock,
+                  stock: { ...stock, ...priceInfo },
                   market: 'KR',
                   qty: 1,
                   price: unitPrice,

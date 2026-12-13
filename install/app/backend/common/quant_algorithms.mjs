@@ -259,7 +259,7 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
         ? Boolean(stock.isDomestic)
         : !isUsSymbol(stock.code || stock.symbol, stock.market);
       const hhmm = stock.hhmm !== undefined ? Number(stock.hhmm) : getKstHHMM();
-      const isClosingCutoff = isDomestic && hhmm >= 1510 && hhmm <= 1530;
+      const isClosingCutoff = isDomestic && hhmm >= 1510;
 
       const kFactor = finiteOr(cfg.k_factor, 0.5);
       const volSurge = finiteOr(cfg.vol_surge_ratio, 2.0);

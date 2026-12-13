@@ -440,9 +440,9 @@ export class KiwoomClient {
           const rawCur = Math.abs(parseInt(String(resData.cur_prc || resData.output?.stck_prpr || '0').replace(/[^0-9-]/g, ''), 10));
           if (rawCur > 0) {
             const currentPrice = adjustKRXTickSize(rawCur);
-            const openPrice = Math.abs(parseInt(String(resData.open_pric || currentPrice).replace(/[^0-9-]/g, ''), 10)) || currentPrice;
-            const highPrice = Math.abs(parseInt(String(resData.high_pric || currentPrice).replace(/[^0-9-]/g, ''), 10)) || currentPrice;
-            const lowPrice = Math.abs(parseInt(String(resData.low_pric || currentPrice).replace(/[^0-9-]/g, ''), 10)) || currentPrice;
+            const openPrice = Math.abs(parseInt(String(resData.open_pric || '0').replace(/[^0-9-]/g, ''), 10)) || null;
+            const highPrice = Math.abs(parseInt(String(resData.high_pric || '0').replace(/[^0-9-]/g, ''), 10)) || null;
+            const lowPrice = Math.abs(parseInt(String(resData.low_pric || '0').replace(/[^0-9-]/g, ''), 10)) || null;
             const volume = Math.abs(parseInt(String(resData.trde_qty || '0').replace(/[^0-9-]/g, ''), 10)) || 0;
             const changeRate = parseFloat(String(resData.flu_rt || '0').replace('+', '')) || 0;
 
@@ -454,9 +454,9 @@ export class KiwoomClient {
               market: 'KR',
               isFractional: false,
               currentPrice,
-              openPrice: adjustKRXTickSize(openPrice),
-              highPrice: adjustKRXTickSize(highPrice),
-              lowPrice: adjustKRXTickSize(lowPrice),
+              openPrice: openPrice ? adjustKRXTickSize(openPrice) : null,
+              highPrice: highPrice ? adjustKRXTickSize(highPrice) : null,
+              lowPrice: lowPrice ? adjustKRXTickSize(lowPrice) : null,
               askPrice1: null,
               bidPrice1: null,
               volume,
@@ -486,9 +486,9 @@ export class KiwoomClient {
         const rawCur = parseInt(String(item?.closePriceRaw || item?.closePrice || '0').replace(/[^0-9]/g, ''), 10);
         if (rawCur > 0) {
           const currentPrice = adjustKRXTickSize(rawCur);
-          const openPrice = parseInt(String(item?.openPriceRaw || currentPrice).replace(/[^0-9]/g, ''), 10) || currentPrice;
-          const highPrice = parseInt(String(item?.highPriceRaw || currentPrice).replace(/[^0-9]/g, ''), 10) || currentPrice;
-          const lowPrice = parseInt(String(item?.lowPriceRaw || currentPrice).replace(/[^0-9]/g, ''), 10) || currentPrice;
+          const openPrice = parseInt(String(item?.openPriceRaw || '0').replace(/[^0-9]/g, ''), 10) || null;
+          const highPrice = parseInt(String(item?.highPriceRaw || '0').replace(/[^0-9]/g, ''), 10) || null;
+          const lowPrice = parseInt(String(item?.lowPriceRaw || '0').replace(/[^0-9]/g, ''), 10) || null;
           const volume = parseInt(String(item?.accumulatedTradingVolumeRaw || '0').replace(/[^0-9]/g, ''), 10) || 0;
           // 네이버 금융 응답의 전일대비 코드('5' 또는 'FALLING')를 확인해 등락률 음수 부호를 보정
           const sign = item?.compareToPreviousPrice?.code === '5' || item?.compareToPreviousPrice?.name === 'FALLING' ? -1 : 1;
@@ -503,9 +503,9 @@ export class KiwoomClient {
             market: 'KR',
             isFractional: false,
             currentPrice,
-            openPrice: adjustKRXTickSize(openPrice),
-            highPrice: adjustKRXTickSize(highPrice),
-            lowPrice: adjustKRXTickSize(lowPrice),
+            openPrice: openPrice ? adjustKRXTickSize(openPrice) : null,
+            highPrice: highPrice ? adjustKRXTickSize(highPrice) : null,
+            lowPrice: lowPrice ? adjustKRXTickSize(lowPrice) : null,
             askPrice1: null,
             bidPrice1: null,
             volume,
@@ -576,12 +576,10 @@ export class KiwoomClient {
             const low = parseInt(parts[3], 10);
             const close = parseInt(parts[4], 10);
             const volume = parseInt(parts[5], 10);
-            if (close > 0) {
+            if (close > 0 && open > 0 && high > 0 && low > 0) {
               candles.push({
                 date: parts[0],
-                open: open > 0 ? open : close,
-                high: high > 0 ? high : close,
-                low: low > 0 ? low : close,
+                open, high, low,
                 close,
                 volume: Number.isFinite(volume) && volume >= 0 ? volume : 0,
               });
@@ -633,9 +631,10 @@ export class KiwoomClient {
       for (let i = 0; i < timestamps.length; i++) {
         const close = Number(q.close?.[i] || 0);
         if (!Number.isFinite(close) || close <= 0) continue;
-        const open = Number(q.open?.[i] || close) || close;
-        const high = Number(q.high?.[i] || Math.max(open, close)) || Math.max(open, close);
-        const low = Number(q.low?.[i] || Math.min(open, close)) || Math.min(open, close);
+        const open = Number(q.open?.[i]);
+        const high = Number(q.high?.[i]);
+        const low = Number(q.low?.[i]);
+        if (![open, high, low].every(v => Number.isFinite(v) && v > 0)) continue;
         const volume = Math.max(0, Math.round(Number(q.volume?.[i] || 0)));
         const dateStr = new Date(Number(timestamps[i]) * 1000).toISOString().slice(0, 10).replace(/-/g, '');
         candles.push({
@@ -655,6 +654,7 @@ export class KiwoomClient {
         const prevBar = sliced[sliced.length - 2] || latestBar;
         // 토스/환율 보정 시 전일 대비 등락률·장중 고저가를 참조할 수 있도록 메타 캐시에 함께 보관
         this.usMetaCache.set(symbol, {
+          tradeDate: latestBar.date,
           prevCloseUsd: prevBar.close,
           openUsd: latestBar.open,
           highUsd: Number(meta.regularMarketDayHigh || latestBar.high),

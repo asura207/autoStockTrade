@@ -721,6 +721,8 @@ export async function runRealTradingTrackWithSoftRouting({
 
   // [Antigravity-Comment] 동일 7초 사이클 내에서 여러 활성 봇이 같은 종목을 중복 매수하지 않도록 선점 종목 집합 관리
   const reservedSymbolsInCycle = new Set();
+  const cooling = new Set(db.prepare('SELECT stock_code, expires_at FROM symbol_cooldowns').all()
+    .filter(row => Date.parse(row.expires_at) > cycleNowMs).map(row => row.stock_code));
 
   for (const realBot of resolvedActiveRealBots) {
     const sellPrefix = pendingBotSellMsgs.has(realBot.bot_id) ? `${pendingBotSellMsgs.get(realBot.bot_id)} | ` : '';
@@ -785,6 +787,7 @@ export async function runRealTradingTrackWithSoftRouting({
 
     for (const stock of quotes) {
       if (!stock || !stock.code || stock.isMock || stock.isSyntheticCandles) continue;
+      if (cooling.has(stock.code)) continue;
       validQuoteCount += 1;
 
       const isAlreadyHeld = heldCodes.includes(stock.code) || reservedSymbolsInCycle.has(stock.code);

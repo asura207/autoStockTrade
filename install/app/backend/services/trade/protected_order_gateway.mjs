@@ -126,7 +126,8 @@ export async function executeProtectedRealOrder({
     brokerBalance,
     isManual,
     db,
-    nowMs,
+    // 수동 주문은 시세를 조회하기 전에 nowIso를 생성하므로 최종 검증은 수신 이후 시각을 사용한다.
+    nowMs: stock?.fetchedAt != null ? Date.now() : nowMs,
   });
 
   if (!validation.allowed) {

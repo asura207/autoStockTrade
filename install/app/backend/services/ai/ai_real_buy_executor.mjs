@@ -1,3 +1,4 @@
+import { getActiveSymbolCooldown } from '../../common/pre_trade_guard.mjs';
 import { confirmedQuantity, fillDetails, needsReconciliation } from "../../common/order_fill.mjs";
 /**
  * AI 즉시 매수 실전 주문 실행기 (order_intents + Pre-Trade Guard + 원장 기록)
@@ -45,6 +46,7 @@ export async function executeAiRealBuyWithIntent({
   const botId = bot?.bot_id;
   const nowMs = Date.parse(nowIso) || Date.now();
   // [Antigravity-Comment] 동일 봇·종목에 대한 60초 이내 중복 실전 매수 요청을 order_intents 기반으로 차단
+  if (getActiveSymbolCooldown(stock.code, { db, nowMs })) throw new Error(`[${stock.code}] 재진입 쿨다운 활성`);
   if (hasActiveOrderIntent(db, { botId, symbol: stock.code, side: 'BUY', windowSec: 60, nowMs })) {
     metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
     throw new Error(`[${stock.code} BUY] 60초 내 진행 중인 주문 의도(order_intents)가 존재하여 중복 AI 실전 매수를 차단합니다.`);

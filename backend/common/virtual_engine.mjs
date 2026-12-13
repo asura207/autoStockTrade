@@ -1,3 +1,5 @@
+import { verifyVirtualFill } from './quote_safety.mjs';
+import { getGuardSettings } from './pre_trade_guard.mjs';
 /**
  * [Antigravity-Comment]
  * 파일 역할: 가상 모의투자(Paper Trading) 체결, 자산·성과 집계 및 백테스팅 엔진
@@ -33,6 +35,22 @@ export const BROKERAGE_FEE_RATE = KR_BROKERAGE_FEE_RATE; // 0.015% (매수/매�
 /** @type {number} 국내주식 매도 시 증권거래세율 (0.18%) */
 export const SECURITIES_TAX_RATE = KR_SECURITIES_TAX_RATE; // 0.18% (매도 시 증권거래세)
 
+export function virtualCooldowns(db, botId, nowMs, settings = getGuardSettings(db)) {
+  const stop = settings.guard_stoploss_cooldown_min;
+  const normal = settings.guard_normal_exit_cooldown_min;
+  const since = new Date(nowMs - Math.max(stop, normal) * 60000).toISOString();
+  const rows = db.prepare(`
+    SELECT stock_code, sell_date, profit_krw, sell_reason FROM trades
+    WHERE trade_mode = 'VIRTUAL' AND bot_id = ? AND status = 'CLOSED' AND sell_date >= ?
+  `).all(botId, since);
+  const blocked = new Set();
+  for (const row of rows) {
+    const loss = Number(row.profit_krw) < 0 || /손절|stoploss/i.test(row.sell_reason || '');
+    if (nowMs - Date.parse(row.sell_date) < (loss ? stop : normal) * 60000) blocked.add(row.stock_code);
+  }
+  return blocked;
+}
+
 /**
  * [Antigravity-Comment]
  * 가상 모의투자 체결 및 백테스팅 엔진 클래스입니다.
@@ -45,7 +63,8 @@ export class VirtualPaperTradingEngine {
    * @param {() => import('better-sqlite3').Database} getDb - 활성 SQLite DB 핸들을 반환하는 팩토리 함수
    * @param {Object} kiwoomClient - 실시간/과거 시세 조회 및 priceCache 접근을 위한 브로커 클라이언트 인스턴스
    */
-  constructor(getDb, kiwoomClient) {
+  constructor(getDb, kiwoomClient, clock = Date.now) {
+    this.clock = clock;
     /** @type {() => any} DB 인스턴스 획득 콜백 */
     this.getDb = getDb;
     /** @type {Object} 시세 조회용 브로커 클라이언트 (내부적으로 tossClient 참조 가능) */
@@ -123,6 +142,8 @@ export class VirtualPaperTradingEngine {
     // 소수점 거래 여부 확인 (강제 설정 또는 종목 기본 속성)
     // [Antigravity-Comment] 소수점 거래는 최소 1,000원, 온주는 수수료 포함 1주 매수 가능 금액을 최소 필요 금액으로 설정
     const isFractional = forceFractional !== undefined ? forceFractional : !!priceInfo.isFractional;
+    const fillMs = await verifyVirtualFill(this.kiwoomClient, stockCode, isUsSymbol(stockCode) ? 'US' : 'KR',
+      'BUY', priceInfo, isFractional, this.clock);
     const minRequired = isFractional ? 1000 : Math.ceil(executionPrice * (1 + buyFeeRate));
 
     if (virtualKrw < minRequired) {
@@ -156,13 +177,16 @@ export class VirtualPaperTradingEngine {
     const totalDeduction = buyAmount + buyFee;
 
     const orderNo = `VORD_B_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    const nowIso = new Date().toISOString();
+    const nowIso = new Date(fillMs).toISOString();
     const resolvedStockName = stockName || priceInfo.stockName;
     const resolvedBuyReason = buyReason || `[키움시세 가상매수] ${resolvedStockName} ${qty}주`;
 
     // 원장 & 포지션 동시 생성 + 봇 가상 예수금 차감 (원자적 트랜잭션 & 실전 선택 봇 last_status_msg 보호)
     let tradeId;
     const runBuyTx = () => {
+      if (virtualCooldowns(db, botId, fillMs).has(stockCode)) {
+        throw new Error(`[${stockCode}] 가상 재진입 쿨다운`);
+      }
       const opened = openTradeAndPosition(db, {
         botId,
         tradeMode: 'VIRTUAL',
@@ -250,6 +274,8 @@ export class VirtualPaperTradingEngine {
     }
     const executionPrice = priceInfo.bidPrice1 || priceInfo.currentPrice; // 매도 시 매수 1호가로 체결
 
+    const fillMs = await verifyVirtualFill(this.kiwoomClient, pos.stock_code,
+      isUsSymbol(pos.stock_code) ? 'US' : 'KR', 'SELL', priceInfo, !Number.isInteger(Number(pos.qty)), this.clock);
     const sellQty = pos.qty;
     const sellAmount = executionPrice * sellQty;
     const { totalSellCosts } = calculateOrderSellCosts(sellAmount, pos.stock_code);
@@ -261,7 +287,7 @@ export class VirtualPaperTradingEngine {
     const profitPct = pos.buy_amount > 0 ? parseFloat(((profitKrw / pos.buy_amount) * 100).toFixed(2)) : 0;
 
     const sellOrderNo = `VORD_S_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    const nowIso = new Date().toISOString();
+    const nowIso = new Date(fillMs).toISOString();
 
     // 2~4. 포지션·trades 원장 종료 + 가상 잔고 입금 (원자적 트랜잭션 & 실전 선택 봇 last_status_msg 보호)
     const runSellTx = () => {

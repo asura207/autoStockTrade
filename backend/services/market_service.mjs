@@ -1,3 +1,4 @@
+import { marketDate } from '../common/quote_safety.mjs';
 /**
  * [Antigravity-Comment]
  * market_service.mjs - 국내(키움)·미국(토스) 통합 시세, 캔들 캐시, 장중 VWAP 및 기술적 지표 조립 서비스
@@ -33,7 +34,7 @@ export { TOP_KR_STOCKS, TOP_US_STOCKS, ALL_CANDIDATE_STOCKS };
 
 // 종목별 최근 65개 캔들(OHLCV) 롤링 버퍼 캐시 ({ candles, fetchedAt, isSynthetic })
 const candleHistoryCache = new Map();
-// 종목별 당일(KST) 장중 실시간 누적 VWAP 트래커 ({ kstDate, cumPriceVolume, cumVolume, lastVolume, sampleCount })
+// 종목별 현지 거래일 장중 실시간 누적 VWAP 트래커 ({ tradeDate, cumPriceVolume, cumVolume, lastVolume, sampleCount })
 const intradayVwapTracker = new Map();
 // [Antigravity-Comment] SQLite/PG 영속 캔들 캐시(`ohlcv_candles`)의 유효기간(TTL): 국내 일봉 6시간(ms), 미국 장중 메타 동기화 5분(ms)
 const DB_CANDLE_FRESH_TTL_MS = 6 * 60 * 60 * 1000;
@@ -80,39 +81,12 @@ export function computeRegularSessionProgress(market = 'KR', nowMs = Date.now())
   return 1.0;
 }
 
-/**
- * [Antigravity-Comment]
- * 밀리초 타임스탬프를 KST(`Asia/Seoul`) 기준 `'YYYY-MM-DD'` 문자열로 변환합니다.
- * - 장중 누적 VWAP 트래커가 날짜가 바뀔 때(`entry.kstDate !== todayKst`) 누적치를 초기화하기 위해 사용합니다.
- *
- * @param {number} [nowMs=Date.now()] 기준 Unix Epoch 밀리초
- * @returns {string} `'YYYY-MM-DD'` 형식의 KST 날짜 문자열
- */
-function getKstDateString(nowMs = Date.now()) {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Seoul',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date(nowMs));
-}
-
-/**
- * [Antigravity-Comment]
- * 다양한 입력 포맷(`YYYYMMDD`, `YYYY-MM-DD`, ISO 문자열 등)의 캔들 날짜를 `'YYYY-MM-DD'`로 정규화합니다.
- * - 숫자 8자리가 추출되지 않는 누락/비정상 날짜는 현재 시점으로부터 `fallbackOffset`일 이전 날짜로 보정합니다.
- *
- * @param {string|number} rawDate 원본 날짜 값
- * @param {number} [fallbackOffset=0] 파싱 실패 시 적용할 과거 일수 오프셋
- * @returns {string} `'YYYY-MM-DD'` 형식의 정규화된 날짜 문자열
- */
-function normalizeCandleDate(rawDate, fallbackOffset = 0) {
-  const digits = String(rawDate || '').replace(/[^0-9]/g, '');
-  if (digits.length >= 8) {
-    return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`;
-  }
-  const d = new Date(Date.now() - fallbackOffset * 86400000);
-  return d.toISOString().slice(0, 10);
+// 날짜 없는 일봉에 오늘 날짜를 부여하면 전 거래일 시세가 당일 시세로 재사용된다.
+function normalizeCandleDate(rawDate) {
+  const day = String(rawDate || '').split('T')[0].replaceAll('-', '');
+  if (!/^\d{8}$/.test(day)) return null;
+  const iso = `${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6)}`;
+  return Number.isFinite(Date.parse(iso)) && new Date(iso).toISOString().startsWith(iso) ? iso : null;
 }
 
 /**
@@ -195,11 +169,11 @@ export function saveCandlesToDb(symbol, candles = [], timeframe = '1d', dbOverri
       const c = candles[i];
       const close = Number(c?.close);
       if (!Number.isFinite(close) || close <= 0) continue;
-      const open = Number.isFinite(Number(c?.open)) && Number(c.open) > 0 ? Number(c.open) : close;
-      const high = Number.isFinite(Number(c?.high)) && Number(c.high) > 0 ? Math.max(Number(c.high), open, close) : Math.max(open, close);
-      const low = Number.isFinite(Number(c?.low)) && Number(c.low) > 0 ? Math.min(Number(c.low), open, close) : Math.min(open, close);
+      const [open, high, low] = [c.open, c.high, c.low].map(Number);
+      if (![open, high, low].every(v => Number.isFinite(v) && v > 0)) continue;
       const volume = Number.isFinite(Number(c?.volume)) && Number(c.volume) >= 0 ? Number(c.volume) : 0;
-      const cDate = normalizeCandleDate(c?.date || c?.candle_date, len - 1 - i);
+      const cDate = normalizeCandleDate(c.date || c.candle_date);
+      if (!cDate) continue;
       stmt.run(String(symbol), String(timeframe), cDate, open, high, low, close, volume, nowIso);
       saved += 1;
     }
@@ -286,12 +260,12 @@ export class MarketService {
       return undefined;
     }
 
-    const todayKst = getKstDateString(nowMs);
+    const today = marketDate(/^[0-9]/.test(code) ? 'KR' : 'US', nowMs);
     let entry = intradayVwapTracker.get(code);
-    // [Antigravity-Comment] 최초 수신, KST 일자 변경, 또는 누적 거래량 역전(신규 장 개시) 시 누적 기준점 재설정
-    if (!entry || entry.kstDate !== todayKst || vol < entry.lastVolume) {
+    // [Antigravity-Comment] 최초 수신, 현지 거래일 변경, 또는 누적 거래량 역전(신규 장 개시) 시 누적 기준점 재설정
+    if (!entry || entry.tradeDate !== today || vol < entry.lastVolume) {
       entry = {
-        kstDate: todayKst,
+        tradeDate: today,
         cumPriceVolume: price * vol,
         cumVolume: vol,
         lastVolume: vol,
@@ -335,7 +309,7 @@ export class MarketService {
     const price = Number(priceInfo?.currentPrice || priceInfo?.current_price || priceInfo?.price || 0);
     const changePct = Number(priceInfo?.changeRate ?? priceInfo?.change_pct ?? 0);
     const usdRate = Number(priceInfo?.exchangeRate || 1345);
-    const now = Date.now();
+    const now = options.nowMs ?? Date.now();
 
     // [Antigravity-Comment] 호출자가 이미 충분한(20봉 이상) 캔들을 넘긴 경우 외부 조회를 생략하고 캐시/DB를 최신화
     if (Array.isArray(priceInfo?.candles) && priceInfo.candles.length >= 20) {
@@ -405,11 +379,14 @@ export class MarketService {
     // 최신 실시간 체결 시세를 마지막 캔들에 반영하되 캐시 원본 배열 변형을 막기 위해 얕은 복사로 반환
     const lastIdx = history.length - 1;
     const last = { ...history[lastIdx] };
+    // 전 거래일의 종가와 고저를 오늘 시세로 덮어쓰지 않는다.
+    if (String(last.date || '').replaceAll('-', '') !== marketDate(isUsCode ? 'US' : 'KR', now)) {
+      return options.withMeta ? { candles: history, isSynthetic: entry.isSynthetic } : history;
+    }
     last.close = price || last.close;
-    last.high = Math.max(Number(last.high || price), Number(priceInfo?.highPrice || price));
-    last.low = Math.min(Number(last.low || price), Number(priceInfo?.lowPrice || price));
-    // [Antigravity-Comment] 모의/기본 더미 거래량(100000)은 실제 캔들 거래량을 덮어쓰지 않도록 필터링
-    if (Number(priceInfo?.volume || 0) > 0 && Number(priceInfo?.volume) !== 100000) {
+    if (priceInfo?.highPrice > 0) last.high = Number(priceInfo.highPrice);
+    if (priceInfo?.lowPrice > 0) last.low = Number(priceInfo.lowPrice);
+    if (Number(priceInfo?.volume || 0) > 0) {
       last.volume = Number(priceInfo.volume);
     }
     const updatedHistory = [...history.slice(0, lastIdx), last];
@@ -432,8 +409,11 @@ export class MarketService {
     const code = stockMeta.code || stockMeta.symbol || pInfo?.stockCode;
     const isUs = stockMeta.market === 'US' || pInfo?.market === 'US' || /^[A-Za-z.]+$/.test(String(code || ''));
     const usdRate = Number(pInfo?.exchangeRate || 1345);
-    const { candles, isSynthetic } = await MarketService.getOrUpdateCandles(code, pInfo, { withMeta: true });
+    const explicitNowMs = Number(options?.nowMs ?? pInfo?.nowMs);
+    const nowMsForFlow = Number.isFinite(explicitNowMs) ? explicitNowMs : Date.now();
 
+    const { candles, isSynthetic } = await MarketService.getOrUpdateCandles(code, pInfo, { withMeta: true, nowMs: nowMsForFlow });
+    const today = marketDate(isUs ? 'US' : 'KR', nowMsForFlow);
     let openPrice = Number(pInfo?.openPrice || 0);
     let highPrice = Number(pInfo?.highPrice || 0);
     let lowPrice = Number(pInfo?.lowPrice || 0);
@@ -443,11 +423,12 @@ export class MarketService {
     // [Antigravity-Comment] 미국 주식은 토스 실시간가에 일봉 시/고/저·거래량이 빠질 수 있어 US 메타 캐시로 1차 보완
     if (isUs) {
       const usMeta = kiwoomClient.getUsMeta(code);
-      if (usMeta) {
+      if (usMeta && usMeta.tradeDate === today && nowMsForFlow >= usMeta.fetchedAt &&
+          nowMsForFlow - usMeta.fetchedAt <= US_META_FRESH_TTL_MS) {
         if (!openPrice && usMeta.openUsd > 0) openPrice = Math.round(usMeta.openUsd * usdRate);
         if (!highPrice && usMeta.highUsd > 0) highPrice = Math.round(usMeta.highUsd * usdRate);
         if (!lowPrice && usMeta.lowUsd > 0) lowPrice = Math.round(usMeta.lowUsd * usdRate);
-        if ((!volume || volume === 100000) && usMeta.volume > 0) volume = usMeta.volume;
+        if (!volume && usMeta.volume > 0) volume = usMeta.volume;
         const curUsd = Number(pInfo?.currentPriceUsd || (pInfo?.currentPrice ? pInfo.currentPrice / usdRate : 0));
         if (changeRate === 0 && usMeta.prevCloseUsd > 0 && curUsd > 0) {
           changeRate = parseFloat((((curUsd - usMeta.prevCloseUsd) / usMeta.prevCloseUsd) * 100).toFixed(2));
@@ -457,17 +438,18 @@ export class MarketService {
 
     // [Antigravity-Comment] 미국 종목이 재기동 직후나 외부 메타 일시 타임아웃으로 시/고/저·거래량이 비어 있을 때 실캔들(ohlcv_candles)에서 2차 복원
     const currentPrice = Number(pInfo?.currentPrice || 0);
-    if (isUs && !isSynthetic && Array.isArray(candles) && candles.length >= 2) {
+    if (isUs && !isSynthetic && candles?.length >= 2 &&
+        String(candles.at(-1).date || '').replaceAll('-', '') === today) {
       const lastBar = candles[candles.length - 1];
       const prevBar = candles[candles.length - 2];
       if (!openPrice && Number(lastBar?.open) > 0) openPrice = Number(lastBar.open);
       if (!highPrice && Number(lastBar?.high) > 0) {
-        highPrice = currentPrice > 0 ? Math.max(Number(lastBar.high), currentPrice) : Number(lastBar.high);
+        highPrice = Number(lastBar.high);
       }
       if (!lowPrice && Number(lastBar?.low) > 0) {
-        lowPrice = currentPrice > 0 ? Math.min(Number(lastBar.low), currentPrice) : Number(lastBar.low);
+        lowPrice = Number(lastBar.low);
       }
-      if ((!volume || volume === 100000) && Number(lastBar?.volume) > 0 && Number(lastBar.volume) !== 100000) {
+      if (!volume && Number(lastBar?.volume) > 0) {
         volume = Number(lastBar.volume);
       }
       if (changeRate === 0 && Number(prevBar?.close) > 0 && currentPrice > 0) {
@@ -475,19 +457,16 @@ export class MarketService {
       }
     }
 
-    const resolvedOpen = openPrice || (currentPrice * (1 - changeRate / 100));
-    const resolvedHigh = highPrice || Math.max(currentPrice, resolvedOpen);
-    const resolvedLow = lowPrice || Math.min(currentPrice, resolvedOpen);
+    const [resolvedOpen, resolvedHigh, resolvedLow] = [openPrice, highPrice, lowPrice]
+      .map(value => Number.isFinite(value) && value > 0 ? value : null);
     const resolvedVolume = Number.isFinite(Number(volume)) && Number(volume) > 0 ? Number(volume) : 0;
     const lastCandleObj = Array.isArray(candles) && candles.length > 0 ? candles[candles.length - 1] : null;
     const lastBarDate = lastCandleObj?.date || lastCandleObj?.candle_date || null;
     const trackedVwap = MarketService.updateAndResolveIntradayVwap(code, currentPrice, resolvedVolume, {
       isMock: Boolean(pInfo?.isMock),
       explicitVwap: pInfo?.vwap,
+      nowMs: nowMsForFlow,
     });
-
-    const explicitNowMs = Number(options?.nowMs ?? pInfo?.nowMs);
-    const nowMsForFlow = Number.isFinite(explicitNowMs) ? explicitNowMs : Date.now();
 
     // [Antigravity-Comment] bot_02 수급 streak 주입 (국내 종목만, DB/메모리 캐시만 읽음 — API 호출 없음)
     // - 데이터가 없으면 필드를 채우지 않아 quant_algorithms가 진입을 차단한다 (추정 금지).
@@ -537,7 +516,7 @@ export class MarketService {
         low: resolvedLow,
         askPrice1: pInfo?.askPrice1 ?? null,
         bidPrice1: pInfo?.bidPrice1 ?? null,
-        fetchedAt: pInfo?.fetchedAt || new Date().toISOString(),
+        fetchedAt: pInfo?.fetchedAt ?? null,
         lastBarDate,
         volume: resolvedVolume,
         sessionProgress,
