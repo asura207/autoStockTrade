@@ -440,7 +440,7 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
     return {
       ...safeStock,
       isSyntheticCandles: Boolean(safeStock.isSyntheticCandles),
-      isVwapApproximate: !hasExplicitVwapEarly,
+      isVwapApproximate: safeStock.isVwapApproximate === true || !hasExplicitVwapEarly,
       candleCount: validInputCandles.length,
       missingIndicators: missing,
       hasInsufficientData: true,
@@ -504,8 +504,7 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
   });
 
   const closes = candleList.map((c) => c.close);
-  const highs = candleList.map((c) => c.high);
-  const lows = candleList.map((c) => c.low);
+
   const volumes = candleList.map((c) => c.volume);
   const effectivePrice = price > 0 ? price : closes[closes.length - 1];
 
@@ -528,22 +527,12 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
 
   // 직전 캔들의 볼린저 밴드 vs 켈트너 채널 비교 (Squeeze 판정)
   const prevCloses = closes.slice(0, -1);
-  const prevMa20 = calcSMA(prevCloses, 20);
-  const prevStd20 = calcStdDev(prevCloses, 20, prevMa20);
-  const prevBbUpper = prevMa20 + prevStd20 * 2.0;
-  const prevBbLower = prevMa20 - prevStd20 * 2.0;
 
   // 2) ATR(10), ADX(14) 및 켈트너 채널(EMA20 ± 1.5*ATR) 계산
   const { atr, adx, plusDI, minusDI } = calcATRAndADX(candleList, 10, 14);
-  const prevAtr = candleList.length > 2 ? calcATRAndADX(candleList.slice(0, -1), 10, 14).atr : atr;
   const kcUpper = ema20 + atr * 1.5;
   const kcLower = ema20 - atr * 1.5;
-  const prevEma20 = calcEMA(prevCloses, 20);
-  const prevKcUpper = prevEma20 + prevAtr * 1.5;
-  const prevKcLower = prevEma20 - prevAtr * 1.5;
-
-  // 직전 봉에서 볼린저 밴드가 켈트너 채널 내부에 수축(Squeeze)되어 있었는지 여부 (±0.5% 허용 오차)
-  const wasSqueezed = prevBbUpper <= prevKcUpper * 1.005 && prevBbLower >= prevKcLower * 0.995;
+  const wasSqueezed = previousSqueeze(candleList);
 
   // 3) 모멘텀/오실레이터 지표 (RSI, MACD, Stoch-RSI)
   const rsi14 = calcWilderRSI(closes, 14);
@@ -552,21 +541,8 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
   const stochRsi = calcStochRSI(closes, 14, 14, 3, 3);
 
   // 일목균형표 (9, 26, 52)
-  const high9 = Math.max(...highs.slice(-9));
-  const low9 = Math.min(...lows.slice(-9));
-  const tenkan = (high9 + low9) / 2;
+  const { tenkan, kijun, senkouSpanA, senkouSpanB, cloudTop, cloudBottom } = ichimokuCloud(candleList);
 
-  const high26 = Math.max(...highs.slice(-26));
-  const low26 = Math.min(...lows.slice(-26));
-  const kijun = (high26 + low26) / 2;
-
-  const spanPeriod = Math.min(52, highs.length);
-  const high52 = Math.max(...highs.slice(-spanPeriod));
-  const low52 = Math.min(...lows.slice(-spanPeriod));
-  const senkouSpanA = (tenkan + kijun) / 2;
-  const senkouSpanB = (high52 + low52) / 2;
-  const cloudTop = Math.max(senkouSpanA, senkouSpanB);
-  const cloudBottom = Math.min(senkouSpanA, senkouSpanB);
 
   // 거래량 비율(장중 경과시간 RVOL 보정 포함) 및 당일 VWAP 근사 (일봉 10일 평균 왜곡 대신 당일 고·저·종가 대표가 기반)
   const avgVol20 = Math.max(1, calcSMA(volumes.slice(0, -1), Math.min(20, Math.max(1, volumes.length - 1))));
@@ -587,7 +563,7 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
   // isVwapApproximate=true로 표시해, VWAP 핵심 봇이 이를 진짜 VWAP로 착각하지 않게 한다.
   const hasExplicitVwap = safeStock.vwap !== undefined && safeStock.vwap !== null && Number.isFinite(Number(safeStock.vwap)) && Number(safeStock.vwap) > 0;
   const vwap = hasExplicitVwap ? safeFinite(safeStock.vwap, todayTypicalPrice || effectivePrice) : (todayTypicalPrice || effectivePrice);
-  const isVwapApproximate = !hasExplicitVwap;
+  const isVwapApproximate = safeStock.isVwapApproximate === true || !hasExplicitVwap;
 
   // 전일 변동폭(변동성 돌파 기준), SuperTrend 상단 기준선, 20일 수익률 및 ATR% 산출
   const prevCandle = candleList[candleList.length - 2] || candleList[candleList.length - 1] || {};
@@ -666,4 +642,34 @@ export function enrichStockWithIndicators(stock = {}, candles = []) {
     prev_range: Number.isFinite(existingPrevRange) && existingPrevRange > 0 ? existingPrevRange : prevRange,
     ret20d
   };
+}
+
+
+// 기간보다 짧은 표본으로 선행스팬을 만들지 않는다.
+export function ichimokuCloud(bars, conversion = 9, base = 26, span = 52) {
+  const midpoint = period => {
+    if (bars.length < period) return NaN;
+    const window = bars.slice(-period);
+    if (!window.every(c => c?.low > 0 && Number(c.high) >= Number(c.low))) return NaN;
+    return (Math.max(...window.map(c => c.high)) + Math.min(...window.map(c => c.low))) / 2;
+  };
+  const tenkan = midpoint(conversion);
+  const kijun = midpoint(base);
+  const senkouSpanA = (tenkan + kijun) / 2;
+  const senkouSpanB = midpoint(span);
+  return { tenkan, kijun, senkouSpanA, senkouSpanB,
+    cloudTop: Math.max(senkouSpanA, senkouSpanB), cloudBottom: Math.min(senkouSpanA, senkouSpanB) };
+}
+
+// 현재 봉을 제외한 동일 시점의 BB(20, 2σ)와 KC를 비교한다.
+export function previousSqueeze(bars, period = 20, mult = 1.5) {
+  if (!bars || bars.length <= Math.max(period, 20)) return null;
+  const previous = bars.slice(0, -1);
+  if (!previous.every(c => c?.low > 0 && Number(c.high) >= Number(c.low) && c.close > 0)) return null;
+  const closes = previous.map(c => Number(c.close));
+  const mean = calcSMA(closes, 20);
+  const width = calcStdDev(closes, 20, mean) * 2;
+  const ema = calcEMA(closes, period);
+  const range = calcATRAndADX(previous, 10, 14).atr * mult;
+  return mean + width <= (ema + range) * 1.005 && mean - width >= (ema - range) * 0.995;
 }

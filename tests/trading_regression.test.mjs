@@ -204,7 +204,7 @@ test('2. Strategy Entry-Exit Symmetry: VOL_BREAK 장마감 차단, JACK_KELLOGG 
   const jkProfitHold = evaluatePureQuantExit(
     bot11,
     maturePos,
-    { ...baseQuote, current_price: 69300, vwap: 70000, open: 69800 },
+    { ...baseQuote, current_price: 69300, isVwapApproximate: false, vwap: 70000, open: 69800 },
     { fastCycleEnabled: false, nowMs }
   );
   assert.equal(jkProfitHold.shouldExit, false);
@@ -215,7 +215,7 @@ test('2. Strategy Entry-Exit Symmetry: VOL_BREAK 장마감 차단, JACK_KELLOGG 
   const jkLossCut = evaluatePureQuantExit(
     bot11,
     { ...maturePos, avg_buy_price: 70000, created_at: new Date(nowMs - 660000).toISOString() },
-    { ...baseQuote, current_price: 69300, vwap: 70000, open: 69800 },
+    { ...baseQuote, current_price: 69300, isVwapApproximate: false, vwap: 70000, open: 69800 },
     { fastCycleEnabled: false, nowMs }
   );
   assert.equal(jkLossCut.shouldExit, true);

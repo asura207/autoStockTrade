@@ -168,7 +168,7 @@ const bot11 = bots.find((b) => b.bot_id === 'bot_11_jack_kellogg_vwap');
 const jkExit = evaluatePureQuantExit(
   bot11,
   { ...samplePos, avg_buy_price: 70000, highest_price: 70200 },
-  { ...enrichedStock, current_price: 69300, vwap: 70000, open: 69800 },
+  { ...enrichedStock, current_price: 69300, isVwapApproximate: false, vwap: 70000, open: 69800 },
   { fastCycleEnabled: false }
 );
 assert.equal(jkExit.shouldExit, true);

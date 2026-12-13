@@ -14,6 +14,8 @@
 
 import { getEstimatedRoundTripCostPct, isUsSymbol } from './trade_ledger.mjs';
 import {
+  ichimokuCloud,
+  previousSqueeze,
   calcSMA,
   calcEMA,
   calcStdDev,
@@ -142,8 +144,6 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
 
   const candles = Array.isArray(stock.candles) && stock.candles.length >= 20 ? stock.candles : null;
   const closes = candles ? candles.map((c) => Number(c.close)).filter((v) => Number.isFinite(v) && v > 0) : null;
-  const highs = candles ? candles.map((c) => Number(c.high)).filter((v) => Number.isFinite(v) && v > 0) : null;
-  const lows = candles ? candles.map((c) => Number(c.low)).filter((v) => Number.isFinite(v) && v > 0) : null;
 
   const ma5 = stock.ma5 !== undefined && stock.ma5 !== null ? finiteOr(stock.ma5, NaN) : NaN;
   const ma20 = stock.ma20 !== undefined && stock.ma20 !== null ? finiteOr(stock.ma20, NaN) : NaN;
@@ -266,7 +266,7 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       // 돌파 목표가 = 당일 시가 + (전일 고저 변동폭 × K 계수)
       const targetPrice = openPrice + prevRange * kFactor;
       const isBreakout = price >= targetPrice && price > openPrice;
-      const hasVolume = volumeRatio >= volSurge * 0.85;
+      const hasVolume = volumeRatio >= volSurge;
       const triggered = !isClosingCutoff && isBreakout && hasVolume && rsi < 80;
       const breakoutPct = targetPrice > 0 ? ((price - targetPrice) / targetPrice) * 100 : 0;
       return {
@@ -274,7 +274,8 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
         score: triggered ? Math.min(98, Math.round(84 + volumeRatio * 3 + breakoutPct * 2)) : 20,
         reason: isClosingCutoff
           ? `[VOL-BREAK] 국내장 마감 임박(${hhmm} KST) 신규 돌파 진입 차단`
-          : `[VOL-BREAK] 목표가(${Math.round(targetPrice).toLocaleString()}원, K=${kFactor}) 돌파 & 거래량 ${(volumeRatio * 100).toFixed(0)}%`
+          : !triggered ? `[VOL-BREAK] 진입 조건 미충족 (거래량 ${volumeRatio}배, 기준 ${volSurge}배)`
+          : `[VOL-BREAK] 목표가(${Math.round(targetPrice).toLocaleString()}원, K=${kFactor}) 돌파 & 거래량 ${volumeRatio}배 ≥ ${volSurge}배`
       };
     }
 
@@ -320,7 +321,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(97, Math.round(83 + retLookback * 0.8 + instStreak * 2)) : 20,
-        reason: `[INST-DUAL] ${lookbackDays}일 모멘텀(+${retLookback.toFixed(1)}%) & 외인·기관 수급(${instStreak}일) + 정배열`
+        reason: triggered
+          ? `[INST-DUAL] ${lookbackDays}일 모멘텀(+${retLookback.toFixed(1)}%) & 외인·기관 수급(${instStreak}일) + 정배열`
+          : `[INST-DUAL] 진입 조건 미충족`
       };
     }
 
@@ -363,7 +366,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(96, Math.round(88 + Math.max(0, rsiLow - rsi) * 0.8)) : 15,
-        reason: `[BB-RSI] 볼린저 하단(${Math.round(bbLower).toLocaleString()}원, ${bbPeriod}일/${bbStd}σ) 복귀 & RSI(${rsi.toFixed(1)}) 과매도 반등`
+        reason: triggered
+          ? `[BB-RSI] 볼린저 하단(${Math.round(bbLower).toLocaleString()}원, ${bbPeriod}일/${bbStd}σ) 복귀 & RSI(${rsi.toFixed(1)}) 과매도 반등`
+          : `[BB-RSI] 진입 조건 미충족`
       };
     }
 
@@ -391,12 +396,14 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       }
       // MACD선이 0선과 시그널선 위에서 히스토그램 양전환 또는 20% 이상 가속 확장 시 골든크로스 인정
       const isGoldenCross = macdLine > 0 && macdLine > signalLine && hist > 0 && (prevHist <= 0 || hist > prevHist * 1.2);
-      const isVolumeSurge = volumeRatio >= volMult * 0.8;
+      const isVolumeSurge = volumeRatio >= volMult;
       const triggered = isGoldenCross && isVolumeSurge && price > ma20 && rsi < 82;
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(98, Math.round(84 + volumeRatio * 3.2)) : 20,
-        reason: `[MACD-SURGE] MACD(${fastP},${slowP},${sigP}) 상향돌파(Hist +${hist.toFixed(2)}) & 거래량 ${(volumeRatio * 100).toFixed(0)}% 폭발`
+        reason: triggered
+          ? `[MACD-SURGE] MACD(${fastP},${slowP},${sigP}) 상승(Hist +${hist.toFixed(2)}) & 거래량 ${volumeRatio}배 ≥ ${volMult}배`
+          : `[MACD-SURGE] 진입 조건 미충족 (거래량 ${volumeRatio}배, 기준 ${volMult}배)`
       };
     }
 
@@ -434,7 +441,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(97, Math.round(82 + Math.max(0, effectiveAdx - minAdx) * 0.7 + changePct * 1.5)) : 20,
-        reason: `[SUPER-ATR] SuperTrend(${Math.round(supertrendUpper).toLocaleString()}원, ATR${atrPeriod}×${mult}) 돌파 & ADX(${effectiveAdx.toFixed(1)}≥${minAdx}) 강세`
+        reason: triggered
+          ? `[SUPER-ATR] SuperTrend(${Math.round(supertrendUpper).toLocaleString()}원, ATR${atrPeriod}×${mult}) 돌파 & ADX(${effectiveAdx.toFixed(1)}≥${minAdx}) 강세`
+          : `[SUPER-ATR] 진입 조건 미충족`
       };
     }
 
@@ -457,7 +466,7 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       }
       const disparity = envMa > 0 ? ((price - envMa) / envMa) * 100 : 0;
       const lowDisparity = envMa > 0 ? ((low - envMa) / envMa) * 100 : 0;
-      const isDeepDip = disparity <= envPct * 0.70 || lowDisparity <= envPct * 0.85;
+      const isDeepDip = lowDisparity <= envPct;
       // FIX: 반등은 저점 대비 +0.8% 이상 아랫꼬리일 때만 인정한다.
       // 예전 OR 조건은 "저가보다 살짝 높고 양봉"이면 됐어서, -6% 빠진 상태에서도
       // 저가에서 0.01%만 올라도 진입했다. 음봉 아랫꼬리 반등(기존 테스트 의도)은
@@ -467,7 +476,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(96, Math.round(85 + Math.abs(disparity) * 1.5)) : 15,
-        reason: `[ENV-SNIPER] ${maPeriod}일선 이격도(${disparity.toFixed(2)}%) 엔벨로프 하단(${envPct}%) 터치 후 틱 반등`
+        reason: triggered
+          ? `[ENV-SNIPER] ${maPeriod}일선 이격도(${disparity.toFixed(2)}%) 엔벨로프 하단(${envPct}%, 저가 ${lowDisparity.toFixed(2)}%) 터치 후 틱 반등`
+          : `[ENV-SNIPER] 진입 조건 미충족`
       };
     }
 
@@ -480,50 +491,30 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       const maxChasePct = finiteOr(cfg.max_cloud_chase_pct, 3.5);
       // FIX: 전환선·기준선·구름대가 없으면 20일선 등으로 추정하지 않는다. 없으면 차단한다.
       // 커스텀 기간일 때는 캔들로 재계산하므로 그 경로는 아래에서 처리한다.
-      const hasCustomIchimoku = (tenkanP !== 9 || kijunP !== 26 || senkouP !== 52);
-      if (!hasCustomIchimoku) {
-        if (stock.tenkan === undefined || stock.kijun === undefined || stock.cloudTop === undefined) {
-          return { shouldBuy: false, score: 0, reason: '[ICHIMOKU] 일목균형표 데이터 없음 진입 차단' };
-        }
+      const required = Math.max(tenkanP, kijunP, senkouP) + 1;
+      if (!candles || candles.length < required) {
+        return { shouldBuy: false, score: 0, reason: `[ICHIMOKU] 직전 구름대 비교에 ${required}봉 필요` };
       }
-      let tenkan = finiteOr(stock.tenkan, NaN);
-      let kijun = finiteOr(stock.kijun, NaN);
-      let cloudTop = finiteOr(stock.cloudTop, NaN);
-      // 커스텀 기간일 때는 아래에서 재계산한 SpanA/B로 양운을 판정한다.
-      // 기본 기간 enrich의 SpanA/B는 커스텀 기간과 맞지 않아 그대로 쓰면 오판한다.
-      let customSpanA = NaN;
-      let customSpanB = NaN;
-      if (hasCustomIchimoku && highs && lows && highs.length >= 2) {
-        const hT = Math.max(...highs.slice(-Math.min(tenkanP, highs.length)));
-        const lT = Math.min(...lows.slice(-Math.min(tenkanP, lows.length)));
-        tenkan = (hT + lT) / 2;
-        const hK = Math.max(...highs.slice(-Math.min(kijunP, highs.length)));
-        const lK = Math.min(...lows.slice(-Math.min(kijunP, lows.length)));
-        kijun = (hK + lK) / 2;
-        const hS = Math.max(...highs.slice(-Math.min(senkouP, highs.length)));
-        const lS = Math.min(...lows.slice(-Math.min(senkouP, lows.length)));
-        customSpanA = (tenkan + kijun) / 2;
-        customSpanB = (hS + lS) / 2;
-        cloudTop = Math.max(customSpanA, customSpanB);
+      const { tenkan, kijun, cloudTop, senkouSpanA: spanA, senkouSpanB: spanB } =
+        ichimokuCloud(candles, tenkanP, kijunP, senkouP);
+      const previousTop = ichimokuCloud(candles.slice(0, -1), tenkanP, kijunP, senkouP).cloudTop;
+      const previousClose = Number(candles.at(-2)?.close);
+      if (!(previousClose > 0 && previousClose <= previousTop && Number.isFinite(cloudTop))) {
+        return { shouldBuy: false, score: 0, reason: '[ICHIMOKU] 직전 종가의 구름대 상단 이하 조건 미충족' };
       }
-      if (!Number.isFinite(tenkan) || !Number.isFinite(kijun) || !Number.isFinite(cloudTop)) {
-        return { shouldBuy: false, score: 0, reason: '[ICHIMOKU] 일목균형표 데이터 없음 진입 차단' };
-      }
-      // FIX: 선행스팬 A/B가 있으면 양운인지 확인한다. 음운(SpanA < SpanB) 위로
-      // 올라온 것만으로는 중기 추세 돌파로 보지 않는다.
-      const spanA = Number.isFinite(customSpanA) ? customSpanA : finiteOr(stock.senkouSpanA, NaN);
-      const spanB = Number.isFinite(customSpanB) ? customSpanB : finiteOr(stock.senkouSpanB, NaN);
-      if (Number.isFinite(spanA) && Number.isFinite(spanB) && spanA < spanB) {
+      if (spanA < spanB) {
         return { shouldBuy: false, score: 0, reason: '[ICHIMOKU] 음운 구름대 진입 차단' };
       }
       const isTKCross = tenkan >= kijun;
-      // 시가가 구름대 상단 과열권(+3.5% 이내) 아래에서 출발해 현재가가 구름대 위로 안착하고 음봉 밀림이 없는 경우 포착
+      // 시가가 구름대 상단 과열권(설정 추격 한도 이내) 아래에서 출발해 현재가가 구름대 위로 안착하고 음봉 밀림이 없는 경우 포착
       const isAboveCloud = price > cloudTop && openPrice <= cloudTop * (1 + maxChasePct / 100) && price >= openPrice * 0.995;
       const triggered = isTKCross && isAboveCloud && volumeRatio >= minVolRatio && rsi < 80;
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(95, Math.round(84 + volumeRatio * 2.5 + changePct * 1.5)) : 20,
-        reason: `[ICHIMOKU] 전환선(${Math.round(tenkan).toLocaleString()}원)≥기준선 호전 & 구름대 상단(${Math.round(cloudTop).toLocaleString()}원) 돌파`
+        reason: triggered
+          ? `[ICHIMOKU] 전환선(${Math.round(tenkan).toLocaleString()}원)≥기준선(${kijun}원) & 직전 종가 ${previousClose}원 ≤ 직전 상단 ${previousTop}원, 구름대 상단(${Math.round(cloudTop).toLocaleString()}원) 돌파`
+          : `[ICHIMOKU] 진입 조건 미충족`
       };
     }
 
@@ -566,16 +557,14 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(96, Math.round(86 + (30 - stochK) * 0.5 + volumeRatio * 2)) : 20,
-        reason: `[VWAP-SCALP] VWAP(${Math.round(vwap).toLocaleString()}원) 상단 지지 & Stoch-RSI(%K ${stochK.toFixed(1)}) 골든크로스`
+        reason: triggered
+          ? `[VWAP-SCALP] VWAP(${Math.round(vwap).toLocaleString()}원) 상단 지지 & Stoch-RSI(%K ${stochK.toFixed(1)}) 골든크로스`
+          : `[VWAP-SCALP] 진입 조건 미충족`
       };
     }
 
     // 9. 켈트너 채널 스퀴즈 폭발 (KELTNER #9)
     case 'KELTNER_SQUEEZE': {
-      // FIX: 스퀴즈 여부와 MACD 히스토그램이 없으면 기본값(true/1)으로 통과시키지 않는다. 없으면 차단한다.
-      if (stock.wasSqueezed === undefined || stock.wasSqueezed === null) {
-        return { shouldBuy: false, score: 0, reason: '[KELTNER] 스퀴즈 판정 데이터 없음 진입 차단' };
-      }
       const hist = finiteOr(stock.macdHistogram, NaN);
       if (!Number.isFinite(hist)) {
         return { shouldBuy: false, score: 0, reason: '[KELTNER] MACD 히스토그램 데이터 없음 진입 차단' };
@@ -583,14 +572,6 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       const emaPeriod = Math.max(3, Math.floor(finiteOr(cfg.ema_period, 20)));
       const atrMult = finiteOr(cfg.atr_mult, 1.5);
       const minVolRatio = finiteOr(cfg.min_vol_ratio, 1.15);
-      const useCustomKc = emaPeriod !== 20 || (cfg.atr_mult !== undefined && atrMult !== 1.5) || !stock.kcUpper;
-      const kcEma = (emaPeriod !== 20 && closes && closes.length >= 3) ? calcEMA(closes, emaPeriod) : ema20;
-      if (useCustomKc && (!(kcEma > 0) || !(atr > 0))) {
-        return { shouldBuy: false, score: 0, reason: '[KELTNER] EMA/ATR 데이터 부족' };
-      }
-      const kcUpper = useCustomKc
-        ? (kcEma + atr * atrMult)
-        : finiteOr(stock.kcUpper, kcEma + atr * atrMult);
       // FIX: 볼린저 상단이 없으면 MA20+ATR*1.6으로 추정하지 않는다. 캔들로 계산하거나 차단한다.
       let bbUpper;
       const explicitBbUpper = finiteOr(stock.bbUpper, NaN);
@@ -602,15 +583,26 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       } else {
         return { shouldBuy: false, score: 0, reason: '[KELTNER] 볼린저 상단 데이터 없음 진입 차단' };
       }
-      const wasSqueezed = Boolean(stock.wasSqueezed);
+
 
       // 직전 봉 스퀴즈 응축 상태에서 켈트너·볼린저 상단을 양(+)의 MACD 모멘텀과 함께 동시 돌파
+      const wasSqueezed = previousSqueeze(candles, emaPeriod, atrMult);
+      if (wasSqueezed === null) {
+        return { shouldBuy: false, score: 0, reason: '[KELTNER] 직전 스퀴즈 계산용 캔들 부족' };
+      }
+      const kcEma = emaPeriod === 20 ? ema20 : calcEMA(closes, emaPeriod);
+      if (!(kcEma > 0 && atr > 0 && atrMult > 0)) {
+        return { shouldBuy: false, score: 0, reason: '[KELTNER] EMA/ATR 데이터 부족' };
+      }
+      const kcUpper = kcEma + atr * atrMult;
       const isBreakout = price > kcUpper && price >= bbUpper * 0.998;
       const triggered = wasSqueezed && isBreakout && hist > 0 && volumeRatio >= minVolRatio && rsi < 82;
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(98, Math.round(87 + volumeRatio * 2.5 + changePct * 1.5)) : 20,
-        reason: `[KELTNER] 볼린저-켈트너 스퀴즈 응축 후 상단(${Math.round(kcUpper).toLocaleString()}원, EMA${emaPeriod}/${atrMult}ATR) 폭발 돌파`
+        reason: triggered
+          ? `[KELTNER] 볼린저-켈트너 스퀴즈 응축 후 상단(${Math.round(kcUpper).toLocaleString()}원, EMA${emaPeriod}/${atrMult}ATR) 폭발 돌파`
+          : `[KELTNER] 진입 조건 미충족`
       };
     }
 
@@ -646,11 +638,13 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       return {
         shouldBuy: triggered,
         score: Number(score.toFixed(1)),
-        reason: `[KELLOGG-VWAP] VWAP(${Math.round(vwap).toLocaleString()}원)·시가 지지 + 거래량 ${(volumeRatio * 100).toFixed(0)}% 고점 돌파`
+        reason: triggered
+          ? `[KELLOGG-VWAP] VWAP(${Math.round(vwap).toLocaleString()}원)·시가 지지 + 거래량 ${(volumeRatio * 100).toFixed(0)}% 고점 이격 ${distFromHighPct.toFixed(2)}%`
+          : `[KELLOGG-VWAP] 진입 조건 미충족`
       };
     }
 
-    // 10. 20/60일 정배열 눌림목 스윙 (PULLBACK #10)
+    // 10. 5/20/60일 정배열 눌림목 스윙 (PULLBACK #10)
     case 'MA_PULLBACK': {
       const fastMaP = Math.max(3, Math.floor(finiteOr(cfg.fast_ma, 20)));
       const slowMaP = Math.max(5, Math.floor(finiteOr(cfg.slow_ma, 60)));
@@ -683,7 +677,7 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
           return { shouldBuy: false, score: 0, reason: '[PULLBACK] 60일선 데이터 없음 진입 차단' };
         }
       }
-      const isAligned = fastMa > slowMa && ma5 >= slowMa;
+      const isAligned = ma5 > fastMa && fastMa > slowMa;
       const distFromMaPct = fastMa > 0 ? ((price - fastMa) / fastMa) * 100 : 0;
       // 단기 이평선 부근(-tolerance% ~ +tolerance*1.5%)까지 눌렸다가 양봉으로 지지 반등
       const isPullbackZone = distFromMaPct >= -tolerance && distFromMaPct <= tolerance * 1.5;
@@ -693,7 +687,9 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
       return {
         shouldBuy: triggered,
         score: triggered ? Math.min(95, Math.round(86 + (tolerance * 1.5 - Math.abs(distFromMaPct)) * 5)) : 20,
-        reason: `[PULLBACK] ${fastMaP}/${slowMaP}일 정배열 + ${fastMaP}일선(이격 ${distFromMaPct.toFixed(2)}%) 눌림목 지지 반등`
+        reason: triggered
+          ? `[PULLBACK] 5/${fastMaP}/${slowMaP}일 정배열 + ${fastMaP}일선(이격 ${distFromMaPct.toFixed(2)}%) 눌림목 지지 반등`
+          : `[PULLBACK] 진입 조건 미충족`
       };
     }
 
@@ -829,8 +825,8 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
 
   // 4) 전략별 고유 기술적 청산(Technical Exit) 규칙 (최소 보유시간 및 세후 순익 여유 검증)
   const ma5 = Number(quote.ma5 || curPrice);
-  const ma20 = Number(quote.ma20 || curPrice);
-  const vwap = Number(quote.vwap || curPrice);
+  const ma20 = Number(quote.ma20 || NaN);
+  const vwap = Number(quote.vwap);
   const openPrice = Number(quote.open || curPrice);
   const rsi = Number(quote.rsi14 ?? 50);
 
@@ -865,7 +861,7 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
         // 진입 후 10분 미만 초기 변동성 구간에서는 -1.2% 이하 실질 급락일 때만 발동
         const vwapBuffer = Number(cfg.vwap_stop_buffer ?? 0.995);
         const passedHoldGrace = !Number.isFinite(heldSec) || heldSec >= 600 || rawProfitPct <= -1.2;
-        if (passedHoldGrace && rawProfitPct <= -0.8 && curPrice < avgBuyPrice && curPrice < vwap * vwapBuffer && curPrice < openPrice) {
+        if (!quote.isVwapApproximate && Number.isFinite(vwap) && passedHoldGrace && rawProfitPct <= -0.8 && curPrice < avgBuyPrice && curPrice < vwap * vwapBuffer && curPrice < openPrice) {
           const reason = `[잭켈로그 칼손절] VWAP 및 당일 시가 핵심 지지선 동시 이탈 (수익률 ${rawProfitPct.toFixed(2)}%)`;
           return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
         }
@@ -876,7 +872,10 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
       case 'ENVELOPE_REVERSAL': {
         // 역추세 평균회귀 전략은 20일 중심선 회복 및 세후 +0.7% 이상 확보 시 청산
         if (netProfitPct >= 0.7 && (curPrice >= ma20 || rsi >= 68)) {
-          const reason = `[평균회귀완료] 20일 중심선(${Math.round(ma20).toLocaleString()}원) 회복 청산 (+${netProfitPct.toFixed(2)}% net)`;
+          const condition = curPrice >= ma20
+            ? `20일 중심선(${Math.round(ma20).toLocaleString()}원) 회복`
+            : `RSI ${rsi.toFixed(1)} ≥ 68`;
+          const reason = `[평균회귀완료] ${condition} 청산 (+${netProfitPct.toFixed(2)}% net)`;
           return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
         }
         break;
@@ -896,7 +895,7 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
         const tenkan = Number(quote.tenkan || curPrice);
         const kijun = Number(quote.kijun || curPrice);
         if (netProfitPct >= 0.6 && tenkan < kijun && curPrice < kijun) {
-          const reason = `[일목기준선이탈] 전환선 역전 및 기준선 하향 이탈 청산 (+${netProfitPct.toFixed(2)}% net)`;
+          const reason = `[일목기준선이탈] 전환선과 현재가가 기준선 미만 청산 (+${netProfitPct.toFixed(2)}% net)`;
           return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
         }
         break;
@@ -907,7 +906,7 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
         const stochD = Number(quote.stochD ?? 50);
         const vwapPrice = Number(quote.vwap || 0);
         if (netProfitPct >= 0.6 && stochK >= 80 && stochK < stochD) {
-          const reason = `[스캘핑과열청산] Stoch-RSI 과매수 데드크로스 익절 (+${netProfitPct.toFixed(2)}% net)`;
+          const reason = `[스캘핑과열청산] Stoch-RSI 과매수 K(${stochK}) < D(${stochD}) 익절 (+${netProfitPct.toFixed(2)}% net)`;
           return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
         }
         if (vwapPrice > 0 && !quote.isVwapApproximate && curPrice < vwapPrice * 0.995) {
@@ -930,7 +929,7 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
         const ema20 = Number(quote.ema20 || 0);
         const hist = quote.macdHistogram !== undefined ? Number(quote.macdHistogram) : 0;
         if (ema20 > 0 && quote.macdHistogram !== undefined && netProfitPct >= 0.8 && curPrice < ema20 && hist < 0) {
-          const reason = `[켈트너 모멘텀종료] 20EMA 하향 및 MACD 음전환 익절 (+${netProfitPct.toFixed(2)}% net)`;
+          const reason = `[켈트너 모멘텀종료] 20EMA 하회 및 MACD 히스토그램 음수 익절 (+${netProfitPct.toFixed(2)}% net)`;
           return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
         }
         break;
@@ -938,7 +937,7 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
 
       case 'MA_PULLBACK': {
         if (quote.ma5 > 0 && quote.ma20 > 0 && netProfitPct >= 0.8 && curPrice < ma20 * 0.992 && Number(quote.ma5) < ma20) {
-          const reason = `[눌림목 추세이탈] 5·20일선 데드크로스 및 지지 이탈 익절 (+${netProfitPct.toFixed(2)}% net)`;
+          const reason = `[눌림목 추세이탈] 5일선 < 20일선 및 지지 이탈 익절 (+${netProfitPct.toFixed(2)}% net)`;
           return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
         }
         break;

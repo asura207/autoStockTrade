@@ -521,6 +521,7 @@ export class MarketService {
         volume: resolvedVolume,
         sessionProgress,
         ...(trackedVwap !== undefined ? { vwap: trackedVwap } : {}),
+        isVwapApproximate: pInfo?.isVwapApproximate === true,
         currentPriceUsd: pInfo?.currentPriceUsd,
         exchangeRate: usdRate,
         candles,
