@@ -67,11 +67,11 @@ for (const bot of bots) {
 const bot01 = bots.find((b) => b.bot_id === 'bot_01_volatility_breakout');
 const sigLoose = evaluatePureQuantAlgorithm(
   { ...bot01, config_json: JSON.stringify({ k_factor: 0.1, vol_surge_ratio: 0.5 }) },
-  { ...enrichedStock, current_price: 75500, open: 74000, prev_range: 1000, volume_ratio: 2.5, rsi14: 60 }
+  { ...enrichedStock, hhmm: 1030, current_price: 75500, open: 74000, prev_range: 1000, volume_ratio: 2.5, rsi14: 60 }
 );
 const sigStrict = evaluatePureQuantAlgorithm(
   { ...bot01, config_json: JSON.stringify({ k_factor: 5.0, vol_surge_ratio: 10.0 }) },
-  { ...enrichedStock, current_price: 75500, open: 74000, prev_range: 1000, volume_ratio: 2.5, rsi14: 60 }
+  { ...enrichedStock, hhmm: 1030, current_price: 75500, open: 74000, prev_range: 1000, volume_ratio: 2.5, rsi14: 60 }
 );
 assert.equal(sigLoose.shouldBuy, true, '완화된 config_json에서는 진입 시그널이 발생해야 합니다.');
 assert.equal(sigStrict.shouldBuy, false, '강화된 config_json에서는 진입 시그널이 차단되어야 합니다.');

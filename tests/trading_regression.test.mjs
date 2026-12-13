@@ -1141,6 +1141,7 @@ test('12. 실전 봇 대기 상태(real_status_msg) 실시간 갱신: 레짐 방
     db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('purchase_priority', '[\"KR_UNIT\"]')").run();
 
     const krBreakoutQuote = {
+      hhmm: 1030, // 국내 정규장 예산 검증이 테스트 실행 시각에 영향받지 않도록 고정
       code: '041510',
       symbol: '041510',
       name: '에스엠',

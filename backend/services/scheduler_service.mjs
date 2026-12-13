@@ -1,3 +1,4 @@
+import { entryLimits, signalBatch } from '../common/strategy_controls.mjs';
 import { virtualSessionOpen, freshQuote } from '../common/quote_safety.mjs';
 import { virtualCooldowns } from '../common/virtual_engine.mjs';
 /**
@@ -27,6 +28,7 @@ import {
   reconcileLocalWithBroker,
 } from "../common/pre_trade_guard.mjs";
 import {
+  parseBotConfig,
   evaluatePureQuantAlgorithm,
   evaluatePureQuantExit,
   calculateDynamicPositionSize,
@@ -623,6 +625,10 @@ export class SchedulerService {
         this.isWeeklyRotating = true;
         try {
           const rotCheck = await checkAndRunWeeklyAutoRotation(candidateQuotes, (rotRes) => {
+            if (rotRes.skippedNoQualifiedWinner) {
+              NotificationService.broadcast(rotRes.message).catch(() => {});
+              return;
+            }
             const summaryLines = (rotRes.winners || [])
               .map((w) => `• [${w.strategy_family}] ${w.nickname || w.name}: 주간 ${w.weekly_return_pct >= 0 ? '+' : ''}${w.weekly_return_pct}% (비중 ${w.ratio}%)`)
               .join('\n');
@@ -831,15 +837,29 @@ export class SchedulerService {
 
       const heldCodes = db.prepare("SELECT stock_code FROM bot_positions WHERE bot_id = ? AND trade_mode = 'VIRTUAL' AND status = 'OPEN'").all(bot.bot_id).map((p) => p.stock_code);
       const cooling = virtualCooldowns(db, bot.bot_id, nowMs, cooldownSettings);
+      const signals = signalBatch(db, bot, 'VIRTUAL', nowMs);
+      const limits = entryLimits(db, bot.bot_id, 'VIRTUAL', nowMs, {
+        KR: parseBotConfig(bot, 'KR'), US: parseBotConfig(bot, 'US'),
+      });
       const pool = candidateQuotes.filter((c) => {
-        if (!eligible(c, 'BUY', c?.isFractional) || closedThisCycle.has(c.code) || cooling.has(c.code)) return false;
+        if (!eligible(c, 'BUY', c?.isFractional)) return false;
+        if (closedThisCycle.has(c.code) || cooling.has(c.code) || limits.has(c.code)) {
+          signals.add(c, limits.get(c.code) || '재진입 대기');
+          return false;
+        }
         if (!c || c.isMock || c.isSyntheticCandles) return false;
         if (heldCodes.includes(c.code)) return false;
-        if (c.market === 'KR' && (krHalt || krBlacklist.includes(c.code))) return false;
-        if (c.market === 'US' && (usHalt || usBlacklist.includes(c.code))) return false;
+        if (c.market === 'KR' && (krHalt || krBlacklist.includes(c.code))) {
+          signals.add(c, krHalt ? '시장 매수 중지' : '제외 종목');
+          return false;
+        }
+        if (c.market === 'US' && (usHalt || usBlacklist.includes(c.code))) {
+          signals.add(c, usHalt ? '시장 매수 중지' : '제외 종목');
+          return false;
+        }
         return true;
       });
-      if (pool.length === 0) return;
+      if (pool.length === 0) return signals.flush();
 
       let bestStock = null;
       let bestSignal = null;
@@ -848,11 +868,14 @@ export class SchedulerService {
 
       for (const stock of pool) {
         const sig = evaluatePureQuantAlgorithm(bot, stock, { marketBreadth });
+        signals.add(stock, sig.shouldBuy ? 'BUY' : sig.reason);
         if (sig.shouldBuy && (!bestSignal || sig.score > bestSignal.score)) {
           bestStock = stock;
           bestSignal = sig;
         }
       }
+
+      signals.flush();
 
       // 2.1 정밀 전략 검증 모드(fastCycle = false)에서는 무작위 진입을 비활성화하고,
       // 오직 evaluatePureQuantAlgorithm(bot, stock)의 순수 퀀트 수식 시그널로만 매매
@@ -885,6 +908,7 @@ export class SchedulerService {
             requestedBudget: investAmount,
             isFractional: bestStock.isFractional,
             buyReason: bestSignal.reason,
+            strategyEntry: !isFastCycleMode,
           });
 
           db.prepare(`

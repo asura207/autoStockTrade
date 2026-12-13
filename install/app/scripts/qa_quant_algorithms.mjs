@@ -810,6 +810,14 @@ assert.ok(sizeLowAtr > sizeBaseAtr && sizeBaseAtr > sizeHighAtr, `연속형 ATR 
 console.log(`  ✔ [연속형 ATR 변동성 타겟팅] 저변동(ATR 1.5%)=${sizeLowAtr.toLocaleString()}원 > 기준(ATR 2.0%)=${sizeBaseAtr.toLocaleString()}원 > 고변동(ATR 5.0%)=${sizeHighAtr.toLocaleString()}원`);
 
 // 5-4) Walk-Forward 과최적화(Overfitting) 진단 지표 검증
+// 테스트 전용 DB에 일봉을 명시적으로 준비한다. 엔진에서는 임의 캔들을 만들지 않는다.
+const insertBar = db.prepare(`INSERT INTO ohlcv_candles
+  (symbol,timeframe,candle_date,open,high,low,close,volume,updated_at)
+  VALUES ('009999','1d',?,50000,51000,49000,50000,1000000,?)`);
+for (let i = 0; i < 65; i++) {
+  const date = new Date(Date.UTC(2026, 0, i + 1)).toISOString();
+  insertBar.run(date.slice(0, 10), date);
+}
 const wfRes = await virtualEngine.runWalkForwardBacktest({
   botId: 'bot_01_volatility_breakout',
   trainDays: 30,

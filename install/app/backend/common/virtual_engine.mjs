@@ -9,13 +9,13 @@ import { getGuardSettings } from './pre_trade_guard.mjs';
  *     `trade_mode = 'VIRTUAL'` 데이터만 격리 조작하여 실전(`REAL`) 계좌/포지션에 영향을 주지 않도록 설계되어 있습니다.
  * 주요 의존 모듈:
  *   - ./kiwoom_client.mjs: 실시간 시세(getCurrentPrice), 과거 일봉(getDailyCandles), KRX 대표 종목 목록(TOP_KR_STOCKS)
- *   - ./indicator_calculator.mjs: 기술적 지표 계산(enrichStockWithIndicators) 및 합성 캔들 폴백(generateSyntheticCandles)
+ *   - ./indicator_calculator.mjs: 기술적 지표 계산(enrichStockWithIndicators)
  *   - ./quant_algorithms.mjs: 11대 퀀트 전략 진입/청산 평가 및 동적 포지션 사이징
  *   - ./trade_ledger.mjs: 수수료·세금 계산 및 원장/포지션 원자적 개설·종료(openTradeAndPosition, closeTradeAndPosition)
  */
 import { adjustKRXTickSize, TOP_KR_STOCKS } from './kiwoom_client.mjs';
-import { enrichStockWithIndicators, generateSyntheticCandles } from './indicator_calculator.mjs';
-import { evaluatePureQuantAlgorithm, evaluatePureQuantExit, calculateDynamicPositionSize, computeMarketBreadth } from './quant_algorithms.mjs';
+import { enrichStockWithIndicators } from './indicator_calculator.mjs';
+import { parseBotConfig, evaluatePureQuantAlgorithm, evaluatePureQuantExit, calculateDynamicPositionSize, computeMarketBreadth } from './quant_algorithms.mjs';
 import { getInvestorStreakAsOf } from '../services/investor_flow_service.mjs';
 import {
   KR_BROKERAGE_FEE_RATE,
@@ -91,7 +91,7 @@ export class VirtualPaperTradingEngine {
    * @throws {Error} DB 미준비, 봇 미존재, 리스크/블랙리스트 차단, Mock 시세, 예수금/예산 부족, 주문 수량 0일 때 예외 발생
    */
   // 가상 매수 체결 (키움/토스 시세의 매도 1호가 기준)
-  async executeVirtualBuy({ botId, stockCode, stockName, requestedBudget, isFractional: forceFractional, buyReason = null }) {
+  async executeVirtualBuy({ botId, stockCode, stockName, requestedBudget, isFractional: forceFractional, buyReason = null, strategyEntry = false }) {
     const db = this.getDb();
     if (!db) throw new Error('데이터베이스가 준비되지 않았습니다.');
 
@@ -199,7 +199,7 @@ export class VirtualPaperTradingEngine {
         buyFee,
         buyDate: nowIso,
         highestPrice: executionPrice,
-        buyReason: resolvedBuyReason,
+        buyReason: resolvedBuyReason, strategyEntry,
       });
       tradeId = opened.tradeId;
 
@@ -1070,6 +1070,8 @@ export class VirtualPaperTradingEngine {
    * @returns {Object} 수익률, 승률, 손익비, MDD, 샤프 지수, 일별 equityCurve 포함 성과 요약
    */
   _simulateWindow(simBot, stockSeriesMap, startOffset, endOffset, seedCapital = 1000000) {
+    let pending = null;
+    let costs = 0;
     let cash = Number(seedCapital || 1000000);
     let peak = cash;
     let maxDd = 0;
@@ -1084,7 +1086,41 @@ export class VirtualPaperTradingEngine {
     const SLIPPAGE_RATE = 0.0005; // 0.05% 편도 슬리피지 반영
 
     for (let offset = startOffset; offset >= endOffset; offset--) {
-      let refDate = '';
+      const calendar = stockSeriesMap.values().next().value.candles;
+      const refDate = calendar[calendar.length - offset].date;
+      // 전일 종가 신호는 오늘 시가에만 체결한다. 전일 평가금에 미래 시가를 반영하지 않는다.
+      if (pending) {
+        const { enriched, sig, market, breadth } = pending;
+        pending = null;
+        const candCandles = stockSeriesMap.get(enriched.code)?.candles ?? [];
+        const nextCandle = candCandles.at(-offset);
+        const baseEntryPrice = Number(nextCandle.open);
+        const breadthRegimeMult = (breadth !== null && breadth < 0.35) ? 0.5 : 1.0;
+        const orderBudget = calculateDynamicPositionSize(simBot, sig.score, enriched, cash, breadthRegimeMult);
+        const buyPrice = baseEntryPrice * (1 + SLIPPAGE_RATE);
+        const qty = market === 'US'
+          ? parseFloat((orderBudget / buyPrice).toFixed(4))
+          : Math.max(0, Math.floor(orderBudget / buyPrice));
+        const buyAmount = buyPrice * qty;
+        const buyFee = calculateOrderBuyFee(buyAmount, enriched.code, market);
+        if (qty > 0 && cash >= buyAmount + buyFee) {
+          cash -= (buyAmount + buyFee);
+          costs += buyFee + (buyPrice - baseEntryPrice) * qty;
+          openPos = {
+            stockCode: enriched.code,
+            stockName: enriched.name,
+            symbol: enriched.code,
+            qty,
+            avg_buy_price: buyPrice,
+            buy_amount: buyAmount,
+            buy_fee: buyFee,
+            highest_price: buyPrice,
+            entryOffset: offset,
+            created_at: nextCandle.date + 'T00:00:00Z',
+          };
+        }
+      }
+
       if (openPos) {
         const series = stockSeriesMap.get(openPos.stockCode);
         const idx = series.candles.length - offset;
@@ -1092,7 +1128,7 @@ export class VirtualPaperTradingEngine {
           const slice = series.candles.slice(0, idx + 1);
           const curCandle = slice[slice.length - 1];
           const prevCandle = slice[slice.length - 2] || curCandle;
-          refDate = String(curCandle.date || '');
+
           const changePct = prevCandle.close > 0 ? ((curCandle.close - prevCandle.close) / prevCandle.close) * 100 : 0;
           const enriched = enrichStockWithIndicators(
             {
@@ -1115,16 +1151,18 @@ export class VirtualPaperTradingEngine {
             slice
           );
 
-          const exitEval = evaluatePureQuantExit(simBot, openPos, enriched, { fastCycleEnabled: false, adaptiveAtrStop: true });
+          const exitEval = evaluatePureQuantExit(simBot, openPos, enriched, { fastCycleEnabled: false, adaptiveAtrStop: true, dailyReplay: true, nowMs: Date.parse(refDate + 'T06:30:00Z') });
           openPos.highest_price = exitEval.highestPrice;
           openPos.trailing_active = exitEval.trailingActive ? 1 : 0;
           const heldDays = openPos.entryOffset - offset;
 
           // [Antigravity-Comment] 청산 시그널 발생, 검증 구간 종료일 도달, 또는 최대 보유 7거래일 초과 시 매도 청산
-          if (exitEval.shouldExit || offset === endOffset || heldDays >= 7) {
-            const sellPrice = Math.max(1, curCandle.close * (1 - SLIPPAGE_RATE));
+          if (openPos.sellNextOpen || offset === endOffset || heldDays >= 7) {
+            const reference = openPos.sellNextOpen ? curCandle.open : curCandle.close;
+            const sellPrice = reference * (1 - SLIPPAGE_RATE);
             const sellAmount = sellPrice * openPos.qty;
             const { totalSellCosts } = calculateOrderSellCosts(sellAmount, openPos.stockCode, series.stock.market);
+            costs += totalSellCosts + (reference - sellPrice) * openPos.qty;
             const feeAndTax = totalSellCosts + openPos.buy_fee;
             const profitKrw = Math.round(sellAmount - openPos.buy_amount - feeAndTax);
             const retPct = openPos.buy_amount > 0 ? parseFloat(((profitKrw / openPos.buy_amount) * 100).toFixed(2)) : 0;
@@ -1139,7 +1177,7 @@ export class VirtualPaperTradingEngine {
             }
             returns.push(retPct);
             openPos = null;
-          }
+          } else if (exitEval.shouldExit) openPos.sellNextOpen = true;
         }
       }
 
@@ -1150,8 +1188,8 @@ export class VirtualPaperTradingEngine {
           if (idx < 20 || idx >= series.candles.length) continue;
           const slice = series.candles.slice(0, idx + 1);
           const curCandle = slice[slice.length - 1];
-          if (!refDate) refDate = String(curCandle.date || '');
-          if (curCandle.close <= 0 || curCandle.close > cash * 0.95) continue;
+
+          if (curCandle.close <= 0 || (series.stock.market === 'KR' && curCandle.close > cash * 0.95)) continue;
           const prevCandle = slice[slice.length - 2] || curCandle;
           const changePct = prevCandle.close > 0 ? ((curCandle.close - prevCandle.close) / prevCandle.close) * 100 : 0;
           const enriched = enrichStockWithIndicators(
@@ -1182,51 +1220,18 @@ export class VirtualPaperTradingEngine {
         for (const { enriched, market } of dayEnriched) {
           // Walk-Forward 리플레이 날짜(refDate) 기준 수급 streak 주입 (백필 데이터가 있을 때만).
           try {
-            const streakAsOf = getInvestorStreakAsOf(enriched.code, refDate);
+            const streakAsOf = simBot.strategy_type === 'DUAL_MOMENTUM' ? getInvestorStreakAsOf(enriched.code, refDate, { dbOverride: this.getDb() }) : null;
             if (streakAsOf !== null && streakAsOf !== undefined) enriched.inst_net_buy_streak = streakAsOf;
           } catch (e) { /* 수급 조회 실패는 백테스트를 멈추지 않는다 */ }
-          // 일봉 리플레이에서는 장중 틱 VWAP이 없어 Typical Price 근사값을 쓴다.
-          // allowApproximateVwap=true로 명시해 통과시키되, 이 백테스트 결과는
-          // 장중 VWAP 스캘프(bot_08/11) 검증이 아니라는 점을 알아야 한다.
-          const sig = evaluatePureQuantAlgorithm(simBot, enriched, { marketBreadth: dayBreadth, allowApproximateVwap: true });
+          const sig = evaluatePureQuantAlgorithm(simBot, enriched, { marketBreadth: dayBreadth });
           if (sig.shouldBuy && (!bestCandidate || sig.score > bestCandidate.sig.score)) {
             bestCandidate = { enriched, sig, market };
           }
         }
 
-        if (bestCandidate) {
-          const { enriched, sig, market } = bestCandidate;
-          const candCandles = stockSeriesMap.get(enriched.code)?.candles ?? [];
-          const nextIdx = candCandles.length - offset + 1;
-          const nextCandle = nextIdx >= 0 && nextIdx < candCandles.length ? candCandles[nextIdx] : null;
-          const baseEntryPrice = (nextCandle && Number(nextCandle.open) > 0) ? Number(nextCandle.open) : enriched.current_price;
-          const breadthRegimeMult = (dayBreadth !== null && dayBreadth < 0.35) ? 0.5 : 1.0;
-          const orderBudget = calculateDynamicPositionSize(simBot, sig.score, enriched, cash, breadthRegimeMult);
-          const buyPrice = baseEntryPrice * (1 + SLIPPAGE_RATE);
-          const qty = market === 'US'
-            ? parseFloat((orderBudget / buyPrice).toFixed(4))
-            : Math.max(1, Math.floor(orderBudget / buyPrice));
-          const buyAmount = buyPrice * qty;
-          const buyFee = calculateOrderBuyFee(buyAmount, enriched.code, market);
-          if (qty > 0 && cash >= buyAmount + buyFee) {
-            cash -= (buyAmount + buyFee);
-            openPos = {
-              stockCode: enriched.code,
-              stockName: enriched.name,
-              symbol: enriched.code,
-              qty,
-              avg_buy_price: buyPrice,
-              buy_amount: buyAmount,
-              buy_fee: buyFee,
-              highest_price: buyPrice,
-              entryOffset: offset,
-              created_at: new Date(Date.now() - 86400000).toISOString(),
-            };
-          }
-        }
+        if (bestCandidate) pending = { ...bestCandidate, breadth: dayBreadth };
       }
 
-      // 일별 시가 평가 자산 & MDD 기록
       let markEquity = cash;
       if (openPos) {
         const s = stockSeriesMap.get(openPos.stockCode);
@@ -1263,6 +1268,7 @@ export class VirtualPaperTradingEngine {
 
     return {
       initialCapital: seedCapital,
+      executionCostsKrw: Math.round(costs),
       finalEquity,
       profitKrw,
       returnPct: Number.isFinite(returnPct) ? returnPct : 0,
@@ -1283,7 +1289,7 @@ export class VirtualPaperTradingEngine {
    * - DB 거래 원장을 일절 변경하지 않는 순수 시뮬레이션
    * 동작 순서:
    *   1) 파라미터 경계 클램핑: trainDays [10, 120], testDays [5, 60], seedCapital >= 100,000원
-   *   2) 대표 KRX 6개 종목 OHLCV 수집: DB `ohlcv_candles` 우선 -> 원격 일봉(`AUTOSTOCK_TEST_MODE !== '1'`) -> 합성 캔들 폴백
+   *   2) 시장별 저장 일봉만 사용하고 대상 날짜를 정렬한다.
    *   3) `configOverride` 병합 후 학습 구간(`train`)과 검증 구간(`test`)을 독립적으로 `_simulateWindow` 실행
    *   4) WFE(Walk-Forward Efficiency), 안정도 점수(`stabilityScore`), 과최적화 경고(`overfitWarning`) 및
    *      기존 설정 대비 성과 변화량(`baseline`, `delta`) 산출
@@ -1297,6 +1303,8 @@ export class VirtualPaperTradingEngine {
    */
   async runWalkForwardBacktest({
     botId = null,
+    market = 'KR',
+    throughDate = '9999-12-31',
     configOverride = null,
     trainDays = 40,
     testDays = 20,
@@ -1314,60 +1322,28 @@ export class VirtualPaperTradingEngine {
     const safeTestDays = Math.max(5, Math.min(60, Math.floor(Number(testDays) || 20)));
     const safeSeed = Math.max(100000, Math.floor(Number(seedCapital) || 1000000));
     // [Antigravity-Comment] 지표 계산 워밍업용 30봉을 더해 전체 필요 봉 수 산정
-    const totalBarsNeeded = safeTrainDays + safeTestDays + 30;
-
-    // 1) 후보 종목 OHLCV 시계열 수집 (ohlcv_candles 영속 DB 우선 -> 원격 일봉 -> 합성 보강)
-    const sampleStocks = [
-      { code: '005930', name: '삼성전자', market: 'KR', basePrice: 72000 },
-      { code: '000660', name: 'SK하이닉스', market: 'KR', basePrice: 185000 },
-      { code: '005380', name: '현대차', market: 'KR', basePrice: 245000 },
-      { code: '035420', name: 'NAVER', market: 'KR', basePrice: 195000 },
-      { code: '105560', name: 'KB금융', market: 'KR', basePrice: 88000 },
-      { code: '000270', name: '기아', market: 'KR', basePrice: 98000 },
-    ];
-
+    if (!['KR', 'US'].includes(market)) throw new Error('시장 설정 오류');
+    const windowDays = safeTrainDays + safeTestDays;
+    const symbols = db.prepare("SELECT DISTINCT symbol FROM ohlcv_candles WHERE timeframe='1d' ORDER BY symbol").all()
+      .map(row => row.symbol).filter(code => isUsSymbol(code) === (market === 'US'));
     const stockSeriesMap = new Map();
-    for (let i = 0; i < sampleStocks.length; i++) {
-      const stk = sampleStocks[i];
-      let candles = [];
-      try {
-        const dbRows = db.prepare(`
-          SELECT candle_date AS date, open, high, low, close, volume
-          FROM ohlcv_candles
-          WHERE symbol = ? AND timeframe = '1d'
-          ORDER BY candle_date DESC
-          LIMIT ?
-        `).all(stk.code, totalBarsNeeded);
-        if (Array.isArray(dbRows) && dbRows.length >= safeTrainDays + safeTestDays + 20) {
-          candles = dbRows.reverse().map((r) => ({
-            date: String(r.date),
-            open: Number(r.open),
-            high: Number(r.high),
-            low: Number(r.low),
-            close: Number(r.close),
-            volume: Number(r.volume || 100000),
-          }));
-        }
-      } catch (_) {}
-
-      if (candles.length < safeTrainDays + safeTestDays + 20 && process.env.AUTOSTOCK_TEST_MODE !== '1') {
-        try {
-          const remote = await this.kiwoomClient?.getDailyCandles?.(stk.code, totalBarsNeeded);
-          if (Array.isArray(remote) && remote.length >= safeTrainDays + safeTestDays + 20) {
-            candles = remote;
-          }
-        } catch (_) {}
-      }
-
-      if (candles.length < safeTrainDays + safeTestDays + 20) {
-        const drift = ((i % 4) - 1.0) * 2.2;
-        candles = generateSyntheticCandles(stk.basePrice, drift, totalBarsNeeded).map((c, idx) => ({
-          ...c,
-          date: new Date(Date.now() - (totalBarsNeeded - idx) * 86400000).toISOString().slice(0, 10),
-        }));
-      }
-      stockSeriesMap.set(stk.code, { stock: stk, candles });
+    const rowsFor = db.prepare(`SELECT candle_date AS date, open, high, low, close, volume FROM ohlcv_candles
+      WHERE symbol=? AND timeframe='1d' AND candle_date<=? ORDER BY candle_date DESC LIMIT ?`);
+    const dates = new Set();
+    for (const code of symbols) {
+      const candles = rowsFor.all(code, throughDate, windowDays + 120).reverse().map(row => ({
+        date: row.date, open: Number(row.open), high: Number(row.high),
+        low: Number(row.low), close: Number(row.close), volume: Number(row.volume),
+      })).filter(c => c.open > 0 && c.close > 0 && c.high >= c.low && c.low > 0 && c.volume > 0);
+      if (candles.length < windowDays + 20) continue;
+      for (const candle of candles) dates.add(candle.date);
+      stockSeriesMap.set(code, { stock: { code, name: code, market }, candles });
     }
+    const calendar = [...dates].sort().slice(-windowDays);
+    for (const [code, series] of stockSeriesMap) {
+      if (!series.candles.slice(-windowDays).every((c, i) => c.date === calendar[i])) stockSeriesMap.delete(code);
+    }
+    if (!stockSeriesMap.size) throw new Error(`${market} 동일 기간 저장 일봉 부족 (최소 ${windowDays + 20}봉)`);
 
     // 2) 파라미터 오버라이드 병합 (DB 무변경)
     const simBot = { ...baseBot };
@@ -1383,12 +1359,13 @@ export class VirtualPaperTradingEngine {
         simBot.min_volume_krw = Number(configOverride.min_volume_krw);
       }
       if (configOverride.config_json !== undefined) {
-        simBot.config_json = typeof configOverride.config_json === 'string'
-          ? configOverride.config_json
-          : JSON.stringify(configOverride.config_json);
+        const override = typeof configOverride.config_json === 'string'
+          ? JSON.parse(configOverride.config_json) : configOverride.config_json;
+        simBot.config_json = { ...parseBotConfig(baseBot), ...override };
       }
     }
 
+    // 분 단위 청산은 일봉에서 체결 시점을 알 수 없어 일봉 모의 평가에서 제외한다.
     const train = this._simulateWindow(simBot, stockSeriesMap, safeTrainDays + safeTestDays, safeTestDays + 1, safeSeed);
     const test = this._simulateWindow(simBot, stockSeriesMap, safeTestDays, 1, safeSeed);
 
@@ -1405,11 +1382,13 @@ export class VirtualPaperTradingEngine {
     const returnGap = Math.max(0, train.returnPct - test.returnPct);
     const winRateGap = Math.max(0, train.winRate - test.winRate);
     const mddPenalty = Math.max(0, test.mddPct - Math.max(train.mddPct, 2.0));
-    const stabilityScore = Math.round(
+    const insufficient = train.totalTrades < 5 || test.totalTrades < 5;
+    if (insufficient) wfePct = 0;
+    const stabilityScore = insufficient ? 0 : Math.round(
       Math.max(0, Math.min(100, 100 - returnGap * 6 - winRateGap * 0.6 - mddPenalty * 4))
     );
     const overfitWarning = Boolean(train.returnPct > 3.0 && test.returnPct < 0);
-    const overfitReason = overfitWarning
+    const overfitReason = insufficient ? '학습 또는 검증 구간 청산 5건 미만으로 안정도 판정 보류' : overfitWarning
       ? `학습 구간(+${train.returnPct}%) 고수익 대비 검증 구간(${test.returnPct}%) 손실 역전 — 파라미터 과최적화(Overfitting) 위험`
       : `학습·검증 구간 성과 일관성 양호 (안정도 ${stabilityScore}점 · WFE ${wfePct}%)`;
 
@@ -1427,7 +1406,8 @@ export class VirtualPaperTradingEngine {
     }
 
     return {
-      botId: baseBot.bot_id,
+      botId: baseBot.bot_id, market, symbols: [...stockSeriesMap.keys()],
+      insufficient, slippageBpsPerSide: 5, dataSource: 'ohlcv_candles',
       botName: baseBot.name,
       nickname: baseBot.nickname,
       strategyType: baseBot.strategy_type,

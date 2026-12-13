@@ -110,6 +110,7 @@ export class TradeController {
       const result = await TradeService.runWalkForwardBacktest({
         botId: body?.botId || null,
         configOverride: body?.configOverride || null,
+        market: body?.market ?? 'KR',
         trainDays: body?.trainDays ?? 40,
         testDays: body?.testDays ?? 20,
         seedCapital: body?.seedCapital ?? 1000000,

@@ -1,3 +1,4 @@
+import { entryLimits, signalBatch } from '../../common/strategy_controls.mjs';
 import { confirmedQuantity, fillDetails, needsReconciliation } from "../../common/order_fill.mjs";
 /**
  * Track B 실전 매매 통합 파이프라인 (Phase B-1 보유 포지션 청산 + Phase B-2 신규 매수 Soft Regime Routing)
@@ -11,6 +12,7 @@ import {
   reconcileLocalWithBroker,
 } from "../../common/pre_trade_guard.mjs";
 import {
+  parseBotConfig,
   evaluatePureQuantAlgorithm,
   evaluatePureQuantExit,
   calculateDynamicPositionSize,
@@ -776,6 +778,10 @@ export async function runRealTradingTrackWithSoftRouting({
       continue;
     }
 
+    const signals = signalBatch(db, realBot, 'REAL', cycleNowMs);
+    const limits = entryLimits(db, realBot.bot_id, 'REAL', cycleNowMs, {
+      KR: parseBotConfig(realBot, 'KR'), US: parseBotConfig(realBot, 'US'),
+    });
     const entryCandidates = [];
     let validQuoteCount = 0;
     const heldQuantBuyNames = [];
@@ -787,7 +793,10 @@ export async function runRealTradingTrackWithSoftRouting({
 
     for (const stock of quotes) {
       if (!stock || !stock.code || stock.isMock || stock.isSyntheticCandles) continue;
-      if (cooling.has(stock.code)) continue;
+      if (cooling.has(stock.code) || limits.has(stock.code)) {
+        signals.add(stock, limits.get(stock.code) || '재진입 대기');
+        continue;
+      }
       validQuoteCount += 1;
 
       const isAlreadyHeld = heldCodes.includes(stock.code) || reservedSymbolsInCycle.has(stock.code);
@@ -803,24 +812,26 @@ export async function runRealTradingTrackWithSoftRouting({
 
       const market = stock.market || (/^[0-9]/.test(stock.code) ? 'KR' : 'US');
       if (market === 'KR') {
-        if (krHalt) { skippedByMarketHalt += 1; continue; }
-        if (krHeldCount >= MAX_KR_SLOTS) { skippedBySlotLimit += 1; continue; }
-        if (krBlacklist.includes(stock.code)) { skippedByBlacklist += 1; continue; }
+        if (krHalt) { signals.add(stock, '시장 매수 중지'); skippedByMarketHalt += 1; continue; }
+        if (krHeldCount >= MAX_KR_SLOTS) { signals.add(stock, '시장별 보유 한도'); skippedBySlotLimit += 1; continue; }
+        if (krBlacklist.includes(stock.code)) { signals.add(stock, '제외 종목'); skippedByBlacklist += 1; continue; }
       }
       if (market === 'US') {
-        if (usHalt) { skippedByMarketHalt += 1; continue; }
-        if (usHeldCount >= MAX_US_SLOTS) { skippedBySlotLimit += 1; continue; }
-        if (usBlacklist.includes(stock.code)) { skippedByBlacklist += 1; continue; }
+        if (usHalt) { signals.add(stock, '시장 매수 중지'); skippedByMarketHalt += 1; continue; }
+        if (usHeldCount >= MAX_US_SLOTS) { signals.add(stock, '시장별 보유 한도'); skippedBySlotLimit += 1; continue; }
+        if (usBlacklist.includes(stock.code)) { signals.add(stock, '제외 종목'); skippedByBlacklist += 1; continue; }
       }
 
       // 1) 봇 고유의 퀀트 알고리즘 진입 시그널 평가 (시장 브레드스 방어 게이트 포함)
       const marketBreadth = computeMarketBreadth(quotes);
       const quantSig = evaluatePureQuantAlgorithm(realBot, stock, { marketBreadth });
+      signals.add(stock, quantSig.shouldBuy ? 'BUY' : quantSig.reason);
       if (!quantSig || !(quantSig.shouldBuy || quantSig.signal === 'BUY')) continue;
 
       // 2) Soft Regime Router 게이트키퍼 평가 (허용 여부 + 예산 배수)
       const gate = await evaluateGateFn(realBot, stock, quantSig, { db });
       if (!gate || !gate.allowNewBuy || Number(gate.regimeMultiplier || 0) <= 0) {
+        signals.add(stock, '시장 국면 차단');
         blockedByRegime.push({ stock, gate });
         continue;
       }
@@ -831,6 +842,7 @@ export async function runRealTradingTrackWithSoftRouting({
           ? latestHybridDecisions.find((d) => d.symbol === stock.code)
           : null;
         if (llmItem && llmItem.action === 'SELL') {
+          signals.add(stock, 'AI 매도 의견');
           blockedByLlmSell.push(stock);
           continue;
         }
@@ -841,6 +853,7 @@ export async function runRealTradingTrackWithSoftRouting({
       if (market === 'US' && usSession?.isExtended) {
         const usLiquidityCheck = validateUsExtendedLiquidity(realBot, stock, usSession, quantSig, us23hSettings);
         if (!usLiquidityCheck.passed) {
+          signals.add(stock, '시간외 유동성 차단');
           blockedByRegime.push({
             stock,
             gate: {
@@ -862,7 +875,7 @@ export async function runRealTradingTrackWithSoftRouting({
         availableBotKrw,
         gate.regimeMultiplier * usSessionSizeMult
       );
-      if (orderBudgetKrw <= 0) continue;
+      if (orderBudgetKrw <= 0) { signals.add(stock, '주문 예산 부족'); continue; }
 
       entryCandidates.push({
         stock,
@@ -875,6 +888,7 @@ export async function runRealTradingTrackWithSoftRouting({
       });
     }
 
+    signals.flush();
     if (entryCandidates.length === 0) {
       const family = getBotStrategyFamily(realBot);
       const krPhaseNow = marketStatus?.kr?.phase || marketStatus?.phase;

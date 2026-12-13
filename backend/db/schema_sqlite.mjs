@@ -58,7 +58,14 @@ CREATE TABLE IF NOT EXISTS trades (
   status TEXT DEFAULT 'HOLDING',
   origin_bot_id TEXT,
   buy_reason TEXT,
-  sell_reason TEXT
+  sell_reason TEXT,
+  algo_version TEXT,
+  strategy_entry INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS strategy_signals (
+  trade_day TEXT NOT NULL, algo_version TEXT NOT NULL, bot_id TEXT NOT NULL,
+  trade_mode TEXT NOT NULL, market TEXT NOT NULL, reason TEXT NOT NULL, hits INTEGER NOT NULL,
+  PRIMARY KEY(trade_day,algo_version,bot_id,trade_mode,market,reason)
 );
 
 CREATE TABLE IF NOT EXISTS bot_positions (
@@ -343,6 +350,8 @@ export function initSqliteSchema(database) {
     `ALTER TABLE bot_positions ADD COLUMN buy_reason TEXT`,
     `ALTER TABLE trades ADD COLUMN buy_reason TEXT`,
     `ALTER TABLE trades ADD COLUMN sell_reason TEXT`,
+    `ALTER TABLE trades ADD COLUMN algo_version TEXT`,
+    `ALTER TABLE trades ADD COLUMN strategy_entry INTEGER DEFAULT 0`,
     `ALTER TABLE ai_trade_decisions ADD COLUMN related_news TEXT`,
     `ALTER TABLE ai_trade_decisions ADD COLUMN model_type TEXT DEFAULT 'FLASH'`,
     `ALTER TABLE ai_trade_decisions ADD COLUMN model_tier TEXT DEFAULT 'FLASH_30M'`,

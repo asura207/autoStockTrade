@@ -3,6 +3,11 @@ import { StrategyFamilyBadge } from "../../utils/strategyFamilies";
 import { api } from "../../services/api";
 
 export const PARAM_META = {
+  loss_exit_pct: { label: '추세 이탈 청산 손실률', unit: '%', step: 0.1, min: 0, max: 20, desc: '세전 손실이 이 값 이상이고 전략별 추세 이탈 조건도 충족하면 청산' },
+  downtrend_bars: { label: '연속 하락 차단', unit: '회', step: 1, min: 0, max: 20, desc: '연속 하락한 종가 횟수가 기준에 도달하면 역추세 매수 보류' },
+  max_hold_min: { label: '최대 보유시간', unit: '분', step: 1, min: 0, max: 10080, desc: '휴장 시간을 포함한 경과 시간 기준으로 다음 거래 가능 시점에 청산 평가' },
+  daily_entry_limit: { label: '종목별 일일 진입 한도', unit: '회', step: 1, min: 0, max: 100, desc: '현지 거래일 기준 봇별 동일 종목 매수 횟수 제한' },
+  loss_streak_limit: { label: '종목별 연속 손실 한도', unit: '회', step: 1, min: 0, max: 50, desc: '당일 매수한 동일 종목의 연속 손실 후 재진입 보류' },
   k_factor: { label: '변동성 돌파 K 계수', unit: '배', step: 0.05, min: 0.2, max: 0.9, desc: '전일 변동폭(고가-저가) 대비 당일 돌파 목표가 가중치 (래리 윌리엄스 표준 0.5)' },
   vol_surge_ratio: { label: '최소 거래량 급증 배수', unit: '배', step: 0.1, min: 1.1, max: 5.0, desc: '평균 거래량 대비 최소 유입 거래량 배수 (2.0 = 200%)' },
   lookback_days: { label: '모멘텀 산출 기간', unit: '일', step: 1, min: 5, max: 60, desc: '상대 모멘텀 수익률을 계산할 과거 영업일 수' },
@@ -66,6 +71,8 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
   const [minVolumeEok, setMinVolumeEok] = useState(50); // 억 단위 표시
   // [Antigravity-Comment] 현재 봇의 전략 고유 `config_json` 파싱 객체 (키-값 쌍)
   const [configObj, setConfigObj] = useState({});
+  const [scope, setScope] = useState('ALL');
+  const [stats, setStats] = useState(null);
   // [Antigravity-Comment] 파라미터 저장 요청 진행 중 여부 (중복 클릭 방지)
   const [saving, setSaving] = useState(false);
   // [Antigravity-Comment] Walk-Forward Dry-Run 시뮬레이션 실행 중 여부
@@ -118,7 +125,19 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
    * @param {string|number} rawVal - 입력 컨트롤에서 전달된 원시 값 (숫자 변환 가능 시 number로 저장)
    * @returns {void}
    */
+  const common = { daily_entry_limit: 0, loss_streak_limit: 0, max_hold_min: 0, ...configObj };
+  delete common.markets;
+  const strategy = currentBot?.strategy_type;
+  if (['MEAN_REVERSION', 'ENVELOPE_REVERSAL'].includes(strategy)) common.downtrend_bars ??= 0;
+  if (['DUAL_MOMENTUM','MACD_VOLUME','SUPERTREND','ICHIMOKU_BREAKOUT','KELTNER_SQUEEZE','MA_PULLBACK'].includes(strategy)) common.loss_exit_pct ??= 0;
+  const visibleParams = scope === 'ALL' ? common : { ...common, ...configObj.markets?.[scope] };
   const handleParamChange = (key, rawVal) => {
+    setDryRunResult(null);
+    if (scope !== 'ALL') {
+      setConfigObj(prev => ({ ...prev, markets: { ...prev.markets,
+        [scope]: { ...prev.markets?.[scope], [key]: Number(rawVal) } } }));
+      return;
+    }
     const num = Number(rawVal);
     setConfigObj((prev) => ({ ...prev, [key]: Number.isNaN(num) ? rawVal : num }));
   };
@@ -166,9 +185,10 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
           min_volume_krw: Math.round(Number(minVolumeEok) * 100000000),
           config_json: configObj,
         },
-        trainDays: 40,
-        testDays: 20,
-        seedCapital: 1000000,
+        market: scope === 'US' ? 'US' : 'KR',
+        trainDays: 20,
+        testDays: 10,
+        seedCapital: 10000000,
       });
       setDryRunResult(res?.result || null);
     } catch (err) {
@@ -358,10 +378,19 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
 
         {/* 전략 고유 config_json 세부 파라미터 동적 폼 */}
         <h5 style={{ margin: '0 0 10px 0', fontSize: '13px', color: '#cbd5e1' }}>
-          ⚙️ 전략 고유 수식 파라미터 (<code>config_json</code>)
+          전략 설정 범위{' '}
+          <select aria-label="전략 설정 범위" className="input-field" style={{width: 'auto'}} value={scope}
+            onChange={e => { setScope(e.target.value); setDryRunResult(null); }}>
+            <option value="ALL">공통</option><option value="KR">국내</option><option value="US">미국</option>
+          </select>
+          {scope !== 'ALL' && <button type="button" onClick={() => {
+            setConfigObj(prev => ({ ...prev, markets: { ...prev.markets, [scope]: {} } }));
+            setDryRunResult(null);
+          }}>이 시장의 설정을 공통값으로 복원</button>}
+          <p>시장별 수정값이 공통값보다 우선합니다. 추가 청산·진입 제한은 0이면 꺼집니다.</p>
         </h5>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px' }}>
-          {Object.entries(configObj).map(([key, val]) => {
+          {Object.entries(visibleParams).map(([key, val]) => {
             const meta = PARAM_META[key] || {
               label: key,
               unit: '',
@@ -414,6 +443,23 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
           })}
         </div>
 
+        <div style={{marginTop: 16, fontSize: 13}}>
+          <button type="button" onClick={async () => {
+            try { setStats(await api.getStrategyStats()); }
+            catch (err) { setDryRunError(err.message); }
+          }}>버전별 청산 성적과 신호 통계 조회</button>
+          {stats && <div style={{maxHeight: 180, overflowY: 'auto'}}>
+            <p>청산 손익 · 기록 시작 전 거래는 legacy로 표시됩니다.</p>
+            {stats.performance.filter(r => r.bot_id === currentBot.bot_id).map(r =>
+              <div key={r.version + r.trade_mode}>{r.version} · {r.trade_mode} · {r.trades}건 중 {r.wins}승 · {Number(r.net_krw).toLocaleString()}원</div>)}
+            <p>신호 및 차단 횟수 · BUY는 매수 신호이며 체결 수와 다를 수 있습니다.</p>
+            {stats.signals.filter(r => r.bot_id === currentBot.bot_id).map(r =>
+              <div key={[r.trade_day,r.algo_version,r.trade_mode,r.market,r.reason].join('/')}>
+                {r.trade_day} · {r.algo_version} · {r.trade_mode} · {r.market} · {r.reason} · {r.hits}회
+              </div>)}
+          </div>}
+          <p>저장 일봉 기준 · {scope === 'US' ? '미국' : '국내'} · 초기 자금 1천만 원 · 장중 VWAP 및 분 단위 제한은 일봉으로 검증할 수 없습니다.</p>
+        </div>
         {/* 저장 전 Walk-Forward Dry-Run 시뮬레이션 미리보기 결과 카드 */}
         {dryRunError && (
           <div style={{ marginTop: '14px', padding: '10px 14px', borderRadius: '8px', background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.35)', color: '#fca5a5', fontSize: '12.5px' }}>
@@ -424,7 +470,7 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
           <div style={{ marginTop: '14px', padding: '14px 16px', borderRadius: '8px', background: 'rgba(15, 23, 42, 0.85)', border: '1px solid rgba(56, 189, 248, 0.35)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
               <strong style={{ fontSize: '13px', color: '#38bdf8' }}>
-                🔍 Walk-Forward Dry-Run 시뮬레이션 미리보기 (학습 {dryRunResult.trainDays}일 / 검증 {dryRunResult.testDays}일 · DB 무변경)
+                🔍 Walk-Forward Dry-Run 시뮬레이션 미리보기 (학습 {dryRunResult.trainDays}일 / 검증 {dryRunResult.testDays}일 · {dryRunResult.market} · 검증 비용 {dryRunResult.test.executionCostsKrw.toLocaleString()}원)
               </strong>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span
@@ -433,13 +479,13 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
                     fontWeight: 700,
                     padding: '3px 8px',
                     borderRadius: '999px',
-                    background: dryRunResult.overfitWarning ? 'rgba(245, 158, 11, 0.16)' : 'rgba(16, 185, 129, 0.14)',
-                    border: dryRunResult.overfitWarning ? '1px solid rgba(245, 158, 11, 0.45)' : '1px solid rgba(16, 185, 129, 0.4)',
-                    color: dryRunResult.overfitWarning ? '#fbbf24' : '#34d399',
+                    background: (dryRunResult.insufficient || dryRunResult.overfitWarning) ? 'rgba(245, 158, 11, 0.16)' : 'rgba(16, 185, 129, 0.14)',
+                    border: (dryRunResult.insufficient || dryRunResult.overfitWarning) ? '1px solid rgba(245, 158, 11, 0.45)' : '1px solid rgba(16, 185, 129, 0.4)',
+                    color: (dryRunResult.insufficient || dryRunResult.overfitWarning) ? '#fbbf24' : '#34d399',
                   }}
                   title={dryRunResult.overfitReason || ''}
                 >
-                  {dryRunResult.overfitWarning
+                  {dryRunResult.insufficient ? '표본 부족 · 안정도 판정 보류' : dryRunResult.overfitWarning
                     ? `⚠️ 과최적화 위험 (안정도 ${dryRunResult.stabilityScore ?? 0}점 · WFE ${dryRunResult.wfePct ?? 0}%)`
                     : `✅ 검증 안정성 양호 (안정도 ${dryRunResult.stabilityScore ?? 100}점 · WFE ${dryRunResult.wfePct ?? 100}%)`}
                 </span>
@@ -458,7 +504,7 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
               <div style={{
                 marginBottom: '10px',
                 fontSize: '11.5px',
-                color: dryRunResult.overfitWarning ? '#fcd34d' : '#94a3b8',
+                color: (dryRunResult.insufficient || dryRunResult.overfitWarning) ? '#fcd34d' : '#94a3b8',
               }}>
                 • 진단: {dryRunResult.overfitReason}
               </div>

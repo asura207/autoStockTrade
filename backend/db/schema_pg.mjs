@@ -58,10 +58,19 @@ CREATE TABLE IF NOT EXISTS trades (
   status TEXT DEFAULT 'HOLDING',
   origin_bot_id TEXT,
   buy_reason TEXT,
-  sell_reason TEXT
+  sell_reason TEXT,
+  algo_version TEXT,
+  strategy_entry INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS strategy_signals (
+  trade_day TEXT NOT NULL, algo_version TEXT NOT NULL, bot_id TEXT NOT NULL,
+  trade_mode TEXT NOT NULL, market TEXT NOT NULL, reason TEXT NOT NULL, hits INTEGER NOT NULL,
+  PRIMARY KEY(trade_day,algo_version,bot_id,trade_mode,market,reason)
 );
 ALTER TABLE trades ADD COLUMN IF NOT EXISTS buy_reason TEXT;
 ALTER TABLE trades ADD COLUMN IF NOT EXISTS sell_reason TEXT;
+ALTER TABLE trades ADD COLUMN IF NOT EXISTS algo_version TEXT;
+ALTER TABLE trades ADD COLUMN IF NOT EXISTS strategy_entry INTEGER DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS bot_positions (
   id SERIAL PRIMARY KEY,

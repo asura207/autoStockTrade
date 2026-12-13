@@ -1,3 +1,4 @@
+import { qualifiedBots, controlKeys, validateControls } from '../common/strategy_controls.mjs';
 /**
  * [Antigravity-Comment]
  * bot_service.mjs - 11대 자동매매 봇 생명주기, 성과 집계, 실전 배분 및 주간 로테이션 핵심 서비스
@@ -415,7 +416,8 @@ export function updateBotStrategyConfig(botId, payload = {}) {
 
   // 봇별 허용 키 화이트리스트 적용 (DEFAULT_BOT_PRESETS 기반)
   const preset = DEFAULT_BOT_PRESETS[botId];
-  const allowedKeys = preset?.config_json ? new Set([...Object.keys(preset.config_json), 'min_volume_krw', 'min_entry_score']) : null;
+  const allowedKeys = preset?.config_json ? new Set([...Object.keys(preset.config_json), ...controlKeys, 'markets', 'min_volume_krw', 'min_entry_score']) : null;
+  if (allowedKeys) validateControls(incomingConfig, allowedKeys);
   const mergedConfig = { ...currentConfig };
   for (const [k, v] of Object.entries(incomingConfig)) {
     if (allowedKeys && !allowedKeys.has(k)) {
@@ -1366,7 +1368,8 @@ export class BotService {
         incomingCfg = body.config_json;
       }
       const preset = DEFAULT_BOT_PRESETS[botId];
-      const allowedKeys = preset?.config_json ? new Set([...Object.keys(preset.config_json), 'min_volume_krw', 'min_entry_score']) : null;
+      const allowedKeys = preset?.config_json ? new Set([...Object.keys(preset.config_json), ...controlKeys, 'markets', 'min_volume_krw', 'min_entry_score']) : null;
+      if (allowedKeys) validateControls(incomingCfg, allowedKeys);
       const merged = { ...currentCfg };
       for (const [k, v] of Object.entries(incomingCfg)) {
         if (allowedKeys && !allowedKeys.has(k)) {
@@ -1517,11 +1520,13 @@ export class BotService {
 
     // 1. 11대 봇 7일 시가 평가 성과 산출 및 전략군별 1위 선출
     const evaluatedBots = this.getAllBotsWithArenaMetrics(quotes, db);
+    const qualified = trigger === 'AUTO_MONDAY_0830' ? qualifiedBots(db, nowDate.getTime()) : null;
     const winners = [];
     for (const family of STRATEGY_FAMILIES) {
       const candidates = evaluatedBots
-        .filter((b) => b.strategy_family === family)
+        .filter((b) => b.strategy_family === family && (!qualified || (qualified.has(b.bot_id) && b.weekly_return_pct > 0)))
         .sort((a, b) => (
+          (qualified ? qualified.get(b.bot_id) - qualified.get(a.bot_id) : 0) ||
           Number(b.weekly_composite_score || 0) - Number(a.weekly_composite_score || 0) ||
           Number(b.weekly_return_pct || 0) - Number(a.weekly_return_pct || 0) ||
           Number(b.virtual_return_pct || 0) - Number(a.virtual_return_pct || 0) ||
@@ -1532,6 +1537,13 @@ export class BotService {
       }
     }
 
+    // 일부 전략군만 통과했을 때 남은 봇으로 예산이 집중되는 것을 방지한다.
+    if (qualified && winners.length < STRATEGY_FAMILIES.length) {
+      db.prepare(`INSERT INTO system_settings (key,value,updated_at) VALUES ('last_weekly_rotation_date',?,?)
+        ON CONFLICT (key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).run(rotatedDateKst, nowIso);
+      return { success: true, skippedNoQualifiedWinner: true, reason: 'INSUFFICIENT_CURRENT_VERSION_RESULTS',
+        selectedBots: [], date: rotatedDateKst, message: '현 버전에서 세 전략군 모두 적격 후보를 확보하지 못해 기존 실전 배정 유지' };
+    }
     if (winners.length === 0) {
       throw new Error('전략군별 주간 1위 후보 봇이 존재하지 않습니다.');
     }
@@ -1548,13 +1560,13 @@ export class BotService {
           INSERT INTO system_settings (key, value, updated_at)
           VALUES ('last_weekly_rotation_date', ?, ?)
           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-        `).run(todayKst, nowIso);
+        `).run(rotatedDateKst, nowIso);
       });
       return {
         success: true,
         skippedNoQualifiedWinner: true,
         reason: allNegative ? 'ALL_WINNERS_NEGATIVE_RETURN' : 'ALL_WINNERS_ZERO_TRADES',
-        date: todayKst,
+        date: rotatedDateKst,
         selectedBots: [],
         message: '전략군별 1위 봇 전원 성과 하한 미달로 이번 주 실전 선출 없음(현금 관망) 처리되었습니다.',
       };

@@ -1,3 +1,4 @@
+import { strategyStats } from '../common/strategy_controls.mjs';
 /**
  * [Antigravity-Comment]
  * 파일 역할: HTTP 요청을 파싱하고 CORS, 인증 게이트 검사 및 도메인별 컨트롤러 메서드로 분기하는 중앙 라우터.
@@ -19,7 +20,7 @@ import { SettingsController } from '../controllers/settings_controller.mjs';
 import { DividendController } from '../controllers/dividend_controller.mjs';
 import { getDb } from '../db/index.mjs';
 import { getCorsHeaders, isRequestAuthenticated } from '../common/auth_session.mjs';
-import { sendError } from './router_helpers.mjs';
+import { sendError, sendJson } from './router_helpers.mjs';
 
 /**
  * [Antigravity-Comment]
@@ -188,6 +189,9 @@ export class Router {
       }
       if (pathname === '/api/stats/monthly-assets' && method === 'GET') {
         return await TradeController.getMonthlyAssets(req, res);
+      }
+      if (pathname === '/api/performance/strategy-stats' && method === 'GET') {
+        return sendJson(res, 200, strategyStats(getDb()));
       }
       if (pathname === '/api/performance/leaderboard' && method === 'GET') {
         return TradeController.getLeaderboard(req, res);

@@ -206,6 +206,7 @@ export const api = {
   // [Antigravity-Comment] Lab, Risk-Guard & Stats (백테스팅, 리스크 가드, 실시간 SSE, 실전 통계)
   // ========================================================
   /** [Antigravity-Comment] 11대 퀀트 봇 가상 경쟁 아레나 리더보드 조회 */
+  getStrategyStats: () => request('/api/performance/strategy-stats'),
   getLeaderboard: () => request('/api/performance/leaderboard'),
   /** [Antigravity-Comment] 과거 30영업일(+65일 워밍업) KRX 일봉 실데이터 기반 고속 백테스팅 실행 */
   fastReplay: (seedCapital) =>
@@ -214,10 +215,10 @@ export const api = {
       body: JSON.stringify({ seedCapital }),
     }),
   /** [Antigravity-Comment] 학습 구간(`trainDays`) 및 검증 구간(`testDays`) 롤링 워크포워드 검증 실행 */
-  runWalkForward: ({ botId, configOverride, trainDays = 40, testDays = 20, seedCapital = 1000000 } = {}) =>
+  runWalkForward: ({ botId, market, configOverride, trainDays = 40, testDays = 20, seedCapital = 1000000 } = {}) =>
     request('/api/performance/walk-forward', {
       method: 'POST',
-      body: JSON.stringify({ botId, configOverride, trainDays, testDays, seedCapital }),
+      body: JSON.stringify({ botId, market, configOverride, trainDays, testDays, seedCapital }),
     }),
   /** [Antigravity-Comment] 레거시 킬스위치 상태 조회 */
   getKillSwitch: () => request('/api/risk/kill-switch'),

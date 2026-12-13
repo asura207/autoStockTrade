@@ -1,3 +1,4 @@
+import { APP_VERSION } from '../config/version.mjs';
 /**
  * [Antigravity-Comment]
  * 파일명: backend/common/trade_ledger.mjs
@@ -131,15 +132,16 @@ export function openTradeAndPosition(db, {
   highestPrice = null,
   buyReason = null,
   originBotId = null,
+  strategyEntry = false,
 }) {
   return runAtomic(db, () => {
     const resolvedOrigin = originBotId || botId;
     const tradeRes = db.prepare(`
       INSERT INTO trades (
         bot_id, trade_mode, stock_code, stock_name, buy_order_no,
-        buy_price, buy_qty, buy_amount, buy_date, fee_and_tax, status, origin_bot_id, buy_reason
+        buy_price, buy_qty, buy_amount, buy_date, fee_and_tax, status, origin_bot_id, buy_reason, algo_version, strategy_entry
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'HOLDING', ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'HOLDING', ?, ?, ?, ?)
     `).run(
       botId,
       tradeMode,
@@ -152,7 +154,7 @@ export function openTradeAndPosition(db, {
       buyDate,
       buyFee,
       resolvedOrigin,
-      buyReason
+      buyReason, APP_VERSION, strategyEntry ? 1 : 0
     );
 
     const tradeId = tradeRes.lastInsertRowid;
@@ -250,9 +252,9 @@ export function closeTradeAndPosition(db, {
               bot_id, trade_mode, stock_code, stock_name, buy_order_no,
               buy_price, buy_qty, buy_amount, buy_date,
               sell_order_no, sell_price, sell_qty, sell_amount, sell_date,
-              fee_and_tax, profit_krw, profit_pct, status, origin_bot_id, buy_reason, sell_reason
+              fee_and_tax, profit_krw, profit_pct, status, origin_bot_id, buy_reason, sell_reason, algo_version, strategy_entry
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CLOSED', ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CLOSED', ?, ?, ?, (SELECT algo_version FROM trades WHERE id=?), (SELECT strategy_entry FROM trades WHERE id=?))
           `).run(
             posSnapshot.bot_id,
             posSnapshot.trade_mode || 'REAL',
@@ -273,7 +275,7 @@ export function closeTradeAndPosition(db, {
             profitPct,
             posSnapshot.origin_bot_id || posSnapshot.bot_id,
             posSnapshot.buy_reason || null,
-            sellReason
+            sellReason, tradeId, tradeId
           );
           // 기존 HOLDING trade 수량/매수금도 잔량으로 동기화
           if (tradeId) {
