@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluatePureQuantAlgorithm as entry, evaluatePureQuantExit as exit } from '../backend/common/quant_algorithms.mjs';
+import { createMarketBreadthLookup, evaluatePureQuantAlgorithm as entry, evaluatePureQuantExit as exit } from '../backend/common/quant_algorithms.mjs';
 import { enrichStockWithIndicators as enrich } from '../backend/common/indicator_calculator.mjs';
 
 const base = { price: 102, open: 100, low: 99, high: 103, volume_ratio: 2, prev_range: 2,
@@ -73,4 +73,29 @@ test('RSI 단독 청산 시 중심선 회복으로 기록하지 않는다', () =
   assert.equal(result.shouldExit, true);
   assert.match(result.reason, /RSI/);
   assert.doesNotMatch(result.reason, /중심선 회복/);
+});
+
+test('국내·미국 반대 장세에서 매수 방어는 해당 시장의 20일선 비율만 사용한다', () => {
+  const group = (market, above) => Array.from({ length: 5 }, (_, i) => ({
+    market, code: market === 'KR' ? String(100000 + i) : 'US' + i, ma20: 100, price: i < above ? 100 : 90,
+  }));
+  for (const [weak, strong] of [['KR', 'US'], ['US', 'KR']]) {
+    const breadthFor = createMarketBreadthLookup([...group(weak, 1), ...group(strong, 5)]);
+    const check = market => entry({ strategy_type: 'VOLATILITY_BREAKOUT' }, { ...base, market },
+      { marketBreadth: breadthFor({ market }) });
+    assert.equal(breadthFor({ market: weak }), 0.2);
+    assert.equal(breadthFor({ market: strong }), 1);
+    assert.match(check(weak).reason, /시장브레드스방어/);
+    assert.equal(check(strong).shouldBuy, true);
+  }
+});
+
+test('시장별 최소 5개 표본을 따로 확인하고 시장 표시가 없으면 종목 코드로 분류한다', () => {
+  const quotes = ['00088K', '005930', '035420', '000660', '005380', 'BRK.B', 'MSFT', 'AAPL', 'NVDA']
+    .map(code => ({ code, price: 90, ma20: 100 }));
+  const breadthFor = createMarketBreadthLookup([...quotes, null,
+    { code: 'META', isMock: true, price: 101, ma20: 100 }, { code: 'TSLA', price: 102 }]);
+  assert.equal(breadthFor({ code: '00088K' }), 0);
+  assert.equal(breadthFor({ code: 'BRK.B' }), null);
+  assert.equal(breadthFor({ market: 'US', code: '005930' }), null);
 });

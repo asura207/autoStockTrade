@@ -94,6 +94,20 @@ export function computeMarketBreadth(quotes, minSample = 5) {
   return valid >= minSample ? (above / valid) : null;
 }
 
+// 한 시점의 후보를 시장별로 나눈다. 표본 부족 시 다른 시장의 비율을 빌리지 않는다.
+export function createMarketBreadthLookup(quotes) {
+  const marketOf = q => isUsSymbol(q.code || q.symbol, q.market) ? 'US' : 'KR';
+  const groups = { KR: [], US: [] };
+  for (const quote of quotes) {
+    if (quote && (quote.market || quote.code || quote.symbol)) groups[marketOf(quote)].push(quote);
+  }
+  const breadth = {
+    KR: computeMarketBreadth(groups.KR),
+    US: computeMarketBreadth(groups.US),
+  };
+  return quote => breadth[marketOf(quote)];
+}
+
 /**
  * [Antigravity-Comment]
  * 11대 퀀트 봇 순수 알고리즘 진입(Entry) 평가

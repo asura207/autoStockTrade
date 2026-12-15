@@ -828,3 +828,27 @@ test('2026-11-22 (Round 2) P1-1, P1-2 & P1-3: 토스 부분장애 백오프 캐�
   assert.ok(String(b6.real_status_msg).includes('청산대기: 테슬라'), b6.real_status_msg);
 });
 
+
+test('실전 혼합 후보에서 국내 약세는 미국 돌파 신호를 차단하지 않는다', async () => {
+  resetState();
+  db.prepare('DELETE FROM strategy_signals').run();
+  db.prepare("UPDATE bots SET is_real_selected=1, is_real_running=1, real_allocated_capital=1000000, real_available_krw=1000000, min_volume_krw=0 WHERE bot_id='bot_01_volatility_breakout'").run();
+  const allBots = db.prepare('SELECT * FROM bots').all();
+  const candidateQuotes = Array.from({ length: 10 }, (_, i) => ({
+    code: i < 5 ? String(100000 + i) : 'US' + i, market: i < 5 ? 'KR' : 'US',
+    current_price: 102, open: 100, high: 103, low: 99, ma20: i < 5 ? 110 : 100,
+    volume_ratio: 5, prev_range: 2, rsi14: 50, ma5: 101, ma60: 90, hhmm: 1000,
+  }));
+  await runRealTradingTrackWithSoftRouting({
+    db, allBots, candidateQuotes, nowIso: '2026-12-14T16:00:00Z',
+    marketStatus: { kr: { phase: 'CLOSED' } },
+    usMarket: { isOpen: true, phase: 'REGULAR', isFractionalOrderable: true, exchangeRate: 1350 },
+    tossBal: { holdings: [], availableCash: 1000000, totalAssetAmount: 1000000, cashVerified: true, holdingsVerified: true },
+    evaluateGateFn: async () => ({ allowNewBuy: false }),
+    executeRealBuyOrderWithPriority: async () => assert.fail('주문 금지'),
+  });
+  const hits = db.prepare("SELECT hits FROM strategy_signals WHERE trade_mode='REAL' AND market=? AND reason LIKE ?");
+  assert.equal(hits.get('KR', '%시장브레드스방어%')?.hits, 5);
+  assert.equal(hits.get('US', 'BUY')?.hits, 5);
+  assert.equal(hits.get('US', '%시장브레드스방어%'), undefined);
+});

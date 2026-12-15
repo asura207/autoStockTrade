@@ -15,7 +15,7 @@ import { getGuardSettings } from './pre_trade_guard.mjs';
  */
 import { adjustKRXTickSize, TOP_KR_STOCKS } from './kiwoom_client.mjs';
 import { enrichStockWithIndicators } from './indicator_calculator.mjs';
-import { parseBotConfig, evaluatePureQuantAlgorithm, evaluatePureQuantExit, calculateDynamicPositionSize, computeMarketBreadth } from './quant_algorithms.mjs';
+import { parseBotConfig, evaluatePureQuantAlgorithm, evaluatePureQuantExit, calculateDynamicPositionSize, createMarketBreadthLookup } from './quant_algorithms.mjs';
 import { getInvestorStreakAsOf } from '../services/investor_flow_service.mjs';
 import {
   KR_BROKERAGE_FEE_RATE,
@@ -938,7 +938,7 @@ export class VirtualPaperTradingEngine {
             dayEnriched.push({ enriched, date: curCandle.date });
           }
 
-          const dayBreadth = computeMarketBreadth(dayEnriched.map((d) => d.enriched));
+          const breadthFor = createMarketBreadthLookup(dayEnriched.map((d) => d.enriched));
           let bestCandidate = null;
           for (const { enriched, date } of dayEnriched) {
             // 백테스트 날짜 기준 수급 streak 주입 (백필된 investor_daily_flows가 있을 때만).
@@ -950,7 +950,7 @@ export class VirtualPaperTradingEngine {
             // 일봉 리플레이에서는 장중 틱 VWAP이 없어 Typical Price 근사값을 쓴다.
             // allowApproximateVwap=true로 명시해 통과시키되, 이 백테스트 결과는
             // 장중 VWAP 스캘프(bot_08/11) 검증이 아니라는 점을 알아야 한다.
-            const sig = evaluatePureQuantAlgorithm(bot, enriched, { marketBreadth: dayBreadth, allowApproximateVwap: true });
+            const sig = evaluatePureQuantAlgorithm(bot, enriched, { marketBreadth: breadthFor(enriched), allowApproximateVwap: true });
             if (sig.shouldBuy && (!bestCandidate || sig.score > bestCandidate.sig.score)) {
               bestCandidate = { enriched, sig, date };
             }
@@ -964,6 +964,7 @@ export class VirtualPaperTradingEngine {
             const nextIdx = candCandles.length - offset + 1;
             const nextCandle = nextIdx >= 0 && nextIdx < candCandles.length ? candCandles[nextIdx] : null;
             const baseEntryPrice = (nextCandle && Number(nextCandle.open) > 0) ? Number(nextCandle.open) : enriched.current_price;
+            const dayBreadth = breadthFor(enriched);
             const breadthRegimeMult = (dayBreadth !== null && dayBreadth < 0.35) ? 0.5 : 1.0;
             const orderBudget = calculateDynamicPositionSize(bot, sig.score, enriched, cash, breadthRegimeMult);
             const buyPrice = Math.max(1, Math.round(baseEntryPrice * (1 + REPLAY_SLIPPAGE_RATE)));
@@ -1215,7 +1216,7 @@ export class VirtualPaperTradingEngine {
           dayEnriched.push({ enriched, market: series.stock.market || 'KR' });
         }
 
-        const dayBreadth = computeMarketBreadth(dayEnriched.map((d) => d.enriched));
+        const breadthFor = createMarketBreadthLookup(dayEnriched.map((d) => d.enriched));
         let bestCandidate = null;
         for (const { enriched, market } of dayEnriched) {
           // Walk-Forward 리플레이 날짜(refDate) 기준 수급 streak 주입 (백필 데이터가 있을 때만).
@@ -1223,13 +1224,13 @@ export class VirtualPaperTradingEngine {
             const streakAsOf = simBot.strategy_type === 'DUAL_MOMENTUM' ? getInvestorStreakAsOf(enriched.code, refDate, { dbOverride: this.getDb() }) : null;
             if (streakAsOf !== null && streakAsOf !== undefined) enriched.inst_net_buy_streak = streakAsOf;
           } catch (e) { /* 수급 조회 실패는 백테스트를 멈추지 않는다 */ }
-          const sig = evaluatePureQuantAlgorithm(simBot, enriched, { marketBreadth: dayBreadth });
+          const sig = evaluatePureQuantAlgorithm(simBot, enriched, { marketBreadth: breadthFor(enriched) });
           if (sig.shouldBuy && (!bestCandidate || sig.score > bestCandidate.sig.score)) {
             bestCandidate = { enriched, sig, market };
           }
         }
 
-        if (bestCandidate) pending = { ...bestCandidate, breadth: dayBreadth };
+        if (bestCandidate) pending = { ...bestCandidate, breadth: breadthFor(bestCandidate.enriched) };
       }
 
       let markEquity = cash;

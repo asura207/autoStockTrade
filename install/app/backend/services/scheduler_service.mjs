@@ -32,7 +32,7 @@ import {
   evaluatePureQuantAlgorithm,
   evaluatePureQuantExit,
   calculateDynamicPositionSize,
-  computeMarketBreadth,
+  createMarketBreadthLookup,
 } from "../common/quant_algorithms.mjs";
 import { enrichStockWithIndicators } from "../common/indicator_calculator.mjs";
 import { llmDecisionService } from "./ai_service.mjs";
@@ -863,11 +863,11 @@ export class SchedulerService {
 
       let bestStock = null;
       let bestSignal = null;
-      // [Antigravity-Comment] 전체 후보 종목의 20일선 상회 비율(시장 브레드스)을 산출해 약세장 돌파/추세 헛신호 차단 및 비중 축소에 반영
-      const marketBreadth = computeMarketBreadth(candidateQuotes.filter(q => eligible(q, 'BUY', q?.isFractional)));
+      // [Antigravity-Comment] 시장별 매수 가능 후보 종목의 20일선 상회 비율(시장 브레드스)을 산출해 약세장 돌파/추세 헛신호 차단 및 비중 축소에 반영
+      const breadthFor = createMarketBreadthLookup(candidateQuotes.filter(q => eligible(q, 'BUY', q?.isFractional)));
 
       for (const stock of pool) {
-        const sig = evaluatePureQuantAlgorithm(bot, stock, { marketBreadth });
+        const sig = evaluatePureQuantAlgorithm(bot, stock, { marketBreadth: breadthFor(stock) });
         signals.add(stock, sig.shouldBuy ? 'BUY' : sig.reason);
         if (sig.shouldBuy && (!bestSignal || sig.score > bestSignal.score)) {
           bestStock = stock;
@@ -892,6 +892,7 @@ export class SchedulerService {
         const virtualKrw = Number(bot.virtual_krw || 0);
         const stockMarket = bestStock?.market === 'US' ? 'US' : 'KR';
         const marketMult = stockMarket === 'US' ? (usMult > 0 ? usMult : 1.0) : (krMult > 0 ? krMult : 1.0);
+        const marketBreadth = breadthFor(bestStock);
         const breadthSizingMult = (marketBreadth !== null && marketBreadth < 0.35) ? 0.5 : 1.0;
         const multiplier = marketMult * breadthSizingMult;
         

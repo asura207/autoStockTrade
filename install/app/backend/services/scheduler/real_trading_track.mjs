@@ -17,7 +17,7 @@ import {
   evaluatePureQuantExit,
   calculateDynamicPositionSize,
   getBotStrategyFamily,
-  computeMarketBreadth,
+  createMarketBreadthLookup,
   validateUsExtendedLiquidity,
 } from "../../common/quant_algorithms.mjs";
 import { evaluateRegimeGateForNewEntry } from "../ai_service.mjs";
@@ -717,6 +717,7 @@ export async function runRealTradingTrackWithSoftRouting({
   const us23hSettings = loadUs23hSettings(db);
   const cycleNowMs = Date.parse(nowIso) || Date.now();
   const usSession = resolveUsSessionForTrading(usMarket, us23hSettings, cycleNowMs);
+  const breadthFor = createMarketBreadthLookup(quotes);
   const MAX_TOTAL_SLOTS = us23hSettings.max_total_positions_per_bot;
   const MAX_KR_SLOTS = us23hSettings.max_kr_positions_per_bot;
   const MAX_US_SLOTS = us23hSettings.max_us_positions_per_bot;
@@ -823,7 +824,7 @@ export async function runRealTradingTrackWithSoftRouting({
       }
 
       // 1) 봇 고유의 퀀트 알고리즘 진입 시그널 평가 (시장 브레드스 방어 게이트 포함)
-      const marketBreadth = computeMarketBreadth(quotes);
+      const marketBreadth = breadthFor(stock);
       const quantSig = evaluatePureQuantAlgorithm(realBot, stock, { marketBreadth });
       signals.add(stock, quantSig.shouldBuy ? 'BUY' : quantSig.reason);
       if (!quantSig || !(quantSig.shouldBuy || quantSig.signal === 'BUY')) continue;
