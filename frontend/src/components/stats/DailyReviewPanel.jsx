@@ -1,0 +1,138 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { api } from '../../services/api';
+import './DailyReviewPanel.css';
+
+const statuses = { alert: '확인 필요', watch: '관찰', ok: '이상 없음', unknown: '평가 보류' };
+const number = n => n.toLocaleString('ko-KR');
+const percent = n => n == null ? '—' : n.toLocaleString('ko-KR', { maximumFractionDigits: 4 }) + '%';
+const kst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'short', timeStyle: 'short' });
+
+function ReviewPrompt({ report }) {
+  const [message, setMessage] = useState('');
+  const field = useRef(null);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(report.prompt);
+      setMessage('수정 프롬프트를 복사했습니다.');
+    } catch {
+      const input = field.current;
+      if (!input) return;
+      input.closest('details').open = true;
+      input.focus();
+      input.select();
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch { /* 수동 복사 지원 */ }
+      setMessage(copied ? '수정 프롬프트를 복사했습니다.' : '선택된 텍스트를 직접 복사해 주세요.');
+    }
+  }
+  if (!report.prompt) return <p className="dr-muted">수정 검토 대상으로 분류된 항목이 없습니다.</p>;
+  return <div className="dr-prompt">
+    <div className="dr-line">
+      <strong>수정 검토 후보 {report.issues.length}건</strong>
+      <button type="button" className="dr-copy" onClick={copy}>수정 프롬프트 전체 복사</button>
+    </div>
+    {report.issues.map((item, i) => <div key={i}>
+      {item.mode === 'REAL' ? '실전' : '가상'} · {item.market} · {item.bot} — {item.text}
+    </div>)}
+    <div role="status">{message}</div>
+    <details>
+      <summary>에이전트에게 전달할 내용 보기</summary>
+      <textarea aria-label="수정 프롬프트" readOnly ref={field} value={report.prompt} rows={10} />
+    </details>
+  </div>;
+}
+
+function MarketDetail({ m, real }) {
+  return <section className="dr-detail">
+    <h4>{m.market === 'KR' ? '국내' : '미국'} · <span className={'dr-' + m.status}>{statuses[m.status]}</span></h4>
+    {m.notes.map(note => <p key={note}>{note}</p>)}
+    <dl>
+      <dt>전략 평가 / 평가 전 제외</dt><dd>{number(m.evaluated)} / {number(m.excluded)}회</dd>
+      <dt>BUY / 신호 후 차단</dt><dd>{number(m.signals)} / {number(m.postBlocked)}회</dd>
+      <dt>신호율 / 이전 7일 신호율</dt><dd>{percent(m.signalPct)} / {percent(m.priorPct)}</dd>
+      {real && <><dt>매수 주문 시도</dt><dd>{m.attempts}건</dd>
+        <dt>주문 실패 / 미확정·대사 대기</dt><dd>{m.failedOrders} / {m.pending}건</dd></>}
+      <dt>매수 / 청산 / 수익 청산</dt><dd>{m.buys} / {m.closed} / {m.wins}건</dd>
+      <dt>실현손익</dt><dd>{number(m.pnl)}원</dd>
+    </dl>
+    {!!m.reasons.length && <><h5>주요 차단·미충족 사유</h5>
+      {m.reasons.slice(0, 3).map(r => <p key={r.version + r.name}>{r.name} · {number(r.count)}회 (v{r.version})</p>)}</>}
+    {!!m.conditions.length && <><h5>세부 조건 · 탈락 / 평가 · 자료 부족</h5>
+      {m.conditions.map(c => <p key={c.version + c.name}>{c.name} (v{c.version}) · {number(c.failed)} / {number(c.evaluated)}회
+        {' '}({percent(c.failurePct)}) · 부족 {number(c.missing)}회</p>)}</>}
+    <p className="dr-muted">관측 버전 {m.versions.join(', ') || '없음'}</p>
+  </section>;
+}
+
+function BotGroup({ rows, real }) {
+  return <section>
+    <h3>{real ? '실전 배치 및 활동 봇' : '가상 봇'} <span className="dr-muted">{rows.length}대</span></h3>
+    {!rows.length && <p className="dr-muted">대상 봇이 없습니다.</p>}
+    {rows.map(row => <details className="dr-bot" key={row.id}>
+      <summary>
+        <span className="dr-name"><b>{row.name}</b>
+          <small>{row.id} · {real && !row.selected && !row.running ? '전일 활동' : row.running ? '가동' : '정지'}</small>
+        </span>
+        {row.markets.map(m => <span className="dr-market" key={m.market}>
+          <b>{m.market} <span className={'dr-' + m.status}>{statuses[m.status]}</span></b>
+          <small>신호 {number(m.signals)} · 매수 {number(m.buys)} · {number(m.pnl)}원</small>
+        </span>)}
+      </summary>
+      <div className="dr-columns">{row.markets.map(m => <MarketDetail key={m.market} m={m} real={real} />)}</div>
+    </details>)}
+  </section>;
+}
+
+export default function DailyReviewPanel() {
+  const [date, setDate] = useState('');
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const result = await api.getDailyReview(date);
+        if (active) { setData(result); setError(''); }
+      } catch (err) {
+        if (active) setError(err.message);
+      }
+    };
+    load();
+    const timer = setInterval(load, 60000);
+    return () => { active = false; clearInterval(timer); };
+  }, [date, refresh]);
+  const report = data?.report;
+  const markets = report?.rows.flatMap(row => row.markets) || [];
+  return <section className="daily-review">
+    <div className="dr-line">
+      <div><h2>일별 점검</h2><p className="dr-muted">매일 오전 9시 · 한국시간</p></div>
+      <div className="dr-tools">
+        <select aria-label="점검일" value={date} onChange={e => { setData(null); setDate(e.target.value); }}>
+          <option value="">최신 보고서</option>
+          {data?.dates.map(d => <option key={d} value={d}>{d}</option>)}
+        </select>
+        <button type="button" onClick={() => setRefresh(n => n + 1)}>새로고침</button>
+      </div>
+    </div>
+    {error && <p role="alert" className="dr-alert">점검 보고서 조회 실패 · {error}</p>}
+    {!error && !data && <p>점검 기록을 불러오는 중입니다.</p>}
+    {data && !report && <p>아직 저장된 보고서가 없습니다. 다음 오전 9시에 첫 점검을 진행합니다.</p>}
+    {report && <>
+      <p>점검일 {report.date} · 대상 {report.day} (시장 현지일) · 생성 {kst.format(new Date(report.generatedAt))} KST · v{report.version}</p>
+      <div className="dr-counts">{Object.entries(statuses).map(([key, text]) =>
+        <div key={key}><span className={'dr-' + key}>{text}</span><strong>{markets.filter(m => m.status === key).length}</strong></div>)}</div>
+      <p className="dr-muted">봇별 국내·미국을 각각 집계합니다. 봇 이름을 누르면 조건별 탈락률과 주문 내역을 볼 수 있습니다.</p>
+      <ReviewPrompt key={report.date} report={report} />
+      <details className="dr-help">
+        <summary>판정 기준과 집계 범위</summary>
+        <p>평가 100회 이상 신호 없음, 신호 후 차단·미매수, 수익 청산 없이 3건 이상 손실을 관찰합니다. 당일과 이전 7일 각각 평가 100회 이상이고 이전 BUY가 10회 이상이면 신호율 80% 이상 감소도 표시합니다. 무거래만으로 오류를 판정하지 않습니다.</p>
+        <p>실패·미확정 주문, 통계 불일치, 자료 부족 5회 이상이면서 20% 이상이면 수정 검토 후보입니다. 프롬프트 복사는 매매 설정을 바꾸지 않습니다.</p>
+        <p>신호율은 반복 평가 대비 BUY 비율입니다. 이전 7일은 직전 7개 달력일 합계입니다. 세부 조건은 동시 탈락이 가능하며 미평가와 자료 부족은 분모에서 제외합니다.</p>
+        <p>당일 여러 버전의 신호를 합산합니다. 주문·체결은 해당 봇 원장 기준이며 분할 청산은 건별로 셉니다. 배치·가동 및 주문 상태는 보고서 생성 시점 기준입니다.</p>
+      </details>
+      <BotGroup real rows={report.rows.filter(row => row.mode === 'REAL')} />
+      <BotGroup rows={report.rows.filter(row => row.mode === 'VIRTUAL')} />
+    </>}
+  </section>;
+}

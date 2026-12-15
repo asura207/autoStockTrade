@@ -237,3 +237,7 @@ body {
   gap: 4px;
 }
 
+
+@media (min-width: 901px) {
+  .sidebar { overflow-y: auto; }
+}

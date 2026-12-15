@@ -1,0 +1,101 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { initSqliteSchema } from '../backend/db/schema_sqlite.mjs';
+import { runDailyReview, readDailyReview } from '../backend/services/daily_review.mjs';
+
+const now = Date.parse('2026-12-15T09:00:00+09:00');
+function setup(t) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  initSqliteSchema(db);
+  db.exec(`INSERT INTO bots(bot_id,name,strategy_type,is_real_selected,is_real_running)
+    VALUES ('bot_03_bb','반등','MEAN_REVERSION',1,1),('bot_07_cloud','구름','ICHIMOKU_BREAKOUT',0,0)`);
+  return db;
+}
+
+test('한국 09시부터 생성하고 중복 실행과 재기동에도 기존 보고서를 유지한다', t => {
+  const db = setup(t);
+  runDailyReview(db, now - 1);
+  assert.equal(readDailyReview(db).report, null);
+  runDailyReview(db, now);
+  const {report} = readDailyReview(db);
+  assert.equal(report.day, '2026-12-14');
+  assert.equal(report.rows.filter(r => r.mode === 'REAL').length, 1);
+  assert.equal(report.rows.filter(r => r.mode === 'VIRTUAL').length, 2);
+  assert.equal(report.prompt, '');
+  assert.ok(report.rows.every(row => row.markets.every(m => m.status === 'unknown')));
+  db.exec("UPDATE bots SET is_real_selected=1");
+  runDailyReview(db, now + 60000);
+  assert.deepEqual(readDailyReview(db).report, report);
+  runDailyReview(db, now + 86400000 + 7200000);
+  assert.deepEqual(readDailyReview(db).dates, ['2026-12-16','2026-12-15']);
+  assert.deepEqual(readDailyReview(db,'2026-12-15').report, report);
+});
+
+test('시장 현지일·실전 구분, 분할 청산과 주문 미확정, 프롬프트에 원문 오류 배제', t => {
+  const db = setup(t);
+  db.exec(`INSERT INTO trades(bot_id,trade_mode,stock_code,buy_order_no,buy_date,sell_date,profit_krw,status)
+    VALUES ('bot_03_bb','REAL','AAPL','a','2026-12-14T15:00:00Z','2026-12-14T17:00:00Z',100,'CLOSED'),
+    ('bot_03_bb','REAL','AAPL','a','2026-12-14T15:00:00Z','2026-12-14T18:00:00Z',-40,'CLOSED'),
+    ('bot_03_bb','REAL','005930','b','2026-12-14T16:00:00Z',NULL,NULL,'HOLDING');
+    INSERT INTO order_intents(client_order_id,bot_id,symbol,side,market,status,error_msg,created_at,updated_at)
+    VALUES ('id','bot_03_bb','AAPL','BUY','US','TIMEOUT_UNKNOWN','SECRET','2026-12-14T15:00:00Z','2026-12-14T15:00:00Z')`);
+  runDailyReview(db,now);
+  const {report} = readDailyReview(db);
+  const real = report.rows.find(r => r.mode === 'REAL');
+  const us = real.markets.find(m => m.market === 'US');
+  assert.equal(us.buys, 1);
+  assert.equal(us.pnl, 60);
+  assert.equal(us.closed, 2);
+  assert.equal(us.status, 'alert');
+  assert.equal(real.markets.find(m => m.market === 'KR').buys, 0);
+  assert.match(report.prompt, /bot_03_bb/);
+  assert.match(report.prompt, /미확정/);
+  assert.doesNotMatch(JSON.stringify(report), /SECRET/);
+});
+
+test('BUY 이후 차단은 평가에 중복 합산하지 않고 동시 탈락과 자료 누락을 분리한다', t => {
+  const db = setup(t);
+  db.exec(`INSERT INTO strategy_signals VALUES
+    ('20261214','0.0.31','bot_03_bb','REAL','KR','BUY',3),
+    ('20261214','0.0.31','bot_03_bb','REAL','KR','시장 국면 차단',3),
+    ('20261214','0.0.31','bot_03_bb','REAL','KR','제외 종목',15),
+    ('20261214','0.0.31','bot_03_bb','REAL','KR','진입 조건 미충족',97),
+    ('20261214','0.0.31','bot_03_bb','VIRTUAL','KR','진입 조건 미충족',100);
+    INSERT INTO strategy_conditions VALUES
+    ('20261214','0.0.31','bot_03_bb','REAL','KR','RSI 상한',80,20,20),
+    ('20261214','0.0.31','bot_03_bb','REAL','KR','양봉 반등',100,5,0)`);
+  runDailyReview(db,now);
+  const {report} = readDailyReview(db);
+  const kr = report.rows.find(r => r.mode === 'REAL').markets.find(m => m.market === 'KR');
+  assert.equal(kr.evaluated, 100);
+  assert.equal(kr.signals, 3);
+  assert.equal(kr.postBlocked, 3);
+  assert.equal(kr.conditions[0].name, '양봉 반등');
+  assert.equal(kr.conditions[0].failed, 95);
+  assert.match(report.prompt, /자료 부족/);
+  assert.doesNotMatch(report.prompt, /bot_07_cloud/);
+  const virtual = report.rows.find(r => r.mode === 'VIRTUAL' && r.id === 'bot_03_bb');
+  assert.equal(virtual.markets.find(m => m.market === 'KR').status, 'watch');
+});
+
+test('누락일 보충 시 배치 해제된 실전 봇의 신호율 급감은 관찰로만 표시한다', t => {
+  const db = setup(t);
+  runDailyReview(db, now);
+  db.exec(`INSERT INTO strategy_signals VALUES
+    ('20261214','0.0.31','bot_07_cloud','REAL','US','BUY',10),
+    ('20261214','0.0.31','bot_07_cloud','REAL','US','대기',90),
+    ('20261215','0.0.32','bot_07_cloud','REAL','US','BUY',1),
+    ('20261215','0.0.32','bot_07_cloud','REAL','US','대기',19999)`);
+  const later = now + 2 * 86400000;
+  assert.equal(runDailyReview(db, later), '2026-12-16');
+  assert.equal(runDailyReview(db, later), '2026-12-17');
+  const {report} = readDailyReview(db, '2026-12-16');
+  const us = report.rows.find(r => r.mode === 'REAL' && r.id === 'bot_07_cloud').markets[1];
+  assert.equal(us.signalPct, 0.005);
+  assert.equal(us.priorPct, 10);
+  assert.equal(us.status, 'watch');
+  assert.match(us.notes.join(' '), /80% 이상 감소/);
+  assert.equal(report.prompt, '');
+});

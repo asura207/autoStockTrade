@@ -206,6 +206,7 @@ export const api = {
   // [Antigravity-Comment] Lab, Risk-Guard & Stats (백테스팅, 리스크 가드, 실시간 SSE, 실전 통계)
   // ========================================================
   /** [Antigravity-Comment] 11대 퀀트 봇 가상 경쟁 아레나 리더보드 조회 */
+  getDailyReview: date => request('/api/daily-reviews' + (date ? '?date=' + encodeURIComponent(date) : '')),
   getStrategyStats: () => request('/api/performance/strategy-stats'),
   getLeaderboard: () => request('/api/performance/leaderboard'),
   /** [Antigravity-Comment] 과거 30영업일(+65일 워밍업) KRX 일봉 실데이터 기반 고속 백테스팅 실행 */

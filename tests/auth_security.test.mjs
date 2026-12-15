@@ -29,6 +29,7 @@ test('1. Auth Gate blocks unauthenticated /api/* requests even from 127.0.0.1 pr
   const { server, baseUrl } = await createTestServer();
   try {
     const protectedEndpoints = [
+      '/api/daily-reviews',
       '/api/system/settings',
       '/api/backup/export',
       '/api/bots',
@@ -93,6 +94,13 @@ test('2. Rejects removed hardcoded bypass passcodes and issues real HMAC cookie 
     assert.ok(setCookie.includes('HttpOnly'));
     assert.ok(setCookie.includes('SameSite=Lax'));
     const cookieHeader = setCookie.split(';')[0];
+
+    const headers = { Cookie: cookieHeader };
+    const daily = await fetch(`${baseUrl}/api/daily-reviews`, { headers });
+    assert.equal(daily.status, 200);
+    assert.deepEqual(await daily.json(), { dates: [], report: null });
+    assert.equal((await fetch(`${baseUrl}/api/daily-reviews?date=invalid`, { headers })).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/daily-reviews?date=2026-01-01`, { headers })).status, 404);
 
     // Cross-origin request must NOT receive wildcard CORS
     const corsEvilResp = await fetch(`${baseUrl}/api/system/settings`, {

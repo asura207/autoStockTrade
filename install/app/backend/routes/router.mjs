@@ -1,3 +1,4 @@
+import { readDailyReview } from '../services/daily_review.mjs';
 import { strategyStats } from '../common/strategy_controls.mjs';
 /**
  * [Antigravity-Comment]
@@ -189,6 +190,13 @@ export class Router {
       }
       if (pathname === '/api/stats/monthly-assets' && method === 'GET') {
         return await TradeController.getMonthlyAssets(req, res);
+      }
+      if (pathname === '/api/daily-reviews' && method === 'GET') {
+        const date = urlObj.searchParams.get('date');
+        if (date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(res, 400, '점검일 형식 오류');
+        const data = readDailyReview(getDb(), date);
+        if (date && !data.report) return sendError(res, 404, '해당 점검일의 보고서가 없습니다.');
+        return sendJson(res, 200, data, { 'Cache-Control': 'no-store' });
       }
       if (pathname === '/api/performance/strategy-stats' && method === 'GET') {
         return sendJson(res, 200, strategyStats(getDb()));

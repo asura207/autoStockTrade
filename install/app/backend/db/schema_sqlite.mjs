@@ -62,6 +62,11 @@ CREATE TABLE IF NOT EXISTS trades (
   algo_version TEXT,
   strategy_entry INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS daily_bot_reviews (
+  review_date TEXT PRIMARY KEY,
+  generated_at TEXT NOT NULL,
+  report_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS strategy_conditions (
   trade_day TEXT NOT NULL, algo_version TEXT NOT NULL, bot_id TEXT NOT NULL,
   trade_mode TEXT NOT NULL, market TEXT NOT NULL, condition_name TEXT NOT NULL,

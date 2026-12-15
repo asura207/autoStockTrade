@@ -4,7 +4,7 @@
  * - 아키텍처 위치: `main.jsx`에서 마운트되는 단일 페이지 대시보드 컨트롤 타워.
  * - 주요 책임:
  *   1. 게이트 보안 인증(`kis_gate_passed` / 24시간 TTL + KST 자정 00:00 만료) 및 전역 `kis:auth-expired` 처리.
- *   2. 5개 메인 탭(`REAL_TRADING`, `VIRTUAL_ARENA`, `STATS`, `NEWS`, `SETTINGS`) 네비게이션 및 상태 중앙 집중 관리.
+ *   2. 메인 탭 네비게이션 및 상태 중앙 집중 관리.
  *   3. 백엔드 SSE(`/api/events/stream`) 실시간 이벤트 구독 + 지수 백오프 자동 재연결 + 폴백 폴링(연결 시 30초 / 미연결 시 5초).
  *   4. 11대 퀀트 봇 제어, 주간 전략군 로테이션, 실전 예산 배분, AI(Gemini/Ollama) 스트리밍 브리핑·뉴스 분석, 긴급 킬스위치 및 확인 모달 오케스트레이션.
  */
@@ -26,6 +26,7 @@ import TradesTable from './components/trading/TradesTable';
 import LabPanel from './components/lab/LabPanel';
 import StatsPanel from './components/stats/StatsPanel';
 import NewsPanel from './components/news/NewsPanel';
+import DailyReviewPanel from './components/stats/DailyReviewPanel';
 import SettingsPanel from './components/settings/SettingsPanel';
 import OverseasDividendPanel from './components/dividends/OverseasDividendPanel';
 import { getStrategyFamilyMeta, summarizeFamilyCounts } from './utils/strategyFamilies';
@@ -49,7 +50,7 @@ export default function App() {
   const [onboardingRequired, setOnboardingRequired] = useState(false);
   const [onboardingStatus, setOnboardingStatus] = useState(null);
 
-  // [Antigravity-Comment] 2. 사이드바 메뉴 네비게이션 상태 ('REAL_TRADING' | 'VIRTUAL_ARENA' | 'STATS' | 'NEWS' | 'SETTINGS')
+  // [Antigravity-Comment] 2. 사이드바 메뉴 네비게이션 상태
   const [activeMenu, setActiveMenu] = useState('REAL_TRADING');
 
   // [Antigravity-Comment] 3. 전역 알림/확인 모달 상태 (`{ title, message, type, onConfirm, confirmColor, confirmText } | null`)
@@ -1548,6 +1549,7 @@ export default function App() {
         {/* [Antigravity-Comment] ========================================================
             MENU 3: 통계 (실전 매매 전용 일/주/월별 수익률 통계; 탭 상태는 localStorage 'kis_stats_tab' 영속화)
             ======================================================== */}
+        {activeMenu === 'DAILY_REVIEW' && <DailyReviewPanel />}
         {activeMenu === 'STATS' && (
           <StatsPanel
             statsData={statsData}

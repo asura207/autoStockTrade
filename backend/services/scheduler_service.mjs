@@ -1,3 +1,4 @@
+import { runDailyReview } from './daily_review.mjs';
 import { entryLimits, signalBatch } from '../common/strategy_controls.mjs';
 import { virtualSessionOpen, freshQuote, selectEntryQuotes } from '../common/quote_safety.mjs';
 import { virtualCooldowns } from '../common/virtual_engine.mjs';
@@ -240,6 +241,7 @@ export class SchedulerService {
     this.runDailyLogRotation({ silentIfNoop: true });
     this.scheduleNextMidnightLogRotation();
     
+    this.checkDailyReview();
     // 시작 시 즉시 30분 Flash 및 60분 Pro 최신 분석 상태 점검 및 실행
     this.checkAndRunScheduledLlmAnalysis().catch((err) => {
       console.warn('[SchedulerService] 초기 스케줄 분석 점검 오류:', err?.message || err);
@@ -250,6 +252,7 @@ export class SchedulerService {
     
     // 10초 간격으로 30분 Flash / 60분 Pro 슬롯, 일자 변경 로그 로테이션 및 매주 금요일 19:00 해외 배당 자동 동기화 체크
     this.aiScheduleTimer = setInterval(() => {
+      this.checkDailyReview();
       if (formatLocalYyyymmdd() !== this.lastLogRotationDate) {
         this.runDailyLogRotation({ silentIfNoop: false });
         this.scheduleNextMidnightLogRotation();
@@ -269,6 +272,21 @@ export class SchedulerService {
 
     // 시작 시 수급 DB가 비어 있거나 미백필 종목이 있으면 60일 백필을 백그라운드로 시작 (서버 기동은 막지 않는다)
     this.triggerInvestorFlowBackfillIfNeeded();
+  }
+
+  // 거래 루프나 LLM 호출이 지연되어도 별도 10초 타이머에서 확인한다.
+  checkDailyReview(now = Date.now()) {
+    const due = new Date(now).toISOString().slice(0, 10);
+    if (this.lastReviewDate === due) return;
+    try {
+      const date = runDailyReview(getDb(), now);
+      if (date) {
+        this.lastReviewDate = date;
+        console.log(`[일별 점검] ${date} 보고서 저장 완료`);
+      }
+    } catch (err) {
+      console.warn('[일별 점검] 생성 실패, 다음 주기에 재시도합니다.', err.message);
+    }
   }
 
   /**

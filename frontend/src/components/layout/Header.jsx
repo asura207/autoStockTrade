@@ -9,7 +9,7 @@
  * - 주요 기능:
  *   1. 브랜드/버전(`__APP_VERSION__` 또는 서버 `healthData.version`) 표기
  *   2. 키움(KR)·토스(US)·Ollama AI·국내/미국 장운영·시장 체제·주문 방화벽(킬스위치) 실시간 헬스 모니터링
- *   3. 5대 대시보드 메뉴(`REAL_TRADING`, `VIRTUAL_ARENA`, `STATS`, `NEWS`, `SETTINGS`) 전환
+ *   3. 대시보드 메뉴 전환
  *   4. DB 엔진 상태 표시, KST 자정(00:00) 세션 만료 카운트다운 및 수동 로그아웃
  *
  * [주요 의존 모듈 및 외부 연동]
@@ -25,6 +25,7 @@ import React from 'react';
 export const NAV_TABS = [
   { id: 'REAL_TRADING', icon: '🔥', label: '🔥 실전 매매', title: '실전 매매' },
   { id: 'VIRTUAL_ARENA', icon: '⚡', label: '⚡ 가상 경쟁 아레나', title: '가상 경쟁 아레나' },
+  { id: 'DAILY_REVIEW', icon: '📋', label: '📋 일별 점검', title: '일별 점검' },
   { id: 'STATS', icon: '📊', label: '📊 실전 수익/통계', title: '실전 수익/통계' },
   { id: 'OVERSEAS_DIVIDENDS', icon: '💵', label: '💵 해외 주식 배당', title: '해외 주식 배당' },
   { id: 'NEWS', icon: '📰', label: '📰 AI 뉴스/시황', title: 'AI 뉴스/시황' },
@@ -261,7 +262,7 @@ export default function Header({
       </div>
 
       {/* Navigation Menus (NAV_TABS) */}
-      {/* [Antigravity-Comment] 대시보드 6개 핵심 탭 메뉴 (해외 주식 배당 포함) */}
+      {/* [Antigravity-Comment] 대시보드 탭 메뉴 (해외 주식 배당 포함) */}
       <nav className="nav-menu">
         {NAV_TABS.map((tab) => {
           const displayTitle = tab.id === 'VIRTUAL_ARENA'
