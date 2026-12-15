@@ -1245,3 +1245,44 @@ test('12. 실전 봇 대기 상태(real_status_msg) 실시간 갱신: 레짐 방
     clearRealOrderCooldownsForTest();
   }
 });
+
+test('미국 개장 시 전일 캐시를 갱신하고 당일 봉 지연 중에는 분당 한 번 재조회한다', async t => {
+  const testMode = process.env.AUTOSTOCK_TEST_MODE;
+  t.after(() => { process.env.AUTOSTOCK_TEST_MODE = testMode; });
+  // 실제 캐시 만료 정책을 사용하되 외부 응답은 아래에서 대체한다.
+  process.env.AUTOSTOCK_TEST_MODE = '0';
+  let now = Date.parse('2026-12-14T14:29:55Z');
+  t.mock.method(Date, 'now', () => now);
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    const end = Date.parse(calls !== 3 ? '2026-12-11T14:30Z' : '2026-12-14T14:30Z');
+    const timestamp = Array.from({ length: 65 }, (_, i) => end / 1000 - (64 - i) * 86400);
+    const column = value => timestamp.map(() => value);
+    const quote = [{ open: column(100), high: column(105), low: column(95), close: column(102), volume: column(300) }];
+    return { ok: true, json: async () => ({ chart: { result: [{ timestamp, indicators: { quote } }] } }) };
+  });
+  const read = () => MarketService.buildEnrichedQuote({ code: 'TESTOPEN', market: 'US' },
+    { currentPrice: 142800, exchangeRate: 1400 }, { nowMs: now });
+  const reason = q => evaluatePureQuantAlgorithm({ strategy_type: 'MEAN_REVERSION' }, q).reason;
+  const before = await read();
+  assert.equal(before.open, null);
+  now += 5000;
+  const delayed = await read();
+  assert.equal(calls, 2);
+  assert.match(reason(before), /정규장 외/);
+  assert.match(reason(delayed), /정규장 중.*시가.*저가/);
+  now += 59000;
+  assert.equal((await read()).low, null);
+  assert.equal(calls, 2);
+  now += 1000;
+  const ready = await read();
+  assert.equal(calls, 3);
+  assert.deepEqual([ready.open, ready.high, ready.low], [140000, 147000, 133000]);
+  now += 61000;
+  await read();
+  assert.equal(calls, 3);
+  now += 600000;
+  assert.equal((await read()).open, 140000);
+  assert.equal(calls, 4);
+});

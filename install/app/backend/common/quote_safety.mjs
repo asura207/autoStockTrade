@@ -11,6 +11,14 @@ export function marketDate(market, ms) {
   return clocks[market].format(ms).replaceAll('-', '');
 }
 
+// 정규장 개장 전 받은 전일 봉은 즉시 갱신하고, 당일 봉이 늦으면 분당 한 번 재시도한다.
+export function needsUsBarRefresh(candles, fetchedAt, now) {
+  if (String(candles?.at(-1)?.date || '').replaceAll('-', '') === marketDate('US', now)) return false;
+  if (getUsMarketSessionStatus(new Date(now)).session !== 'US_REGULAR') return false;
+  return !Number.isFinite(fetchedAt) || now - fetchedAt >= 60000 ||
+    getUsMarketSessionStatus(new Date(fetchedAt)).session !== 'US_REGULAR';
+}
+
 export function quoteTime(value) {
   if (value == null || value === '') return NaN;
   if (typeof value === 'number' || /^\d+$/.test(value)) {

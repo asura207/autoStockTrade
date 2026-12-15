@@ -1,3 +1,4 @@
+import { needsUsBarRefresh } from './quote_safety.mjs';
 /**
  * backend/common/kiwoom_client.mjs — 키움증권 REST 시세·수급·해외원장 통합 게이트웨이 (Facade)
  */
@@ -609,7 +610,8 @@ export class KiwoomClient {
     if (!this.usMetaCache) this.usMetaCache = new Map();
     const usCacheKey = `US:${symbol}:${count}`;
     const cached = this.candleCache.get(usCacheKey);
-    if (cached && Date.now() - cached.ts < 300000 && cached.candles.length >= 20) {
+    if (cached && Date.now() - cached.ts < 300000 && cached.candles.length >= 20 &&
+        !needsUsBarRefresh(cached.candles, cached.ts, Date.now())) {
       return cached.candles;
     }
 

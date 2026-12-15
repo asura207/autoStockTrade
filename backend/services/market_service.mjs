@@ -1,4 +1,5 @@
-import { marketDate } from '../common/quote_safety.mjs';
+import { getUsMarketSessionStatus } from '../common/market_session.mjs';
+import { marketDate, needsUsBarRefresh } from '../common/quote_safety.mjs';
 /**
  * [Antigravity-Comment]
  * market_service.mjs - 국내(키움)·미국(토스) 통합 시세, 캔들 캐시, 장중 VWAP 및 기술적 지표 조립 서비스
@@ -325,7 +326,9 @@ export class MarketService {
     const ttlMs = entry?.isSynthetic
       ? 30000
       : (isUsCode && process.env.AUTOSTOCK_TEST_MODE !== '1' ? US_META_FRESH_TTL_MS : 600000);
-    const isStale = !entry || !Array.isArray(entry.candles) || entry.candles.length < 20 || (now - entry.fetchedAt > ttlMs);
+    const retryUsBar = isUsCode && entry && needsUsBarRefresh(entry.candles, entry.fetchedAt, now);
+    const isStale = !entry || !Array.isArray(entry.candles) || entry.candles.length < 20 || (now - entry.fetchedAt > ttlMs)
+      || retryUsBar;
 
     if (isStale) {
       // 1) 영속 DB(ohlcv_candles) 캐시 우선 로드
@@ -336,7 +339,8 @@ export class MarketService {
         Boolean(usMetaNow?.fetchedAt) && (now - Number(usMetaNow.fetchedAt)) < US_META_FRESH_TTL_MS
       );
       const effectiveDbTtlMs = isUsCode ? US_META_FRESH_TTL_MS : DB_CANDLE_FRESH_TTL_MS;
-      const isDbFresh = dbCached.candles.length >= 20 && (
+      const staleUsBar = isUsCode && needsUsBarRefresh(dbCached.candles, dbCached.latestUpdatedAtMs, now);
+      const isDbFresh = !retryUsBar && !staleUsBar && dbCached.candles.length >= 20 && (
         process.env.AUTOSTOCK_TEST_MODE === '1' ||
         (isUsMetaFresh && dbCached.latestUpdatedAtMs > 0 && (now - dbCached.latestUpdatedAtMs) < effectiveDbTtlMs)
       );
@@ -349,7 +353,12 @@ export class MarketService {
         };
       } else {
         const realCandles = await kiwoomClient.getDailyCandles(code, 65);
-        if (Array.isArray(realCandles) && realCandles.length >= 20) {
+        // 공급자가 전일까지만 반환해도 이미 저장한 당일 실봉을 잃지 않는다.
+        const today = isUsCode ? marketDate('US', now) : null;
+        const keepToday = isUsCode && dbCached.candles.length >= 20 &&
+          String(dbCached.candles.at(-1).date).replaceAll('-', '') === today &&
+          String(realCandles?.at(-1)?.date).replaceAll('-', '') !== today;
+        if (!keepToday && Array.isArray(realCandles) && realCandles.length >= 20) {
           const scaled = scaleUsCandlesToKrw(realCandles, usdRate);
           saveCandlesToDb(code, scaled, '1d');
           entry = {
@@ -511,6 +520,7 @@ export class MarketService {
         current_price: currentPrice,
         price: currentPrice,
         change_pct: changeRate,
+        usSessionAtQuote: isUs ? getUsMarketSessionStatus(new Date(nowMsForFlow)).session : undefined,
         open: resolvedOpen,
         high: resolvedHigh,
         low: resolvedLow,

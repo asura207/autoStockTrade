@@ -251,9 +251,14 @@ export function evaluatePureQuantAlgorithm(bot, stock, options = {}) {
   const requiresOpen = ['VOLATILITY_BREAKOUT', 'MEAN_REVERSION', 'SUPERTREND',
     'ICHIMOKU_BREAKOUT', 'JACK_KELLOGG_VWAP', 'MA_PULLBACK'].includes(bot.strategy_type);
   const requiresLow = ['MEAN_REVERSION', 'ENVELOPE_REVERSAL'].includes(bot.strategy_type);
-  if ((requiresOpen && !(openPrice > 0)) || (requiresLow && !(low > 0))
-      || (bot.strategy_type === 'JACK_KELLOGG_VWAP' && !(high > 0))) {
-    return { shouldBuy: false, score: 0, reason: '전략 필수 시가·고가·저가 데이터 부족' };
+  const missing = [];
+  if (requiresOpen && !(openPrice > 0)) missing.push('시가');
+  if (bot.strategy_type === 'JACK_KELLOGG_VWAP' && !(high > 0)) missing.push('고가');
+  if (requiresLow && !(low > 0)) missing.push('저가');
+  if (missing.length) {
+    const session = stock.usSessionAtQuote;
+    const context = !session ? '전략 필수' : session === 'US_REGULAR' ? '미국 정규장 중' : '미국 정규장 외 일봉 대기';
+    return { shouldBuy: false, score: 0, reason: `${context} ${missing.join('·')} 데이터 부족` };
   }
 
   switch (bot.strategy_type) {
