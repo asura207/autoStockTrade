@@ -830,9 +830,7 @@ export async function runRealTradingTrackWithSoftRouting({
       }
 
       // 1) 봇 고유의 퀀트 알고리즘 진입 시그널 평가 (시장 브레드스 방어 게이트 포함)
-      const marketBreadth = breadthFor(stock);
-      const quantSig = evaluatePureQuantAlgorithm(realBot, stock, { marketBreadth });
-      signals.add(stock, quantSig.shouldBuy ? 'BUY' : quantSig.reason);
+      const quantSig = signals.evaluate(stock, breadthFor(stock));
       if (!quantSig || !(quantSig.shouldBuy || quantSig.signal === 'BUY')) continue;
 
       // 2) Soft Regime Router 게이트키퍼 평가 (허용 여부 + 예산 배수)

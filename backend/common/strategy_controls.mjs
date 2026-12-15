@@ -1,3 +1,4 @@
+import { evaluatePureQuantAlgorithm } from './quant_algorithms.mjs';
 import { APP_VERSION } from '../config/version.mjs';
 import { isUsSymbol } from './trade_ledger.mjs';
 import { marketDate } from './quote_safety.mjs';
@@ -61,7 +62,26 @@ export function entryLimits(db, botId, mode, now, configs) {
 
 export function signalBatch(db, bot, mode, now) {
   const counts = new Map();
+  const conditions = new Map();
   return {
+    evaluate(stock, marketBreadth) {
+      const market = isUsSymbol(stock.code, stock.market) ? 'US' : 'KR';
+      const result = evaluatePureQuantAlgorithm(bot, stock, {
+        marketBreadth,
+        onCondition(name, passed) {
+          const key = market + name;
+          const row = conditions.get(key) || { market, name, evaluated: 0, passed: 0, missing: 0 };
+          if (passed === null) row.missing++;
+          else {
+            row.evaluated++;
+            if (passed) row.passed++;
+          }
+          conditions.set(key, row);
+        },
+      });
+      this.add(stock, result.shouldBuy ? 'BUY' : result.reason);
+      return result;
+    },
     add(stock, reason) {
       const market = isUsSymbol(stock.code, stock.market) ? 'US' : 'KR';
       // 가격·시각 등 매 틱 달라지는 수치는 통계 키에서 제외한다.
@@ -80,7 +100,22 @@ export function signalBatch(db, bot, mode, now) {
           VALUES ${rows.map(() => '(?,?,?,?,?,?,?)').join(',')}
           ON CONFLICT (trade_day,algo_version,bot_id,trade_mode,market,reason)
           DO UPDATE SET hits=strategy_signals.hits+excluded.hits`).run(...params);
+        counts.clear();
       } catch (e) { console.warn('[전략 통계 저장 실패]', e.message); }
+      if (!conditions.size) return;
+      const details = [...conditions.values()];
+      try {
+        db.prepare(`INSERT INTO strategy_conditions
+          (trade_day,algo_version,bot_id,trade_mode,market,condition_name,evaluated,passed,missing)
+          VALUES ${details.map(() => '(?,?,?,?,?,?,?,?,?)').join(',')}
+          ON CONFLICT (trade_day,algo_version,bot_id,trade_mode,market,condition_name)
+          DO UPDATE SET evaluated=strategy_conditions.evaluated+excluded.evaluated,
+            passed=strategy_conditions.passed+excluded.passed,
+            missing=strategy_conditions.missing+excluded.missing`)
+          .run(...details.flatMap(r => [marketDate(r.market, now), APP_VERSION, bot.bot_id, mode,
+            r.market, r.name, r.evaluated, r.passed, r.missing]));
+        conditions.clear();
+      } catch (e) { console.warn('[진입 조건 통계 저장 실패]', e.message); }
     },
   };
 }
@@ -88,6 +123,10 @@ export function signalBatch(db, bot, mode, now) {
 export function strategyStats(db) {
   return {
     version: APP_VERSION,
+    conditions: db.prepare(`SELECT *, evaluated-passed AS failed FROM strategy_conditions
+      WHERE trade_day IN (SELECT DISTINCT trade_day FROM strategy_conditions ORDER BY trade_day DESC LIMIT 7)
+      ORDER BY trade_day DESC, algo_version DESC, trade_mode, market, bot_id, condition_name`).all()
+      .map(row => ({ ...row, failure_pct: row.evaluated ? 100 * row.failed / row.evaluated : null })),
     signals: db.prepare('SELECT * FROM strategy_signals ORDER BY trade_day DESC, hits DESC LIMIT 3000').all(),
     performance: db.prepare(`SELECT COALESCE(algo_version,'legacy') AS version, bot_id, trade_mode,
       COUNT(*) AS trades, SUM(profit_krw) AS net_krw, SUM(CASE WHEN profit_krw>0 THEN 1 ELSE 0 END) AS wins

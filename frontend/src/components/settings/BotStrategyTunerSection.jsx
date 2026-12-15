@@ -1,3 +1,4 @@
+import { EntryConditionStats } from './EntryConditionStats';
 import React, { useState } from "react";
 import { StrategyFamilyBadge } from "../../utils/strategyFamilies";
 import { api } from "../../services/api";
@@ -73,6 +74,7 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
   const [configObj, setConfigObj] = useState({});
   const [scope, setScope] = useState('ALL');
   const [stats, setStats] = useState(null);
+  const [statsError, setStatsError] = useState('');
   // [Antigravity-Comment] 파라미터 저장 요청 진행 중 여부 (중복 클릭 방지)
   const [saving, setSaving] = useState(false);
   // [Antigravity-Comment] Walk-Forward Dry-Run 시뮬레이션 실행 중 여부
@@ -445,9 +447,12 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
 
         <div style={{marginTop: 16, fontSize: 13}}>
           <button type="button" onClick={async () => {
+            setStatsError('');
             try { setStats(await api.getStrategyStats()); }
-            catch (err) { setDryRunError(err.message); }
-          }}>버전별 청산 성적과 신호 통계 조회</button>
+            catch (err) { setStatsError(err.message); }
+          }}>진입 조건별 탈락률 · 청산 성적 · 신호 통계 조회</button>
+          {statsError && <p role="alert">통계를 불러오지 못했습니다. {statsError}</p>}
+          {stats && <EntryConditionStats rows={stats.conditions} botId={currentBot.bot_id} scope={scope} />}
           {stats && <div style={{maxHeight: 180, overflowY: 'auto'}}>
             <p>청산 손익 · 기록 시작 전 거래는 legacy로 표시됩니다.</p>
             {stats.performance.filter(r => r.bot_id === currentBot.bot_id).map(r =>

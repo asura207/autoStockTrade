@@ -134,6 +134,11 @@ const BACKUP_TABLES_SPEC = [
     mirrorDeletes: true,
   },
   {
+    table: 'strategy_conditions',
+    conflictKey: ['trade_day', 'algo_version', 'bot_id', 'trade_mode', 'market', 'condition_name'],
+    selectSql: 'SELECT * FROM strategy_conditions',
+  },
+  {
     table: 'strategy_signals',
     conflictKey: ['trade_day', 'algo_version', 'bot_id', 'trade_mode', 'market', 'reason'],
     selectSql: 'SELECT * FROM strategy_signals',

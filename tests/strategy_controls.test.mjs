@@ -110,3 +110,36 @@ test('자동 선출 표본 부족 시 기존 실전 배정과 보유 상태를 �
   assert.equal(result.reason, 'INSUFFICIENT_CURRENT_VERSION_RESULTS');
   assert.deepEqual(db.prepare('SELECT bot_id,is_real_selected,is_real_running FROM bots ORDER BY bot_id').all(), before);
 });
+
+test('세부 조건은 동시 탈락·자료 부족을 구분하고 앞 단계 차단 이후에는 집계하지 않는다', () => {
+  const bot = { bot_id: 'metrics-test', strategy_type: 'VOLATILITY_BREAKOUT' };
+  const stock = { code: 'AAPL', market: 'US', price: 103, open: 100, prev_range: 2,
+    ma20: 101, volume_ratio: 3, rsi14: 50 };
+  const run = (mode, q, marketBreadth) => {
+    const batch = signalBatch(db, bot, mode, clock.nowMs);
+    const result = batch.evaluate(q, marketBreadth);
+    assert.deepEqual(result, entry(bot, q, { marketBreadth }));
+    batch.flush();
+    batch.flush();
+  };
+  run('REAL', stock, 1);
+  run('REAL', { ...stock, volume_ratio: 1, rsi14: 85 }, 1);
+  run('REAL', { ...stock, rsi14: undefined }, 1);
+  run('REAL', stock, 0.1);
+  run('VIRTUAL', stock, 1);
+  run('REAL', { ...stock, code: '005930', market: 'KR', hhmm: 1000 }, 1);
+  const stats = strategyStats(db);
+  const rows = stats.conditions.filter(r => r.bot_id === bot.bot_id);
+  const metric = (name, market = 'US', mode = 'REAL') =>
+    rows.find(r => r.condition_name === name && r.market === market && r.trade_mode === mode);
+  assert.equal(metric('시장 강도').evaluated, 4);
+  assert.equal(metric('시장 강도').failed, 1);
+  assert.equal(metric('거래량 배수').evaluated, 3);
+  assert.equal(metric('거래량 배수').failed, 1);
+  assert.equal(metric('RSI 상한').missing, 1);
+  assert.equal(metric('RSI 상한').failure_pct, 50);
+  assert.equal(metric('RSI 상한', 'KR').passed, 1);
+  assert.equal(metric('RSI 상한', 'US', 'VIRTUAL').failed, 0);
+  assert.equal(stats.signals.find(r => r.bot_id === bot.bot_id && r.market === 'US' &&
+    r.trade_mode === 'REAL' && r.reason === 'BUY').hits, 1);
+});

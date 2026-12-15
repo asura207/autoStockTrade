@@ -29,7 +29,6 @@ import {
 } from "../common/pre_trade_guard.mjs";
 import {
   parseBotConfig,
-  evaluatePureQuantAlgorithm,
   evaluatePureQuantExit,
   calculateDynamicPositionSize,
   createMarketBreadthLookup,
@@ -867,8 +866,7 @@ export class SchedulerService {
       const breadthFor = createMarketBreadthLookup(entryQuotes);
 
       for (const stock of pool) {
-        const sig = evaluatePureQuantAlgorithm(bot, stock, { marketBreadth: breadthFor(stock) });
-        signals.add(stock, sig.shouldBuy ? 'BUY' : sig.reason);
+        const sig = signals.evaluate(stock, breadthFor(stock));
         if (sig.shouldBuy && (!bestSignal || sig.score > bestSignal.score)) {
           bestStock = stock;
           bestSignal = sig;

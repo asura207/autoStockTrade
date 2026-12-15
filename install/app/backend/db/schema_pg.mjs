@@ -62,6 +62,12 @@ CREATE TABLE IF NOT EXISTS trades (
   algo_version TEXT,
   strategy_entry INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS strategy_conditions (
+  trade_day TEXT NOT NULL, algo_version TEXT NOT NULL, bot_id TEXT NOT NULL,
+  trade_mode TEXT NOT NULL, market TEXT NOT NULL, condition_name TEXT NOT NULL,
+  evaluated INTEGER NOT NULL, passed INTEGER NOT NULL, missing INTEGER NOT NULL,
+  PRIMARY KEY(trade_day,algo_version,bot_id,trade_mode,market,condition_name)
+);
 CREATE TABLE IF NOT EXISTS strategy_signals (
   trade_day TEXT NOT NULL, algo_version TEXT NOT NULL, bot_id TEXT NOT NULL,
   trade_mode TEXT NOT NULL, market TEXT NOT NULL, reason TEXT NOT NULL, hits INTEGER NOT NULL,
