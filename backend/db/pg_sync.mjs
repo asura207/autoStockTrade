@@ -37,7 +37,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '../..');
 
 /**
  * [Antigravity-Comment]
- * PostgreSQL -> SQLite 페일오버 백업 대상 14개 테이블 명세
+ * PostgreSQL -> SQLite 페일오버 백업 대상 테이블 명세
  * - `table`: 동기화할 대상 테이블명
  * - `conflictKey`: SQLite `ON CONFLICT(...) DO UPDATE` 기준이 되는 PK 또는 UNIQUE 키
  * - `selectSql`: PostgreSQL에서 읽어올 쿼리 (이력/로그성 대용량 테이블은 최신 100~500건만 유지해 백업 부하 제한)
@@ -132,6 +132,11 @@ const BACKUP_TABLES_SPEC = [
     conflictKey: 'unique_key',
     selectSql: 'SELECT unique_key, ticker, stock_name, buy_date, qty, buy_price_usd, buy_amount_usd, fx_rate, buy_price_krw, buy_amount_krw, source, memo, created_at, updated_at FROM overseas_stock_purchases ORDER BY buy_date ASC, id ASC',
     mirrorDeletes: true,
+  },
+  {
+    table: 'strategy_signals',
+    conflictKey: ['trade_day', 'algo_version', 'bot_id', 'trade_mode', 'market', 'reason'],
+    selectSql: 'SELECT * FROM strategy_signals',
   },
   {
     table: 'ohlcv_candles',

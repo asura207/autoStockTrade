@@ -348,3 +348,27 @@ test('6. NotificationService 샘플 플레이스홀더 차단 및 테스트 모�
     else process.env.ALLOW_TEST_WEBHOOKS = prevAllowTest;
   }
 });
+
+test('전략 신호 백업은 모드와 사유를 구분하고 누적 횟수를 최신 값으로 교체한다', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ast-signals-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sqlitePath = path.join(dir, 'backup.db');
+  const row = { trade_day: '20261214', algo_version: '0.0.26', bot_id: 'bot_03',
+    market: 'US', trade_mode: 'REAL', reason: 'BUY', hits: 1 };
+  for (const hits of [2, 5]) {
+    const result = await syncPgToSqliteBackup({
+      sqlitePath,
+      pgQueryFn: async (_, table) => table === 'strategy_signals'
+        ? [{ ...row, hits }, { ...row, trade_mode: 'VIRTUAL' }, { ...row, reason: '시장 국면 차단' }]
+        : [],
+    });
+    assert.equal(result.syncedCounts.strategy_signals, 3);
+  }
+  const backup = new (require('node:sqlite').DatabaseSync)(sqlitePath);
+  try {
+    assert.equal(backup.prepare('SELECT COUNT(*) AS n FROM strategy_signals').get().n, 3);
+    assert.equal(backup.prepare("SELECT hits FROM strategy_signals WHERE trade_mode='REAL' AND reason='BUY'").get().hits, 5);
+  } finally {
+    backup.close();
+  }
+});
