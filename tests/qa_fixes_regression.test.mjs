@@ -236,7 +236,7 @@ test('QA-4. US_FRACTIONAL closed-market does NOT block KR_UNIT fallback & compou
     const res = await runRealTradingTrackWithSoftRouting({
       db,
       allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(),
-      candidateQuotes: [usQuote, krQuote],
+      candidateQuotes: [usQuote, krQuote].map(q => ({ ...q, timestamp: '2026-11-19T01:30:00Z' })),
       marketStatus: { isOpen: true, phase: 'REGULAR', kr: { isOpen: true, phase: 'REGULAR' } },
       tossBal: { isMock: false, availableCash: 200000, availableUsd: 20, holdings: [] },
       usMarket: { isOpen: false, phase: 'AFTER_MARKET', isFractionalOrderable: false, exchangeRate: 1345 },
@@ -255,7 +255,7 @@ test('QA-4. US_FRACTIONAL closed-market does NOT block KR_UNIT fallback & compou
     await runRealTradingTrackWithSoftRouting({
       db,
       allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(),
-      candidateQuotes: [krQuote],
+      candidateQuotes: [{ ...krQuote, timestamp: '2026-11-19T01:31:00Z' }],
       marketStatus: { isOpen: true, phase: 'REGULAR', kr: { isOpen: true, phase: 'REGULAR' } },
       tossBal: { isMock: false, availableCash: 200000, availableUsd: 0, holdings: [] },
       usMarket: { isOpen: false, phase: 'CLOSED', isFractionalOrderable: false, exchangeRate: 1345 },

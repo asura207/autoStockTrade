@@ -836,13 +836,18 @@ test('실전 혼합 후보에서 국내 약세는 미국 돌파 신호를 차단
   const allBots = db.prepare('SELECT * FROM bots').all();
   const candidateQuotes = Array.from({ length: 10 }, (_, i) => ({
     code: i < 5 ? String(100000 + i) : 'US' + i, market: i < 5 ? 'KR' : 'US',
-    current_price: 102, open: 100, high: 103, low: 99, ma20: i < 5 ? 110 : 100,
+    fetchedAt: '2026-12-14T03:00:00Z', current_price: 102, open: 100, high: 103, low: 99, ma20: i < 5 ? 110 : 100,
     volume_ratio: 5, prev_range: 2, rsi14: 50, ma5: 101, ma60: 90, hhmm: 1000,
   }));
+  // 매도 처리 중 만료되는 하락 시세를 포함하면 미국 시장 강도가 5/13으로 떨어진다.
+  for (let i = 0; i < 8; i++) {
+    candidateQuotes.push({ ...candidateQuotes[5], code: 'OLD' + i, ma20: 110, fetchedAt: '2026-12-14T02:59:10Z' });
+  }
   await runRealTradingTrackWithSoftRouting({
-    db, allBots, candidateQuotes, nowIso: '2026-12-14T16:00:00Z',
-    marketStatus: { kr: { phase: 'CLOSED' } },
-    usMarket: { isOpen: true, phase: 'REGULAR', isFractionalOrderable: true, exchangeRate: 1350 },
+    db, allBots, candidateQuotes, nowIso: '2026-12-14T03:00:00Z',
+    entryClock: () => Date.parse('2026-12-14T03:00:11Z'),
+    marketStatus: { kr: { phase: 'REGULAR' } },
+    usMarket: { isOpen: true, phase: 'DAY_MARKET', isFractionalOrderable: false, exchangeRate: 1350 },
     tossBal: { holdings: [], availableCash: 1000000, totalAssetAmount: 1000000, cashVerified: true, holdingsVerified: true },
     evaluateGateFn: async () => ({ allowNewBuy: false }),
     executeRealBuyOrderWithPriority: async () => assert.fail('주문 금지'),

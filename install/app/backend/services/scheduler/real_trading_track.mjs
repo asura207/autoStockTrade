@@ -1,3 +1,4 @@
+import { selectEntryQuotes } from '../../common/quote_safety.mjs';
 import { entryLimits, signalBatch } from '../../common/strategy_controls.mjs';
 import { confirmedQuantity, fillDetails, needsReconciliation } from "../../common/order_fill.mjs";
 /**
@@ -65,6 +66,7 @@ export async function runRealTradingTrackWithSoftRouting({
   executeRealSellOrder = null,
   executeRealBuyOrderWithPriority = null,
   nowIso = new Date().toISOString(),
+  entryClock = () => Date.parse(nowIso),
 }) {
   const quotes = candidateQuotes || enrichedCandidates || [];
   const botMap = new Map(allBots.map((b) => [b.bot_id, b]));
@@ -715,9 +717,14 @@ export async function runRealTradingTrackWithSoftRouting({
   }
 
   const us23hSettings = loadUs23hSettings(db);
-  const cycleNowMs = Date.parse(nowIso) || Date.now();
+  // 잔고 대사와 매도 처리 중 시세가 만료될 수 있으므로 매수 평가 직전에 다시 확인한다.
+  const cycleNowMs = entryClock() || Date.now();
   const usSession = resolveUsSessionForTrading(usMarket, us23hSettings, cycleNowMs);
-  const breadthFor = createMarketBreadthLookup(quotes);
+  const entryQuotes = selectEntryQuotes(quotes, cycleNowMs, {
+    krPhase: marketStatus?.kr?.phase || marketStatus?.phase,
+    usSession, priorityList, allowAtsOnlyBuy: us23hSettings.us_allow_ats_only_buy,
+  });
+  const breadthFor = createMarketBreadthLookup(entryQuotes);
   const MAX_TOTAL_SLOTS = us23hSettings.max_total_positions_per_bot;
   const MAX_KR_SLOTS = us23hSettings.max_kr_positions_per_bot;
   const MAX_US_SLOTS = us23hSettings.max_us_positions_per_bot;
@@ -792,8 +799,7 @@ export async function runRealTradingTrackWithSoftRouting({
     let skippedBySlotLimit = 0;
     let skippedByBlacklist = 0;
 
-    for (const stock of quotes) {
-      if (!stock || !stock.code || stock.isMock || stock.isSyntheticCandles) continue;
+    for (const stock of entryQuotes) {
       if (cooling.has(stock.code) || limits.has(stock.code)) {
         signals.add(stock, limits.get(stock.code) || '재진입 대기');
         continue;
@@ -803,7 +809,7 @@ export async function runRealTradingTrackWithSoftRouting({
       const isAlreadyHeld = heldCodes.includes(stock.code) || reservedSymbolsInCycle.has(stock.code);
       if (isAlreadyHeld) {
         try {
-          const heldSig = evaluatePureQuantAlgorithm(realBot, stock);
+          const heldSig = evaluatePureQuantAlgorithm(realBot, stock, { marketBreadth: breadthFor(stock) });
           if (heldSig && (heldSig.shouldBuy || heldSig.signal === 'BUY')) {
             heldQuantBuyNames.push(stock.name || stock.code);
           }

@@ -1,3 +1,4 @@
+import { isUsSymbol } from './trade_ledger.mjs';
 import { getUsMarketSessionStatus } from './market_session.mjs';
 
 const clocks = Object.fromEntries(['KR', 'US'].map(market => [market,
@@ -53,6 +54,35 @@ export function virtualSessionOpen(market, side, ms, fractional = false) {
   const minute = kst.getUTCHours() * 60 + kst.getUTCMinutes();
   return market === 'KR' && kst.getUTCDay() >= 1 && kst.getUTCDay() <= 5
     && minute >= 540 && minute < 930;
+}
+
+// 시장 강도와 신규 진입은 같은 시세 집합에서 시작한다. 보유·청산 검사는 별도로 유지한다.
+export function selectEntryQuotes(quotes, nowMs, real = null) {
+  const usClock = getUsMarketSessionStatus(new Date(nowMs), { allowAtsOnlyBuy: real?.allowAtsOnlyBuy });
+  const krOpen = virtualSessionOpen('KR', 'BUY', nowMs) && (!real?.krPhase || real.krPhase === 'REGULAR');
+  const session = real?.usSession;
+  const priority = real?.priorityList ?? ['KR_UNIT', 'US_UNIT', 'US_FRACTIONAL'];
+  const candidates = [];
+  for (const q of quotes) {
+    if (!q?.code || q.isMock || q.isSyntheticCandles) continue;
+    const price = Number(q.current_price || q.price || q.currentPrice);
+    if (!Number.isFinite(price) || price <= 0) continue;
+    const market = isUsSymbol(q.code, q.market) ? 'US' : 'KR';
+    if (market === 'KR') {
+      if (!krOpen || !priority.includes('KR_UNIT')) continue;
+    } else {
+      if (usClock.isOpeningNoiseWindow) continue;
+      if (real) {
+        // 실전은 종목이 소수점 지원 대상이어도 허용된 시간에 온주로 주문할 수 있다.
+        if (!session || session.session !== usClock.session || session.isOpeningNoiseWindow) continue;
+        const unit = priority.includes('US_UNIT') && session.canBuyUnit && usClock.canBuyUnit;
+        const fractional = priority.includes('US_FRACTIONAL') && session.canTradeFractional && usClock.canTradeFractional;
+        if (!unit && !fractional) continue;
+      } else if (usClock.session !== 'US_REGULAR' || (q.isFractional && !usClock.canTradeFractional)) continue;
+    }
+    if (freshQuote(q, market, nowMs)) candidates.push(q.market === market ? q : { ...q, market });
+  }
+  return candidates;
 }
 
 // 시간표만으로 공휴일을 판정하지 않는다. 미국은 브로커 캘린더, 국내는 당일 거래가 있는 일봉을 확인한다.

@@ -173,7 +173,7 @@ test('3. 한·미 슬롯 분리(국내 2종목 보유 시 3번째 슬롯 미국 
     const res = await runRealTradingTrackWithSoftRouting({
       db,
       allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(),
-      candidateQuotes: [usQuote],
+      candidateQuotes: [{ ...usQuote, timestamp: '2026-12-08T03:00:00Z' }],
       tossBal: { isMock: false, availableCash: 500000, availableUsd: 400, holdings: [] },
       marketStatus: { kr: { phase: 'REGULAR' }, phase: 'REGULAR' },
       regimeInfo: { regime: 'HOLD_CASH', isKrHalt: true },

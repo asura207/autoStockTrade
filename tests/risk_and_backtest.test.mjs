@@ -91,7 +91,7 @@ test('Track A-1. Daily Loss Kill-Switch (-4.0% <= -3.5%) blocks Phase B-2 new bu
     const res = await runRealTradingTrackWithSoftRouting({
       db,
       allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(),
-      candidateQuotes: [buyCandidate],
+      candidateQuotes: [{ ...buyCandidate, timestamp: nowIso }],
       marketStatus: { isOpen: true, phase: 'REGULAR', kr: { isOpen: true, phase: 'REGULAR' } },
       tossBal: {
         isMock: false,
@@ -184,7 +184,7 @@ test('Track A-2. order_intents blocks duplicate live orders within 60s and recon
 
     const commonArgs = {
       db,
-      candidateQuotes: [krQuote],
+      candidateQuotes: [{ ...krQuote, timestamp: nowIso }],
       marketStatus: { isOpen: true, phase: 'REGULAR', kr: { isOpen: true, phase: 'REGULAR' } },
       tossBal: { isMock: false, availableCash: 500000, availableUsd: 0, totalAssetAmount: 500000, holdings: [] },
       usMarket: { isOpen: false, phase: 'CLOSED', isFractionalOrderable: false, exchangeRate: 1345 },

@@ -489,7 +489,7 @@ test('6. Real Routing & Micro Account: 900원($1 미만) 차단/안내, 2,000원
     db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('purchase_priority', '[\"KR_UNIT\",\"US_UNIT\",\"US_FRACTIONAL\"]')").run();
 
     const realUsQuote = {
-      ...baseQuote,
+      ...baseQuote, timestamp: '2026-11-16T15:00:00Z',
       code: 'AAPL',
       symbol: 'AAPL',
       name: '애플',
@@ -520,7 +520,7 @@ test('6. Real Routing & Micro Account: 900원($1 미만) 차단/안내, 2,000원
       tossBal: { isMock: false, availableCash: 900, availableUsd: 0, holdings: [] },
       usMarket: { isOpen: true, phase: 'REGULAR', isFractionalOrderable: true, exchangeRate: 1345 },
       evaluateGateFn: async () => ({ allowNewBuy: true, regime: 'BULLISH_MOMENTUM', regimeMultiplier: 1.0, reason: '테스트 통과' }),
-      nowIso: '2026-11-15T15:00:00.000Z',
+      nowIso: '2026-11-16T15:00:00.000Z',
     });
     assert.equal(executedCalls.length, 0);
     const bot1AfterShort = getBot(bot1);
@@ -537,7 +537,7 @@ test('6. Real Routing & Micro Account: 900원($1 미만) 차단/안내, 2,000원
       tossBal: { isMock: false, availableCash: 2000, availableUsd: 0, holdings: [] },
       usMarket: { isOpen: true, phase: 'REGULAR', isFractionalOrderable: true, exchangeRate: 1345 },
       evaluateGateFn: async () => ({ allowNewBuy: true, regime: 'BULLISH_MOMENTUM', regimeMultiplier: 1.0, reason: '풀링 검증' }),
-      nowIso: '2026-11-15T15:01:00.000Z',
+      nowIso: '2026-11-16T15:01:00.000Z',
     });
     assert.equal(executedCalls.length, 1);
     assert.equal(executedCalls[0].symbol, 'AAPL');
@@ -554,11 +554,11 @@ test('6. Real Routing & Micro Account: 900원($1 미만) 차단/안내, 2,000원
     const resMicro = await runRealTradingTrackWithSoftRouting({
       db,
       allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(),
-      candidateQuotes: [realUsQuote],
+      candidateQuotes: [{ ...realUsQuote, timestamp: '2026-11-16T15:02:00Z' }],
       tossBal: { isMock: false, availableCash: 57, availableUsd: 11.89, holdings: [{ stockCode: 'SBUX', stockName: '스타벅스', qty: 0.009689, avgBuyPrice: 144501, currentPrice: 142756, unrealizedProfitPct: -1.19 }] },
       usMarket: { isOpen: true, phase: 'REGULAR', isFractionalOrderable: true, exchangeRate: 1334 },
       evaluateGateFn: async () => ({ allowNewBuy: true, regime: 'BEARISH_DEFENSE', regimeMultiplier: 0.3, reason: '소액 스나이핑 검증' }),
-      nowIso: '2026-11-15T15:02:00.000Z',
+      nowIso: '2026-11-16T15:02:00.000Z',
     });
     assert.equal(executedCalls.length, 1);
     assert.equal(executedCalls[0].symbol, 'AAPL');
@@ -633,7 +633,7 @@ test('6. Real Routing & Micro Account: 900원($1 미만) 차단/안내, 2,000원
       evaluateGateFn: async () => ({ allowNewBuy: true, regime: 'BULLISH_MOMENTUM', regimeMultiplier: 1.0, reason: '쿨다운 검증' }),
     };
 
-    const t0 = Date.parse('2026-11-15T15:00:00.000Z');
+    const t0 = Date.parse('2026-11-16T15:00:00.000Z');
     await runRealTradingTrackWithSoftRouting({ ...commonArgs, allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(), nowIso: new Date(t0).toISOString() });
     assert.equal(executedCalls.length, 1);
 
@@ -642,7 +642,7 @@ test('6. Real Routing & Micro Account: 900원($1 미만) 차단/안내, 2,000원
     assert.equal(executedCalls.length, 1);
 
     // 6분 뒤 쿨다운 만료 -> 재호출 허용
-    await runRealTradingTrackWithSoftRouting({ ...commonArgs, allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(), nowIso: new Date(t0 + 360000).toISOString() });
+    await runRealTradingTrackWithSoftRouting({ ...commonArgs, candidateQuotes: [{ ...realUsQuote, timestamp: t0 + 360000 }], allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(), nowIso: new Date(t0 + 360000).toISOString() });
     assert.equal(executedCalls.length, 2);
   } finally {
     pythonBridge.executeOrder = origExecuteOrder;
@@ -1053,6 +1053,7 @@ test('12. 실전 봇 대기 상태(real_status_msg) 실시간 갱신: 레짐 방
     tossClient.getExchangeRate = async () => 1345;
     pythonBridge.executeOrder = async (req) => ({ success: true, orderId: 'TORD_STATUS_TEST', filledQty: req?.qty || 0.006725, executionPrice: 200000 });
 
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('purchase_priority', ?)").run(JSON.stringify(['KR_UNIT', 'US_UNIT', 'US_FRACTIONAL']));
     // 11-1) BEARISH_DEFENSE 약세장 + 진입 시그널 없음 -> 기존 '선출' 및 만료 예약대기 문구가 실시간 대기 사유로 갱신
     db.prepare(`
       UPDATE bots
@@ -1094,7 +1095,7 @@ test('12. 실전 봇 대기 상태(real_status_msg) 실시간 갱신: 레짐 방
     await runRealTradingTrackWithSoftRouting({
       db,
       allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(),
-      candidateQuotes: [flatQuote],
+      candidateQuotes: [{ ...flatQuote, timestamp: '2026-11-19T11:30:00Z' }],
       tossBal: { isMock: false, availableCash: 57, availableUsd: 9.81, holdings: [] },
       usMarket: { isOpen: true, phase: 'PRE_MARKET', isFractionalOrderable: false, exchangeRate: 1332 },
       evaluateGateFn: async () => ({
@@ -1114,7 +1115,7 @@ test('12. 실전 봇 대기 상태(real_status_msg) 실시간 갱신: 레짐 방
     await runRealTradingTrackWithSoftRouting({
       db,
       allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(),
-      candidateQuotes: [flatQuote],
+      candidateQuotes: [{ ...flatQuote, timestamp: '2026-11-19T11:31:00Z' }],
       tossBal: { isMock: false, availableCash: 57, availableUsd: 9.81, holdings: [] },
       usMarket: { isOpen: true, phase: 'PRE_MARKET', isFractionalOrderable: false, exchangeRate: 1332 },
       evaluateGateFn: async () => ({
@@ -1159,7 +1160,7 @@ test('12. 실전 봇 대기 상태(real_status_msg) 실시간 갱신: 레짐 방
     await runRealTradingTrackWithSoftRouting({
       db,
       allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(),
-      candidateQuotes: [krBreakoutQuote],
+      candidateQuotes: [{ ...krBreakoutQuote, timestamp: '2026-11-19T02:00:00Z' }],
       tossBal: { isMock: false, availableCash: 57, availableUsd: 9.81, holdings: [] },
       marketStatus: { kr: { phase: 'REGULAR' } },
       evaluateGateFn: async () => ({
@@ -1205,7 +1206,7 @@ test('12. 실전 봇 대기 상태(real_status_msg) 실시간 갱신: 레짐 방
     const execRes = await runRealTradingTrackWithSoftRouting({
       db,
       allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(),
-      candidateQuotes: [usBuyQuote],
+      candidateQuotes: [{ ...usBuyQuote, timestamp: '2026-11-19T15:00:00Z' }],
       tossBal: { isMock: false, availableCash: 0, availableUsd: 50, holdings: [] },
       usMarket: { isOpen: true, phase: 'REGULAR', isFractionalOrderable: true, exchangeRate: 1345 },
       evaluateGateFn: async () => ({ allowNewBuy: true, regime: 'BULLISH_MOMENTUM', regimeMultiplier: 1.0, reason: '체결 검증' }),
@@ -1219,7 +1220,7 @@ test('12. 실전 봇 대기 상태(real_status_msg) 실시간 갱신: 레짐 방
     await runRealTradingTrackWithSoftRouting({
       db,
       allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(),
-      candidateQuotes: [flatQuote],
+      candidateQuotes: [{ ...flatQuote, timestamp: '2026-11-19T15:01:00Z' }],
       tossBal: { isMock: false, availableCash: 0, availableUsd: 49, holdings: [] },
       usMarket: { isOpen: true, phase: 'REGULAR', isFractionalOrderable: true, exchangeRate: 1345 },
       evaluateGateFn: async () => ({ allowNewBuy: false, regime: 'BEARISH_DEFENSE', regimeMultiplier: 0, reason: '방어' }),
@@ -1231,7 +1232,7 @@ test('12. 실전 봇 대기 상태(real_status_msg) 실시간 갱신: 레짐 방
     await runRealTradingTrackWithSoftRouting({
       db,
       allBots: db.prepare('SELECT * FROM bots ORDER BY bot_id ASC').all(),
-      candidateQuotes: [flatQuote],
+      candidateQuotes: [{ ...flatQuote, timestamp: '2026-11-19T15:06:00Z' }],
       tossBal: { isMock: false, availableCash: 0, availableUsd: 49, holdings: [] },
       usMarket: { isOpen: true, phase: 'REGULAR', isFractionalOrderable: true, exchangeRate: 1345 },
       evaluateGateFn: async () => ({ allowNewBuy: false, regime: 'BEARISH_DEFENSE', regimeMultiplier: 0, reason: '방어' }),

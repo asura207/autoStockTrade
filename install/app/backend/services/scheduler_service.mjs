@@ -1,5 +1,5 @@
 import { entryLimits, signalBatch } from '../common/strategy_controls.mjs';
-import { virtualSessionOpen, freshQuote } from '../common/quote_safety.mjs';
+import { virtualSessionOpen, freshQuote, selectEntryQuotes } from '../common/quote_safety.mjs';
 import { virtualCooldowns } from '../common/virtual_engine.mjs';
 /**
  * backend/services/scheduler_service.mjs — 듀얼 트랙 자율 트레이딩 스케줄러 Facade 진입점
@@ -764,8 +764,7 @@ export class SchedulerService {
    */
   async runPureVirtualArenaCycle(db, bot, candidateQuotes, cooldownSettings) {
     try {
-      const nowMs = Date.now();
-      const nowIso = new Date().toISOString();
+      const sellTime = Date.now();
 
       // 2.1 system_settings의 virtual_fast_cycle_mode 확인
       // '0' (기본값): 정밀 전략 검증 모드 (무작위 진입/초단기 청산 비활성화, 순수 퀀트 수식 및 고유 익절/손절만 적용)
@@ -777,14 +776,14 @@ export class SchedulerService {
       const vPositions = db.prepare("SELECT * FROM bot_positions WHERE bot_id = ? AND trade_mode = 'VIRTUAL' AND status = 'OPEN'").all(bot.bot_id);
 
       const closedThisCycle = new Set();
-      const eligible = (q, side, fractional) => {
+      const eligibleForSell = (q, fractional) => {
         if (!q || q.isMock || !q.code) return false;
         const market = q.market || (/^[0-9]/.test(q.code) ? 'KR' : 'US');
-        return virtualSessionOpen(market, side, nowMs, fractional) && freshQuote(q, market, nowMs);
+        return virtualSessionOpen(market, 'SELL', sellTime, fractional) && freshQuote(q, market, sellTime);
       };
       for (const pos of vPositions) {
         const quote = candidateQuotes.find((c) => c.code === pos.stock_code);
-        if (!eligible(quote, 'SELL', !Number.isInteger(Number(pos.qty)))) continue;
+        if (!eligibleForSell(quote, !Number.isInteger(Number(pos.qty)))) continue;
 
         // 정통 퀀트 청산 및 트레일링 스탑 통합 판정 (ATR 적응형 손절 활성화)
         const exitEval = evaluatePureQuantExit(bot, pos, quote, { fastCycleEnabled: isFastCycleMode, adaptiveAtrStop: true });
@@ -836,18 +835,19 @@ export class SchedulerService {
       } catch (e) {}
 
       const heldCodes = db.prepare("SELECT stock_code FROM bot_positions WHERE bot_id = ? AND trade_mode = 'VIRTUAL' AND status = 'OPEN'").all(bot.bot_id).map((p) => p.stock_code);
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       const cooling = virtualCooldowns(db, bot.bot_id, nowMs, cooldownSettings);
       const signals = signalBatch(db, bot, 'VIRTUAL', nowMs);
       const limits = entryLimits(db, bot.bot_id, 'VIRTUAL', nowMs, {
         KR: parseBotConfig(bot, 'KR'), US: parseBotConfig(bot, 'US'),
       });
-      const pool = candidateQuotes.filter((c) => {
-        if (!eligible(c, 'BUY', c?.isFractional)) return false;
+      const entryQuotes = selectEntryQuotes(candidateQuotes, nowMs);
+      const pool = entryQuotes.filter((c) => {
         if (closedThisCycle.has(c.code) || cooling.has(c.code) || limits.has(c.code)) {
           signals.add(c, limits.get(c.code) || '재진입 대기');
           return false;
         }
-        if (!c || c.isMock || c.isSyntheticCandles) return false;
         if (heldCodes.includes(c.code)) return false;
         if (c.market === 'KR' && (krHalt || krBlacklist.includes(c.code))) {
           signals.add(c, krHalt ? '시장 매수 중지' : '제외 종목');
@@ -864,7 +864,7 @@ export class SchedulerService {
       let bestStock = null;
       let bestSignal = null;
       // [Antigravity-Comment] 시장별 매수 가능 후보 종목의 20일선 상회 비율(시장 브레드스)을 산출해 약세장 돌파/추세 헛신호 차단 및 비중 축소에 반영
-      const breadthFor = createMarketBreadthLookup(candidateQuotes.filter(q => eligible(q, 'BUY', q?.isFractional)));
+      const breadthFor = createMarketBreadthLookup(entryQuotes);
 
       for (const stock of pool) {
         const sig = evaluatePureQuantAlgorithm(bot, stock, { marketBreadth: breadthFor(stock) });
@@ -1003,6 +1003,7 @@ export class SchedulerService {
       usMarket,
       latestHybridDecisions: latestLlmDecisions,
       nowIso,
+      entryClock: Date.now,
     });
   }
 }

@@ -648,11 +648,11 @@ test('6th P1-3, P1-4, P2-1, P2-2: 수동 매매 중복 의도 차단, toggleReal
       candidateQuotes: [
         { code: '005930', name: '삼성전자', market: 'KR', current_price: 70000, isMock: false },
         { code: 'NVDA', name: '엔비디아', market: 'US', current_price: 200000, isMock: false },
-      ],
+      ].map(q => ({ ...q, fetchedAt: '2026-11-23T03:00:00Z' })),
       marketStatus: { kr: { phase: 'REGULAR' } },
-      usMarket: { isOpen: true, phase: 'REGULAR', isFractionalOrderable: true, exchangeRate: 1350 },
+      usMarket: { isOpen: true, phase: 'DAY_MARKET', isFractionalOrderable: false, exchangeRate: 1350 },
       tossBal: { isMock: false, availableCash: 50000, availableUsd: 50, usdRate: 1350, holdings: [] },
-      nowIso: '2026-11-21T14:10:00.000Z',
+      nowIso: '2026-11-23T03:00:00.000Z',
     });
     const b6Slot = db.prepare("SELECT real_status_msg FROM bots WHERE bot_id = 'bot_06_envelope_sniper'").get();
     assert.ok(String(b6Slot.real_status_msg).includes('시장별 슬롯 한도 도달'), b6Slot.real_status_msg);

@@ -105,3 +105,36 @@ test('시세 확인 도중 장이 닫히면 체결하지 않는다', async () =>
   await assert.rejects(verifyVirtualFill(client,stockCode,'KR','SELL',{currentPrice:100,fetchedAt:ms},
     false,()=>{const current=ms; ms+=1000; return current;}),/정규장 종료/);
 });
+
+test('실전과 가상은 동일한 신선 시세만 후보와 시장 강도 표본으로 사용한다', async () => {
+  const { selectEntryQuotes } = await import('../backend/common/quote_safety.mjs');
+  const valid = { code: '005930', market: 'KR', current_price: 100, fetchedAt: now - 60000 };
+  const quotes = [valid, null, { ...valid, isMock: true }, { ...valid, isSyntheticCandles: true },
+    { ...valid, fetchedAt: undefined }, { ...valid, fetchedAt: now - 60001 },
+    { ...valid, timestamp: now + 1 }, { ...valid, tradeDate: '20261207' }, { ...valid, current_price: 0 }];
+  assert.deepEqual(selectEntryQuotes(quotes, now), [valid]);
+  assert.deepEqual(selectEntryQuotes(quotes, now, { krPhase: 'REGULAR' }), [valid]);
+  assert.deepEqual(selectEntryQuotes(quotes, now, { krPhase: 'CLOSED' }), []);
+});
+
+test('미국 개장 유예는 공통 적용하고 실전 시간외 온주만 설정에 따라 허용한다', async () => {
+  const { selectEntryQuotes } = await import('../backend/common/quote_safety.mjs');
+  const read = (time, real) => {
+    const ms = Date.parse(time);
+    return selectEntryQuotes([{ code: 'AAPL', current_price: 100, fetchedAt: ms, isFractional: true }], ms, real).length;
+  };
+  const unit = { usSession: { canBuyUnit: true, session: 'US_REGULAR' } };
+  for (const mode of [undefined, unit]) {
+    assert.equal(read('2026-12-14T14:39:59Z', mode), 0);
+    assert.equal(read('2026-12-14T14:40:00Z', mode), 1);
+  }
+  const late = '2026-12-14T20:30:00Z';
+  assert.equal(read(late), 0);
+  assert.equal(read(late, unit), 1);
+  assert.equal(read(late, { ...unit, priorityList: ['US_FRACTIONAL'] }), 0);
+  const pre = '2026-12-14T13:00:00Z';
+  assert.equal(read(pre, unit), 0);
+  assert.equal(read(pre), 0);
+  assert.equal(read(pre, { usSession: { session: 'US_PRE_MARKET', canBuyUnit: false } }), 0);
+  assert.equal(read(pre, { usSession: { session: 'US_PRE_MARKET', canBuyUnit: true } }), 1);
+});
