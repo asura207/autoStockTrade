@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { usePageSelection } from '../../hooks/usePageSelection';
 import { api } from '../../services/api';
 import './DailyReviewPanel.css';
 
@@ -11,7 +12,7 @@ const providers = { codex: 'Codex', antigravity: 'Antigravity CLI' };
 const stages = { running: '분석 중', done: '완료', failed: '실패' };
 
 function AnalysisPanel({ report, data, reload }) {
-  const [provider, setProvider] = useState('codex');
+  const [provider, setProvider] = usePageSelection('reviewProvider', 'codex', id => Object.hasOwn(providers, id));
   const [sending, setSending] = useState({});
   const [errors, setErrors] = useState({});
   const results = { codex: data.analysis, antigravity: data.antigravity };
@@ -139,7 +140,7 @@ function BotGroup({ rows, real }) {
 }
 
 export default function DailyReviewPanel() {
-  const [date, setDate] = useState('');
+  const [date, setDate] = usePageSelection('reviewDate', '', day => /^\d{4}-\d{2}-\d{2}$/.test(day));
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -168,6 +169,7 @@ export default function DailyReviewPanel() {
       <div className="dr-tools">
         <select aria-label="점검일" value={date} onChange={e => { setData(null); setDate(e.target.value); }}>
           <option value="">최신 보고서</option>
+          {date && !data && <option value={date}>{date}</option>}
           {data?.dates.map(d => <option key={d} value={d}>{d}</option>)}
         </select>
         <button type="button" onClick={() => setRefresh(n => n + 1)}>새로고침</button>

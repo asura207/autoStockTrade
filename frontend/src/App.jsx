@@ -16,7 +16,8 @@ import { sendMarketAnalysisPushNotification, requestNotificationPermission } fro
 import Modal from './components/common/Modal';
 import GateModal from './components/auth/GateModal';
 import OnboardingWizard from './components/auth/OnboardingWizard';
-import Header from './components/layout/Header';
+import Header, { NAV_TABS } from './components/layout/Header';
+import { usePageSelection } from './hooks/usePageSelection';
 import MarketBanner from './components/layout/MarketBanner';
 import BudgetBar from './components/layout/BudgetBar';
 import BotCard from './components/trading/BotCard';
@@ -51,7 +52,9 @@ export default function App() {
   const [onboardingStatus, setOnboardingStatus] = useState(null);
 
   // [Antigravity-Comment] 2. 사이드바 메뉴 네비게이션 상태
-  const [activeMenu, setActiveMenu] = useState('REAL_TRADING');
+  const [activeMenu, setActiveMenu] = usePageSelection(
+    'activeMenu', 'REAL_TRADING', id => NAV_TABS.some(tab => tab.id === id)
+  );
 
   // [Antigravity-Comment] 3. 전역 알림/확인 모달 상태 (`{ title, message, type, onConfirm, confirmColor, confirmText } | null`)
   const [modalInfo, setModalInfo] = useState(null);
