@@ -203,7 +203,7 @@ export class Router {
         const { report } = readDailyReview(db, date);
         if (!report) return sendError(res, 404, '해당 점검일의 보고서가 없습니다.');
         const analyzer = pathname.endsWith('/antigravity') ? antigravityAnalyzer : reviewAnalyzer;
-        const result = analyzer.start(db, report);
+        const result = analyzer.start(db, report, req.headers['x-previous-completion']);
         if (result.state === 'busy') return sendError(res, 409, '다른 날짜의 분석이 진행 중입니다.');
         return sendJson(res, result.state === 'running' ? 202 : 200, result, { 'Cache-Control': 'no-store' });
       }

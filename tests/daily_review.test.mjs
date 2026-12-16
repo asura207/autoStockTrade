@@ -240,3 +240,27 @@ test('Antigravity는 승인 모드와 최종 성공 결과를 확인하고 중�
   events.pop();
   assert.throws(parse);
 });
+
+test('명시적 수동 재분석만 실행하고 실패 시 이전 리포트 유지, 성공 후 오래된 요청 무시', async t => {
+  const db = setup(t);
+  runDailyReview(db, now);
+  const { report } = readDailyReview(db);
+  const old = '2026-12-16T03:05:15.937Z';
+  db.prepare('INSERT INTO daily_codex_reports VALUES (?,?,?)').run(report.date, old, '기존');
+  let calls = 0;
+  const analyzer = createReviewAnalyzer(async () => {
+    if (++calls === 1) throw new Error('TIMEOUT');
+    return '갱신';
+  });
+  assert.equal(analyzer.start(db, report).state, 'done');
+  assert.equal(analyzer.start(db, report, old).state, 'running');
+  assert.equal(analyzer.start(db, report, old).text, '기존');
+  await nextTick();
+  assert.equal(analyzer.status(db, report.date).state, 'failed');
+  assert.equal(analyzer.status(db, report.date).text, '기존');
+  analyzer.start(db, report, old);
+  await nextTick();
+  assert.equal(analyzer.start(db, report, old).text, '갱신');
+  await nextTick();
+  assert.equal(calls, 2);
+});

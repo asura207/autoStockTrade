@@ -80,21 +80,24 @@ export function createReviewAnalyzer(run = runCodex, provider = 'codex') {
   let active;
   const errors = new Map();
   function status(db, date) {
-    if (active === date) return { state: 'running' };
     const row = db.prepare(`SELECT completed_at, result_text FROM ${table} WHERE review_date=?`).get(date);
-    if (row) return { state: 'done', text: row.result_text, completedAt: row.completed_at };
-    return errors.get(date) || { state: 'idle' };
+    const saved = row ? { text: row.result_text, completedAt: row.completed_at } : {};
+    if (active === date) return { state: 'running', ...saved };
+    if (errors.has(date)) return { ...errors.get(date), ...saved };
+    return { state: row ? 'done' : 'idle', ...saved };
   }
-  function start(db, report) {
+  function start(db, report, previousCompletion) {
     const date = report.date;
     const current = status(db, date);
-    if (current.state === 'done' || current.state === 'running') return current;
+    // 화면에 표시된 완료 시각이 일치할 때만 재분석한다. 지연된 중복 요청은 최신 결과를 반환한다.
+    if (current.state === 'running' || (current.completedAt && previousCompletion !== current.completedAt)) return current;
     if (active) return { state: 'busy' };
     active = date;
     errors.delete(date);
     Promise.resolve().then(() => run(analysisInput(report))).then(text => {
       db.prepare(`INSERT INTO ${table}(review_date, completed_at, result_text)
-        VALUES (?,?,?) ON CONFLICT(review_date) DO NOTHING`).run(date, new Date().toISOString(), text);
+        VALUES (?,?,?) ON CONFLICT(review_date) DO UPDATE SET
+        completed_at=excluded.completed_at, result_text=excluded.result_text`).run(date, new Date().toISOString(), text);
     }).catch(err => {
       const message = err.message === 'TIMEOUT' ? '5분 안에 분석이 끝나지 않았습니다. 다시 시도해 주세요.'
         : `분석을 완료하지 못했습니다. 서버의 ${label} 설치, 로그인 상태와 사용 한도를 확인해 주세요.`;
