@@ -7,7 +7,27 @@ const number = n => n.toLocaleString('ko-KR');
 const percent = n => n == null ? '—' : n.toLocaleString('ko-KR', { maximumFractionDigits: 4 }) + '%';
 const kst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'short', timeStyle: 'short' });
 
-function CodexReport({ report, analysis, reload }) {
+const providers = { codex: 'Codex', antigravity: 'Antigravity CLI' };
+const stages = { running: '분석 중', done: '완료', failed: '실패' };
+
+function AnalysisPanel({ report, data, reload }) {
+  const [provider, setProvider] = useState('codex');
+  const results = { codex: data.analysis, antigravity: data.antigravity };
+  return <section className="dr-codex">
+    <div className="dr-tools" role="group" aria-label="분석 도구">
+      {Object.entries(providers).map(([id, title]) => {
+        const stage = stages[results[id]?.state];
+        return <button type="button" key={id} aria-pressed={provider === id} onClick={() => setProvider(id)}>
+          {title}{stage && ' · ' + stage}
+        </button>;
+      })}
+    </div>
+    <AnalysisReport key={provider} report={report} provider={provider} analysis={results[provider]} reload={reload} />
+  </section>;
+}
+
+function AnalysisReport({ report, provider, analysis, reload }) {
+  const name = providers[provider];
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const running = sending || analysis?.state === 'running';
@@ -16,7 +36,7 @@ function CodexReport({ report, analysis, reload }) {
     setError('');
     setSending(true);
     try {
-      await api.analyzeDailyReview(report.date);
+      await api.analyzeDailyReview(report.date, provider);
       reload();
     } catch (e) {
       setError(e.message);
@@ -24,24 +44,24 @@ function CodexReport({ report, analysis, reload }) {
       setSending(false);
     }
   }
-  return <section className="dr-codex">
+  return <>
     <div className="dr-line">
-      <h3>Codex 분석 리포트</h3>
+      <h3>{name} 분석 리포트</h3>
       {done ? <span className="dr-ok">{kst.format(new Date(analysis.completedAt))} KST 분석 완료</span>
         : <button type="button" className="dr-copy" disabled={running} onClick={start}>
-          {running ? '분석 중…' : analysis?.state === 'failed' ? 'Codex 다시 시도' : 'Codex로 분석하기'}
+          {running ? '분석 중…' : analysis?.state === 'failed' ? name + ' 다시 시도' : name + '로 분석하기'}
         </button>}
     </div>
     {done ? <>
       <p className="dr-muted">점검 당시의 집계를 바탕으로 작성한 AI 분석입니다. 코드와 거래 설정은 변경되지 않았습니다.</p>
       <div className="dr-result">{analysis.text}</div>
     </> : <>
-      <p className="dr-muted">{report.prompt ? '저장된 프롬프트와 ' : ''}실전·가상 봇별 점검 집계를 OpenAI Codex에 전송합니다.
+      <p className="dr-muted">{report.prompt ? '저장된 프롬프트와 ' : ''}실전·가상 봇별 점검 집계를 {provider === 'codex' ? 'OpenAI Codex' : 'Google Antigravity CLI'}에 전송합니다.
         서버 계정의 사용량이 차감될 수 있습니다. 분석만 수행하며 코드 수정이나 주문은 실행하지 않습니다.</p>
       {running && <p role="status">최대 5분 걸릴 수 있습니다. 화면을 닫아도 분석은 계속됩니다.</p>}
       {!running && (error || analysis?.message) && <p role="alert" className="dr-alert">{error || analysis.message}</p>}
     </>}
-  </section>;
+  </>;
 }
 
 function ReviewPrompt({ report }) {
@@ -125,7 +145,7 @@ export default function DailyReviewPanel() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
-  const polling = data?.analysis?.state === 'running';
+  const polling = data?.analysis?.state === 'running' || data?.antigravity?.state === 'running';
   useEffect(() => {
     let active = true;
     let timer;
@@ -163,7 +183,7 @@ export default function DailyReviewPanel() {
       <div className="dr-counts">{Object.entries(statuses).map(([key, text]) =>
         <div key={key}><span className={'dr-' + key}>{text}</span><strong>{markets.filter(m => m.status === key).length}</strong></div>)}</div>
       <p className="dr-muted">봇별 국내·미국을 각각 집계합니다. 봇 이름을 누르면 조건별 탈락률과 주문 내역을 볼 수 있습니다.</p>
-      <CodexReport key={'codex-' + report.date} report={report} analysis={data.analysis}
+      <AnalysisPanel key={'analysis-' + report.date} report={report} data={data}
         reload={() => setRefresh(n => n + 1)} />
       <ReviewPrompt key={report.date} report={report} />
       <details className="dr-help">

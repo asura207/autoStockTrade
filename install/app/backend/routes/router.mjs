@@ -1,4 +1,4 @@
-import { reviewAnalyzer } from '../services/review_codex.mjs';
+import { reviewAnalyzer, antigravityAnalyzer } from '../services/review_codex.mjs';
 import { readDailyReview } from '../services/daily_review.mjs';
 import { strategyStats } from '../common/strategy_controls.mjs';
 /**
@@ -192,7 +192,7 @@ export class Router {
       if (pathname === '/api/stats/monthly-assets' && method === 'GET') {
         return await TradeController.getMonthlyAssets(req, res);
       }
-      if (pathname === '/api/daily-reviews/codex' && method === 'POST') {
+      if (method === 'POST' && ['/api/daily-reviews/codex', '/api/daily-reviews/antigravity'].includes(pathname)) {
         if (req.headers['x-daily-review'] !== 'analyze' ||
             (req.headers.origin && req.headers['sec-fetch-site'] !== 'same-origin' && !corsHeaders['Access-Control-Allow-Origin'])) {
           return sendError(res, 403, '허용되지 않은 분석 요청입니다.');
@@ -202,7 +202,8 @@ export class Router {
         const db = getDb();
         const { report } = readDailyReview(db, date);
         if (!report) return sendError(res, 404, '해당 점검일의 보고서가 없습니다.');
-        const result = reviewAnalyzer.start(db, report);
+        const analyzer = pathname.endsWith('/antigravity') ? antigravityAnalyzer : reviewAnalyzer;
+        const result = analyzer.start(db, report);
         if (result.state === 'busy') return sendError(res, 409, '다른 날짜의 분석이 진행 중입니다.');
         return sendJson(res, result.state === 'running' ? 202 : 200, result, { 'Cache-Control': 'no-store' });
       }
@@ -210,7 +211,10 @@ export class Router {
         const date = urlObj.searchParams.get('date');
         if (date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(res, 400, '점검일 형식 오류');
         const data = readDailyReview(getDb(), date);
-        if (data.report) data.analysis = reviewAnalyzer.status(getDb(), data.report.date);
+        if (data.report) {
+          data.analysis = reviewAnalyzer.status(getDb(), data.report.date);
+          data.antigravity = antigravityAnalyzer.status(getDb(), data.report.date);
+        }
         if (date && !data.report) return sendError(res, 404, '해당 점검일의 보고서가 없습니다.');
         return sendJson(res, 200, data, { 'Cache-Control': 'no-store' });
       }

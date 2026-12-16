@@ -159,7 +159,7 @@ test('미국 미지원 수급과 정규장 필수 가격 결함을 구분한다'
   assert.match(report.prompt, /필수 가격 5\/5회/);
 });
 
-import { createReviewAnalyzer } from '../backend/services/review_codex.mjs';
+import { antigravityResult, createReviewAnalyzer } from '../backend/services/review_codex.mjs';
 import { setImmediate as nextTick } from 'node:timers/promises';
 
 test('Codex에 저장된 점검만 전달하고 중복 실행 없이 날짜별 완료본을 재사용한다', async t => {
@@ -209,4 +209,34 @@ test('Codex 실패 원문은 숨기고 재시도하며 수정 후보 없는 날�
   analyzer.start(db, report);
   await nextTick();
   assert.match(analyzer.status(db, report.date).text, /수정 후보가 없는 날/);
+});
+
+test('같은 날짜의 두 도구는 독립적으로 실행하고 재기동 후에도 결과가 뒤섞이지 않는다', async t => {
+  const db = setup(t);
+  runDailyReview(db, now);
+  const {report} = readDailyReview(db);
+  const codex = createReviewAnalyzer(async () => '기존 리포트');
+  const agy = createReviewAnalyzer(async () => '추가 리포트', 'antigravity');
+  assert.equal(codex.start(db, report).state, 'running');
+  assert.equal(agy.start(db, report).state, 'running');
+  await nextTick();
+  assert.equal(createReviewAnalyzer().status(db, report.date).text, '기존 리포트');
+  assert.equal(createReviewAnalyzer(undefined, 'antigravity').status(db, report.date).text, '추가 리포트');
+});
+
+test('Antigravity는 승인 모드와 최종 성공 결과를 확인하고 중간 출력과 실패 응답은 제외한다', () => {
+  const events = [
+    {event:'init',init:{permission_mode:'request-review'}},
+    {event:'step_update',step_update:{text_delta:'중간 출력'}},
+    {event:'result',result:{status:'SUCCESS',response:'완료\n'}},
+  ];
+  const parse = () => antigravityResult(events.map(e => JSON.stringify(e)).join('\n'));
+  assert.equal(parse(), '완료');
+  events[0].init.permission_mode = 'always-proceed';
+  assert.throws(parse);
+  events[0].init.permission_mode = 'request-review';
+  events[2].result.status = 'ERROR';
+  assert.throws(parse);
+  events.pop();
+  assert.throws(parse);
 });

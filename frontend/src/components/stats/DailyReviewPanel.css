@@ -47,3 +47,5 @@
 .dr-codex p { margin-top: 10px; }
 .dr-codex button:disabled { opacity: .7; cursor: progress; }
 .dr-result { white-space: pre-wrap; line-height: 1.8; border-top: 1px solid var(--border-color); margin-top: 14px; padding-top: 14px; }
+.dr-codex .dr-tools { justify-content: flex-start; margin-bottom: 16px; }
+.dr-codex [aria-pressed="true"] { border-color: #60a5fa; background: #19365d; color: #dbeafe; }

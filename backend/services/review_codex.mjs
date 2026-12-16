@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
@@ -42,13 +43,45 @@ export async function runCodex(input) {
   }
 }
 
-// 서버당 한 번에 한 건만 실행한다. 완료본은 날짜별로 보존하며 중복 요청은 재사용한다.
-export function createReviewAnalyzer(run = runCodex) {
+// 스트림의 중간 메시지나 오류 원문은 리포트에 저장하지 않는다.
+export function antigravityResult(stdout) {
+  const events = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const last = events.at(-1);
+  const text = last?.result?.response;
+  if (events[0]?.init?.permission_mode !== 'request-review' ||
+      last?.event !== 'result' || last.result?.status !== 'SUCCESS' ||
+      typeof text !== 'string' || !text.trim() || text.length > 60000) throw new Error('OUTPUT');
+  return text.trim();
+}
+
+export async function runAntigravity(input) {
+  const cwd = await mkdtemp(join(tmpdir(), 'daily-agy-'));
+  try {
+    const task = promisify(execFile)('agy', ['--sandbox', '--mode', 'plan',
+      '--settings', '{"toolPermission":"request-review"}',
+      '--input-format', 'stream-json', '--output-format', 'stream-json', '--print', ''],
+    { cwd, env: { HOME: homedir(), PATH: process.env.PATH, LANG: 'C.UTF-8' },
+      timeout: 300000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
+    task.child.stdin.on('error', () => {});
+    task.child.stdin.end(JSON.stringify({ event: 'user', message: { role: 'user', content: input } }) + '\n');
+    const { stdout } = await task;
+    return antigravityResult(stdout);
+  } catch (err) {
+    throw new Error(err.signal === 'SIGKILL' ? 'TIMEOUT' : 'ANTIGRAVITY');
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
+// 도구별 한 번에 한 건만 실행한다. 날짜가 같아도 다른 도구의 결과는 독립적으로 보존한다.
+export function createReviewAnalyzer(run = runCodex, provider = 'codex') {
+  const table = provider === 'antigravity' ? 'daily_antigravity_reports' : 'daily_codex_reports';
+  const label = provider === 'antigravity' ? 'Antigravity CLI (agy)' : 'Codex';
   let active;
   const errors = new Map();
   function status(db, date) {
     if (active === date) return { state: 'running' };
-    const row = db.prepare('SELECT completed_at, result_text FROM daily_codex_reports WHERE review_date=?').get(date);
+    const row = db.prepare(`SELECT completed_at, result_text FROM ${table} WHERE review_date=?`).get(date);
     if (row) return { state: 'done', text: row.result_text, completedAt: row.completed_at };
     return errors.get(date) || { state: 'idle' };
   }
@@ -60,11 +93,11 @@ export function createReviewAnalyzer(run = runCodex) {
     active = date;
     errors.delete(date);
     Promise.resolve().then(() => run(analysisInput(report))).then(text => {
-      db.prepare(`INSERT INTO daily_codex_reports(review_date, completed_at, result_text)
+      db.prepare(`INSERT INTO ${table}(review_date, completed_at, result_text)
         VALUES (?,?,?) ON CONFLICT(review_date) DO NOTHING`).run(date, new Date().toISOString(), text);
     }).catch(err => {
       const message = err.message === 'TIMEOUT' ? '5분 안에 분석이 끝나지 않았습니다. 다시 시도해 주세요.'
-        : '분석을 완료하지 못했습니다. 서버의 Codex 설치, 로그인 상태와 사용 한도를 확인해 주세요.';
+        : `분석을 완료하지 못했습니다. 서버의 ${label} 설치, 로그인 상태와 사용 한도를 확인해 주세요.`;
       errors.set(date, { state: 'failed', message });
     }).finally(() => { active = undefined; });
     return { state: 'running' };
@@ -73,3 +106,4 @@ export function createReviewAnalyzer(run = runCodex) {
 }
 
 export const reviewAnalyzer = createReviewAnalyzer();
+export const antigravityAnalyzer = createReviewAnalyzer(runAntigravity, 'antigravity');
