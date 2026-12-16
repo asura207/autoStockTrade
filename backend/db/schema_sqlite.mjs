@@ -62,6 +62,11 @@ CREATE TABLE IF NOT EXISTS trades (
   algo_version TEXT,
   strategy_entry INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS daily_codex_reports (
+  review_date TEXT PRIMARY KEY,
+  completed_at TEXT NOT NULL,
+  result_text TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS daily_bot_reviews (
   review_date TEXT PRIMARY KEY,
   generated_at TEXT NOT NULL,

@@ -134,6 +134,11 @@ const BACKUP_TABLES_SPEC = [
     mirrorDeletes: true,
   },
   {
+    table: 'daily_codex_reports',
+    conflictKey: 'review_date',
+    selectSql: 'SELECT * FROM daily_codex_reports',
+  },
+  {
     table: 'daily_bot_reviews',
     conflictKey: 'review_date',
     selectSql: 'SELECT * FROM daily_bot_reviews',

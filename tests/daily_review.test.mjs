@@ -158,3 +158,55 @@ test('미국 미지원 수급과 정규장 필수 가격 결함을 구분한다'
   assert.match(report.rows[0].markets[1].notes.join(' '), /미지원/);
   assert.match(report.prompt, /필수 가격 5\/5회/);
 });
+
+import { createReviewAnalyzer } from '../backend/services/review_codex.mjs';
+import { setImmediate as nextTick } from 'node:timers/promises';
+
+test('Codex에 저장된 점검만 전달하고 중복 실행 없이 날짜별 완료본을 재사용한다', async t => {
+  const db = setup(t);
+  runDailyReview(db, now);
+  const { report } = readDailyReview(db);
+  report.prompt = '분석 요청 원문';
+  report.account = 'PRIVATE';
+  report.rows[0].name = 'PRIVATE';
+  let calls = 0, finish, input;
+  const analyzer = createReviewAnalyzer(async value => {
+    calls++;
+    input = value;
+    return new Promise(resolve => { finish = resolve; });
+  });
+  assert.equal(analyzer.start(db, report).state, 'running');
+  assert.equal(analyzer.start(db, report).state, 'running');
+  assert.equal(analyzer.start(db, { ...report, date: '2026-12-14' }).state, 'busy');
+  await nextTick();
+  assert.match(input, /분석 요청 원문/);
+  assert.match(input, /VIRTUAL/);
+  assert.doesNotMatch(input, /PRIVATE/);
+  finish('진단 결과');
+  await nextTick();
+  assert.equal(analyzer.start(db, report).text, '진단 결과');
+  assert.equal(calls, 1);
+  const restarted = createReviewAnalyzer();
+  assert.equal(restarted.status(db, report.date).text, '진단 결과');
+  assert.equal(restarted.status(db, '2026-12-14').state, 'idle');
+});
+
+test('Codex 실패 원문은 숨기고 재시도하며 수정 후보 없는 날도 분석한다', async t => {
+  const db = setup(t);
+  runDailyReview(db, now);
+  const { report } = readDailyReview(db);
+  let fail = true;
+  const analyzer = createReviewAnalyzer(async input => {
+    if (fail) throw new Error('SECRET');
+    return input;
+  });
+  analyzer.start(db, report);
+  await nextTick();
+  const result = analyzer.status(db, report.date);
+  assert.equal(result.state, 'failed');
+  assert.doesNotMatch(result.message, /SECRET/);
+  fail = false;
+  analyzer.start(db, report);
+  await nextTick();
+  assert.match(analyzer.status(db, report.date).text, /수정 후보가 없는 날/);
+});
