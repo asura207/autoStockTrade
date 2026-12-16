@@ -69,6 +69,13 @@ export function signalBatch(db, bot, mode, now) {
       const result = evaluatePureQuantAlgorithm(bot, stock, {
         marketBreadth,
         onCondition(name, passed) {
+          // 원천 거래량·가격이 없고 당일 실봉도 아직 없는 시간외 표본만 별도 집계한다.
+          if (passed === null && market === 'US' && stock.usSessionAtQuote &&
+              stock.usSessionAtQuote !== 'US_REGULAR' &&
+              ['최소 거래대금', '시가 자료', '고가 자료', '저가 자료'].includes(name) &&
+              (stock.isSyntheticCandles || String(stock.lastBarDate || '').replaceAll('-', '') !== marketDate('US', now))) {
+            name = '시간외 일봉 대기 · ' + name;
+          }
           const key = market + name;
           const row = conditions.get(key) || { market, name, evaluated: 0, passed: 0, missing: 0 };
           if (passed === null) row.missing++;

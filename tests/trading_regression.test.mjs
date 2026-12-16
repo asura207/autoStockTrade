@@ -1271,6 +1271,14 @@ test('미국 개장 시 전일 캐시를 갱신하고 당일 봉 지연 중에�
   now += 5000;
   const delayed = await read();
   assert.equal(calls, 2);
+  const liquidity = quote => {
+    const metrics = new Map();
+    evaluatePureQuantAlgorithm({ strategy_type: 'MEAN_REVERSION', min_volume_krw: 1 }, quote,
+      { onCondition: (name, passed) => metrics.set(name, passed) });
+    return metrics.get('최소 거래대금');
+  };
+  assert.equal(liquidity(before), null);
+  assert.equal(liquidity(delayed), null);
   assert.match(reason(before), /정규장 외/);
   assert.match(reason(delayed), /정규장 중.*시가.*저가/);
   now += 59000;
@@ -1279,6 +1287,7 @@ test('미국 개장 시 전일 캐시를 갱신하고 당일 봉 지연 중에�
   now += 1000;
   const ready = await read();
   assert.equal(calls, 3);
+  assert.equal(liquidity(ready), true);
   assert.deepEqual([ready.open, ready.high, ready.low], [140000, 147000, 133000]);
   now += 61000;
   await read();

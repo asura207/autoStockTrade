@@ -1,8 +1,10 @@
+import { signalBatch } from '../backend/common/strategy_controls.mjs';
+import { evaluatePureQuantAlgorithm } from '../backend/common/quant_algorithms.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { initSqliteSchema } from '../backend/db/schema_sqlite.mjs';
-import { runDailyReview, readDailyReview } from '../backend/services/daily_review.mjs';
+import { buildDailyReview, runDailyReview, readDailyReview } from '../backend/services/daily_review.mjs';
 
 const now = Date.parse('2026-12-15T09:00:00+09:00');
 function setup(t) {
@@ -98,4 +100,61 @@ test('누락일 보충 시 배치 해제된 실전 봇의 신호율 급감은 �
   assert.equal(us.status, 'watch');
   assert.match(us.notes.join(' '), /80% 이상 감소/);
   assert.equal(report.prompt, '');
+});
+
+test('이전 버전 가격 누락과 세션 미기록 미국 통계를 최신 결함으로 지목하지 않는다', t => {
+  const db = setup(t);
+  db.exec(`INSERT INTO strategy_signals VALUES
+    ('20261214','0.0.26','bot_03_bb','REAL','KR','전략 필수 시가·고가·저가 데이터 부족',15464),
+    ('20261214','0.0.26','bot_03_bb','REAL','KR','대기',27189),
+    ('20261214','0.0.33','bot_03_bb','REAL','KR','대기',23924),
+    ('20261214','0.0.31','bot_03_bb','REAL','US','미국 정규장 외 일봉 대기 시가·저가 데이터 부족',3413),
+    ('20261214','0.0.33','bot_03_bb','REAL','US','미국 정규장 외 일봉 대기 시가·저가 데이터 부족',23984),
+    ('20261214','0.0.33','bot_03_bb','REAL','US','대기',33386);
+    INSERT INTO strategy_conditions VALUES
+    ('20261214','0.0.33','bot_03_bb','REAL','US','최소 거래대금',33386,33386,23984),
+    ('20261214','0.0.33','bot_03_bb','REAL','US','시가 자료',33386,33386,23984)`);
+  runDailyReview(db, now);
+  const {report} = readDailyReview(db);
+  const [kr, us] = report.rows[0].markets;
+  assert.equal(kr.evaluated, 66577);
+  assert.equal(us.evaluated, 60783);
+  assert.equal(report.prompt, '');
+  assert.match(kr.notes.join(' '), /0\.0\.26.*15464\/42653/);
+  assert.match(us.notes.join(' '), /세션 미기록/);
+});
+
+test('시간외 전일 봉 대기는 분리하고 정규장 누락은 동일 버전 분모로 경고한다', t => {
+  const db = setup(t);
+  const bot = { bot_id: 'bot_03_bb', strategy_type: 'MEAN_REVERSION', min_volume_krw: 1 };
+  const q = { code: 'AAPL', market: 'US', price: 100, ma20: 100, lastBarDate: '20261211', volume: 0 };
+  for (const session of ['US_PRE_MARKET', 'US_REGULAR']) {
+    const batch = signalBatch(db, bot, 'REAL', now - 36000000);
+    for (let i = 0; i < 5; i++) {
+      const quote = { ...q, usSessionAtQuote: session };
+      assert.deepEqual(batch.evaluate(quote, 1), evaluatePureQuantAlgorithm(bot, quote, { marketBreadth: 1 }));
+    }
+    batch.flush();
+    const report = buildDailyReview(db, '2026-12-15', now);
+    const us = report.rows[0].markets[1];
+    assert.match(us.notes.join(' '), /시간외 일봉 대기/);
+    if (session === 'US_PRE_MARKET') assert.equal(report.prompt, '');
+    else {
+      assert.match(report.prompt, /5\/5회/);
+      assert.equal(us.conditions.find(c => c.name === '최소 거래대금').missing, 5);
+    }
+  }
+});
+
+test('미국 미지원 수급과 정규장 필수 가격 결함을 구분한다', t => {
+  const db = setup(t);
+  db.exec(`INSERT INTO strategy_conditions VALUES
+    ('20261214','0.0.34','bot_03_bb','REAL','US','외인·기관 수급 자료',0,0,100);
+    INSERT INTO strategy_signals VALUES
+    ('20261214','0.0.33','bot_03_bb','REAL','US','대기',1000),
+    ('20261214','0.0.34','bot_03_bb','REAL','US','미국 정규장 중 시가 데이터 부족',5)`);
+  runDailyReview(db, now);
+  const {report} = readDailyReview(db);
+  assert.match(report.rows[0].markets[1].notes.join(' '), /미지원/);
+  assert.match(report.prompt, /필수 가격 5\/5회/);
 });

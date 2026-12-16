@@ -11,7 +11,7 @@ const pct = (num, den) => den ? Math.round(1000000 * num / den) / 10000 : null;
 
 function emptyMarket(market) {
   return { market, evaluated: 0, signals: 0, postBlocked: 0, excluded: 0, reasons: [], conditions: [],
-    versions: [], buys: 0, closed: 0, wins: 0, pnl: 0, attempts: 0, failedOrders: 0, pending: 0,
+    versions: [], evaluatedByVersion: {}, buys: 0, closed: 0, wins: 0, pnl: 0, attempts: 0, failedOrders: 0, pending: 0,
     priorEvaluated: 0, priorSignals: 0, status: 'unknown', notes: [] };
 }
 
@@ -27,10 +27,50 @@ function addSignal(m, row, today) {
   }
   if (before) m.excluded += n;
   else if (after) m.postBlocked += n;
-  else m.evaluated += n;
+  else {
+    m.evaluated += n;
+    const counts = m.evaluatedByVersion;
+    counts[row.algo_version] = (counts[row.algo_version] || 0) + n;
+  }
   if (row.reason === 'BUY') m.signals += n;
   else m.reasons.push({ name: row.reason, count: n, version: row.algo_version });
   if (!m.versions.includes(row.algo_version)) m.versions.push(row.algo_version);
+}
+
+// 구버전의 일별 누계에는 조건별 장 구분이 없어 시간외 사유 횟수를 역으로 빼지 않는다.
+function assessMissing(m, flag) {
+  const compare = (a, b) => a.localeCompare(b, 'en', { numeric: true });
+  const latest = [...m.versions].sort(compare).at(-1);
+  const significant = (n, total) => n >= 5 && n >= total * 0.2;
+  const action = 'market_service.mjs와 quant_algorithms.mjs에서 거래일·캐시·원천 지표 누락을 재현해라. 시간외 대기와 해당 시장 미지원 지표는 별도로 판정해라.';
+  for (const version of m.versions) {
+    const conditions = m.conditions.filter(c => c.version === version && c.missing);
+    const reasons = m.reasons.filter(r => r.version === version);
+    const missingBars = reasons.filter(r => /시가|고가|저가/.test(r.name) && r.name.includes('데이터 부족') &&
+      !r.name.includes('정규장 외')).reduce((sum, r) => sum + r.count, 0);
+    const evaluated = m.evaluatedByVersion[version] || 0;
+    const candidates = [];
+    for (const c of conditions) {
+      const total = c.evaluated + c.missing;
+      if (!significant(c.missing, total)) continue;
+      const detail = `v${version} · ${c.name} ${c.missing}/${total}회`;
+      if (m.market === 'US' && c.name.startsWith('시간외 일봉 대기 · ')) {
+        m.notes.push(detail);
+      } else if (m.market === 'US' && c.name === '외인·기관 수급 자료') {
+        m.notes.push('미국 미지원 · ' + detail);
+      } else if (m.market === 'US' && compare(version, '0.0.33') <= 0 &&
+                 ['최소 거래대금', '시가 자료', '고가 자료', '저가 자료'].includes(c.name)) {
+        flag('세션 미기록 · 정규장 누락 여부 확인 필요 · ' + detail);
+      } else {
+        candidates.push(detail);
+      }
+    }
+    if (significant(missingBars, evaluated)) candidates.push(`v${version} · 필수 가격 ${missingBars}/${evaluated}회`);
+    if (!candidates.length) continue;
+    const detail = candidates.join(', ');
+    if (version === latest) flag('자료 부족 · ' + detail, action);
+    else flag('이전 버전 자료 부족 · ' + detail);
+  }
 }
 
 function assess(m, issues, bot, mode) {
@@ -55,15 +95,7 @@ function assess(m, issues, bot, mode) {
   if (invalid || m.postBlocked > m.signals || m.signals > m.evaluated) {
     flag('신호 또는 조건 집계 불일치', 'strategy_controls.mjs의 배치 집계와 DB 중복 반영 여부를 검증해라.');
   }
-  const missing = m.conditions.filter(c => c.missing >= 5 && c.missing >= (c.evaluated + c.missing) * 0.2)
-    .sort((a, b) => b.missing - a.missing)[0];
-  const missingBars = m.reasons.filter(r => /시가|고가|저가/.test(r.name) && r.name.includes('데이터 부족') &&
-    !r.name.includes('정규장 외')).reduce((sum, r) => sum + r.count, 0);
-  if (missing || (missingBars >= 5 && missingBars >= m.evaluated * 0.2)) {
-    const detail = missing ? `${missing.name} ${missing.missing}/${missing.missing + missing.evaluated}회 (v${missing.version})`
-      : `필수 가격 ${missingBars}/${m.evaluated}회`;
-    flag('자료 부족 · ' + detail, 'market_service.mjs와 quant_algorithms.mjs에서 거래일·캐시·원천 지표 누락을 재현해라. 시간외 대기와 해당 시장 미지원 지표는 별도로 판정해라.');
-  }
+  assessMissing(m, flag);
   if (m.evaluated >= 100 && !m.signals) {
     const leading = m.conditions.find(c => c.evaluated >= 100 && c.failurePct >= 95);
     flag(leading ? `${leading.name} 탈락률 ${leading.failurePct}% · BUY 없음` : `평가 ${m.evaluated}회 중 BUY 없음`);
