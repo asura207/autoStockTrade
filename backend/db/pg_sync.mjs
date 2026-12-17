@@ -139,6 +139,11 @@ const BACKUP_TABLES_SPEC = [
     selectSql: 'SELECT * FROM daily_antigravity_reports',
   },
   {
+    table: 'daily_review_questions',
+    conflictKey: ['review_date', 'provider', 'report_time', 'turn_no'],
+    selectSql: 'SELECT * FROM daily_review_questions',
+  },
+  {
     table: 'daily_codex_reports',
     conflictKey: 'review_date',
     selectSql: 'SELECT * FROM daily_codex_reports',

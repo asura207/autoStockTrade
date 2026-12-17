@@ -1,4 +1,5 @@
-import { runDailyReview } from './daily_review.mjs';
+import { createDailyAnalysisSchedule, dailyAnalyzers } from './review_codex.mjs';
+import { readDailyReview, runDailyReview } from './daily_review.mjs';
 import { entryLimits, signalBatch } from '../common/strategy_controls.mjs';
 import { virtualSessionOpen, freshQuote, selectEntryQuotes } from '../common/quote_safety.mjs';
 import { virtualCooldowns } from '../common/virtual_engine.mjs';
@@ -277,13 +278,23 @@ export class SchedulerService {
   // 거래 루프나 LLM 호출이 지연되어도 별도 10초 타이머에서 확인한다.
   checkDailyReview(now = Date.now()) {
     const due = new Date(now).toISOString().slice(0, 10);
-    if (this.lastReviewDate === due) return;
+    if (this.lastAnalysisDate === due) return;
     try {
-      const date = runDailyReview(getDb(), now);
-      if (date) {
+      const db = getDb();
+      if (this.lastReviewDate !== due) {
+        const date = runDailyReview(db, now);
+        if (!date) return;
         this.lastReviewDate = date;
-        console.log(`[일별 점검] ${date} 보고서 저장 완료`);
+        console.log(`[일별 점검] ${date} 보고서 저장 확인`);
+        if (date !== due) return;
       }
+      if (process.env.AUTOSTOCK_TEST_MODE === '1') {
+        this.lastAnalysisDate = due;
+        return;
+      }
+      this.scheduleAnalysis ??= createDailyAnalysisSchedule(dailyAnalyzers);
+      const { report } = readDailyReview(db, due);
+      if (this.scheduleAnalysis(db, report, now)) this.lastAnalysisDate = due;
     } catch (err) {
       console.warn('[일별 점검] 생성 실패, 다음 주기에 재시도합니다.', err.message);
     }

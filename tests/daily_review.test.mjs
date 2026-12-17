@@ -159,7 +159,7 @@ test('미국 미지원 수급과 정규장 필수 가격 결함을 구분한다'
   assert.match(report.prompt, /필수 가격 5\/5회/);
 });
 
-import { antigravityResult, createReviewAnalyzer } from '../backend/services/review_codex.mjs';
+import { antigravityResult, createReviewAnalyzer, createDailyAnalysisSchedule } from '../backend/services/review_codex.mjs';
 import { setImmediate as nextTick } from 'node:timers/promises';
 
 test('Codex에 저장된 점검만 전달하고 중복 실행 없이 날짜별 완료본을 재사용한다', async t => {
@@ -263,4 +263,79 @@ test('명시적 수동 재분석만 실행하고 실패 시 이전 리포트 유
   assert.equal(analyzer.start(db, report, old).text, '갱신');
   await nextTick();
   assert.equal(calls, 2);
+});
+
+test('오전 9시 당일 저장된 점검을 자동 분석하고 재기동 시 완료본을 보존한다', async t => {
+  const db = setup(t);
+  runDailyReview(db, now);
+  const { report } = readDailyReview(db);
+  let calls = 0;
+  const codex = createReviewAnalyzer(async () => { calls++; return '보고서'; });
+  const check = createDailyAnalysisSchedule({codex});
+  assert.equal(check(db, report, now - 1), false);
+  assert.equal(codex.status(db, report.date).state, 'idle');
+  check(db, report, now);
+  check(db, report, now + 10000);
+  await nextTick();
+  assert.equal(createDailyAnalysisSchedule({codex})(db, report, now + 60000), true);
+  assert.equal(calls, 1);
+  assert.equal(codex.status(db,report.date).text, '보고서');
+});
+
+test('자동 분석 실패 시 5분 간격 1회만 재시도한다', async t => {
+  const db = setup(t);
+  runDailyReview(db, now);
+  const { report } = readDailyReview(db);
+  let calls = 0;
+  const codex = createReviewAnalyzer(async () => { calls++; throw new Error('TIMEOUT'); });
+  const check = createDailyAnalysisSchedule({codex});
+  for (const delay of [0, 30000, 299999, 300000, 700000]) {
+    check(db,report,now + delay);
+    await nextTick();
+    assert.equal(calls, delay < 300000 ? 1 : 2);
+  }
+});
+
+test('추가 질문은 리포트와 최근 문답을 전달하고 날짜·도구·재분석 시각별로 분리한다', async t => {
+  const db = setup(t);
+  runDailyReview(db, now);
+  const { report } = readDailyReview(db);
+  const completedAt = '2026-12-15T00:00:01Z';
+  db.prepare('INSERT INTO daily_codex_reports VALUES (?,?,?)').run(report.date,completedAt,'원본 보고서');
+  db.prepare('INSERT INTO daily_antigravity_reports VALUES (?,?,?)').run(report.date,completedAt,'별도 보고서');
+  const prompts = [];
+  const analyzer = createReviewAnalyzer(async input => { prompts.push(input); return '답변' + prompts.length; });
+  const ask = (turn, question) => analyzer.ask(db, report, {question, completedAt, turn});
+  assert.equal(ask(0,'   ').state,'invalid');
+  assert.equal(ask(0,'a'.repeat(2001)).state,'invalid');
+  assert.equal(ask(0,'첫 질문').state,'running');
+  assert.equal(ask(0,'중복').state,'busy');
+  await nextTick();
+  assert.equal(ask(0,'중복').state,'stale');
+  assert.equal(ask(1,'후속 질문').state,'running');
+  await nextTick();
+  assert.match(prompts[1], /원본 보고서.*첫 질문.*답변1.*후속 질문/);
+  assert.doesNotMatch(prompts[1], /별도 보고서/);
+  assert.equal(createReviewAnalyzer().status(db,report.date).turns.length, 2);
+  assert.equal(createReviewAnalyzer(undefined,'antigravity').status(db,report.date).turns.length, 0);
+  analyzer.start(db,report,completedAt);
+  await nextTick();
+  assert.equal(analyzer.status(db,report.date).turns.length,0);
+  assert.equal(ask(2,'이전 리포트').state,'stale');
+});
+
+test('점검 이후 확정된 주문은 상태만 재조회하고 저장된 미확정 기록을 보존한다', async t => {
+  const db=setup(t);
+  db.exec(`INSERT INTO order_intents(client_order_id,bot_id,symbol,side,market,status,error_msg,created_at,updated_at)
+    VALUES ('id','bot_03_bb','MSFT','BUY','US','TIMEOUT_UNKNOWN','SECRET','2026-12-14T16:00:00Z','2026-12-14T16:00:00Z')`);
+  runDailyReview(db,now);
+  db.exec("UPDATE order_intents SET status='CONFIRMED'");
+  const {report} = readDailyReview(db);
+  const analyzer=createReviewAnalyzer(async text => text);
+  analyzer.start(db,report);
+  await nextTick();
+  const input=analyzer.status(db,report.date).text;
+  assert.match(input,/"counts":\{"CONFIRMED":1\}/);
+  assert.doesNotMatch(input,/SECRET/);
+  assert.equal(readDailyReview(db).report.rows[0].markets[1].pending,1);
 });

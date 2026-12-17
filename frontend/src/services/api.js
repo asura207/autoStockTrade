@@ -209,6 +209,9 @@ export const api = {
   analyzeDailyReview: (date, provider = 'codex', completedAt) => request('/api/daily-reviews/' + provider + '?date=' + encodeURIComponent(date), {
     method: 'POST', headers: { 'X-Daily-Review': 'analyze', ...(completedAt && { 'X-Previous-Completion': completedAt }) },
   }),
+  askDailyReview: (date, provider, message) => request('/api/daily-reviews/' + provider + '?date=' + encodeURIComponent(date), {
+    method: 'POST', headers: { 'X-Daily-Review': 'ask' }, body: JSON.stringify(message),
+  }),
   getDailyReview: date => request('/api/daily-reviews' + (date ? '?date=' + encodeURIComponent(date) : '')),
   getStrategyStats: () => request('/api/performance/strategy-stats'),
   getLeaderboard: () => request('/api/performance/leaderboard'),

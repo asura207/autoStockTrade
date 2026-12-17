@@ -67,6 +67,11 @@ CREATE TABLE IF NOT EXISTS daily_antigravity_reports (
   completed_at TEXT NOT NULL,
   result_text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS daily_review_questions (
+  review_date TEXT NOT NULL, provider TEXT NOT NULL, report_time TEXT NOT NULL,
+  turn_no INTEGER NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL, answered_at TEXT NOT NULL,
+  PRIMARY KEY (review_date, provider, report_time, turn_no)
+);
 CREATE TABLE IF NOT EXISTS daily_codex_reports (
   review_date TEXT PRIMARY KEY,
   completed_at TEXT NOT NULL,

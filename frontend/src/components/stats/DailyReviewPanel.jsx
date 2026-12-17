@@ -11,6 +11,51 @@ const kst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle
 const providers = { codex: 'Codex', antigravity: 'Antigravity CLI' };
 const stages = { running: '분석 중', done: '완료', failed: '실패' };
 
+function ReportQuestions({ date, provider, analysis, busy, reload }) {
+  const [question, setQuestion] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const turns = analysis.turns || [];
+  const disabled = busy || sending;
+  async function submit(event) {
+    event.preventDefault();
+    if (!question.trim() || disabled) return;
+    setSending(true);
+    setError('');
+    try {
+      await api.askDailyReview(date, provider, {
+        question: question.trim(), completedAt: analysis.completedAt, turn: turns.length,
+      });
+      setQuestion('');
+      reload();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSending(false);
+    }
+  }
+  return <section className="dr-chat">
+    <h4>{providers[provider]}에 추가 질문</h4>
+    {turns.map((turn, index) => <div className="dr-turn" key={index}>
+      <p className="dr-question">{turn.question}</p>
+      <p>{turn.answer}</p>
+      <small className="dr-muted">{kst.format(new Date(turn.answered_at))} KST</small>
+    </div>)}
+    {analysis.pendingQuestion && <p role="status" className="dr-question">{analysis.pendingQuestion} · 답변 작성 중…</p>}
+    {analysis.failedQuestion && <button type="button" onClick={() => setQuestion(analysis.failedQuestion)}>실패한 질문 불러오기</button>}
+    <form onSubmit={submit}>
+      <textarea aria-label="리포트 추가 질문" rows={3} maxLength={2000} value={question}
+        placeholder="예) 실전 봇과 가상 봇의 매수 결과가 달랐던 이유는 무엇인가요?"
+        disabled={disabled} onChange={e => setQuestion(e.target.value)} />
+      <div className="dr-line">
+        <small className="dr-muted">이 리포트와 최근 문답 6개를 함께 전송합니다. 계좌번호와 인증 정보는 입력하지 마세요.</small>
+        <button className="dr-copy" type="submit" disabled={disabled || !question.trim()}>질문 보내기</button>
+      </div>
+      {error && <p role="alert" className="dr-alert">{error}</p>}
+    </form>
+  </section>;
+}
+
 function AnalysisPanel({ report, data, reload }) {
   const [provider, setProvider] = usePageSelection('reviewProvider', 'codex', id => Object.hasOwn(providers, id));
   const [sending, setSending] = useState({});
@@ -43,8 +88,9 @@ function AnalysisPanel({ report, data, reload }) {
           </button>)}
       </div>
     </div>
+    {data.automatic?.length > 0 && <p>매일 오전 9시 자동 분석 · {data.automatic.map(id => providers[id]).join(' · ')}</p>}
     <p className="dr-muted">선택한 도구에 저장된 점검 자료를 전송하며 서버 계정의 사용량이 차감될 수 있습니다.
-      재분석이 완료되면 해당 도구의 기존 리포트를 교체합니다. 코드 수정이나 주문은 실행하지 않습니다.</p>
+      재분석이 완료되면 해당 도구의 기존 리포트를 교체하고 새 문답을 시작합니다. 코드 수정이나 주문은 실행하지 않습니다.</p>
     <div className="dr-tools" role="group" aria-label="분석 결과 보기">
       {Object.entries(providers).map(([id, title]) => {
         const stage = stages[results[id]?.state];
@@ -59,6 +105,8 @@ function AnalysisPanel({ report, data, reload }) {
     {analysis?.completedAt ? <>
       <span className="dr-ok">{providers[provider]} · 마지막 분석 완료 {kst.format(new Date(analysis.completedAt))} KST</span>
       <div className="dr-result">{analysis.text}</div>
+      <ReportQuestions key={provider + analysis.completedAt} date={report.date} provider={provider}
+        analysis={analysis} busy={running(provider)} reload={reload} />
     </> : !running(provider) && <p className="dr-muted">저장된 {providers[provider]} 리포트가 없습니다.</p>}
   </section>;
 }

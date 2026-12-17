@@ -1,4 +1,4 @@
-import { reviewAnalyzer, antigravityAnalyzer } from '../services/review_codex.mjs';
+import { reviewAnalyzer, antigravityAnalyzer, dailyAnalyzers } from '../services/review_codex.mjs';
 import { readDailyReview } from '../services/daily_review.mjs';
 import { strategyStats } from '../common/strategy_controls.mjs';
 /**
@@ -22,7 +22,7 @@ import { SettingsController } from '../controllers/settings_controller.mjs';
 import { DividendController } from '../controllers/dividend_controller.mjs';
 import { getDb } from '../db/index.mjs';
 import { getCorsHeaders, isRequestAuthenticated } from '../common/auth_session.mjs';
-import { sendError, sendJson } from './router_helpers.mjs';
+import { parseJsonBody, sendError, sendJson } from './router_helpers.mjs';
 
 /**
  * [Antigravity-Comment]
@@ -193,7 +193,8 @@ export class Router {
         return await TradeController.getMonthlyAssets(req, res);
       }
       if (method === 'POST' && ['/api/daily-reviews/codex', '/api/daily-reviews/antigravity'].includes(pathname)) {
-        if (req.headers['x-daily-review'] !== 'analyze' ||
+        const action = req.headers['x-daily-review'];
+        if (!['analyze', 'ask'].includes(action) ||
             (req.headers.origin && req.headers['sec-fetch-site'] !== 'same-origin' && !corsHeaders['Access-Control-Allow-Origin'])) {
           return sendError(res, 403, '허용되지 않은 분석 요청입니다.');
         }
@@ -203,8 +204,12 @@ export class Router {
         const { report } = readDailyReview(db, date);
         if (!report) return sendError(res, 404, '해당 점검일의 보고서가 없습니다.');
         const analyzer = pathname.endsWith('/antigravity') ? antigravityAnalyzer : reviewAnalyzer;
-        const result = analyzer.start(db, report, req.headers['x-previous-completion']);
-        if (result.state === 'busy') return sendError(res, 409, '다른 날짜의 분석이 진행 중입니다.');
+        const result = action === 'ask'
+          ? analyzer.ask(db, report, (await parseJsonBody(req)) || {})
+          : analyzer.start(db, report, req.headers['x-previous-completion']);
+        if (result.state === 'invalid') return sendError(res, 400, '질문은 1~2,000자로 입력해 주세요.');
+        if (result.state === 'stale') return sendError(res, 409, '최신 리포트와 문답을 새로고침해 주세요.');
+        if (result.state === 'busy') return sendError(res, 409, '이 도구로 다른 요청을 처리하고 있습니다.');
         return sendJson(res, result.state === 'running' ? 202 : 200, result, { 'Cache-Control': 'no-store' });
       }
       if (pathname === '/api/daily-reviews' && method === 'GET') {
@@ -212,6 +217,7 @@ export class Router {
         if (date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(res, 400, '점검일 형식 오류');
         const data = readDailyReview(getDb(), date);
         if (data.report) {
+          data.automatic = Object.keys(dailyAnalyzers);
           data.analysis = reviewAnalyzer.status(getDb(), data.report.date);
           data.antigravity = antigravityAnalyzer.status(getDb(), data.report.date);
         }
