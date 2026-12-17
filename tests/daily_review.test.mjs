@@ -159,7 +159,7 @@ test('미국 미지원 수급과 정규장 필수 가격 결함을 구분한다'
   assert.match(report.prompt, /필수 가격 5\/5회/);
 });
 
-import { antigravityResult, createReviewAnalyzer, createDailyAnalysisSchedule } from '../backend/services/review_codex.mjs';
+import { analysisInput, antigravityResult, createReviewAnalyzer, createDailyAnalysisSchedule } from '../backend/services/review_codex.mjs';
 import { setImmediate as nextTick } from 'node:timers/promises';
 
 test('Codex에 저장된 점검만 전달하고 중복 실행 없이 날짜별 완료본을 재사용한다', async t => {
@@ -338,4 +338,19 @@ test('점검 이후 확정된 주문은 상태만 재조회하고 저장된 미�
   assert.match(input,/"counts":\{"CONFIRMED":1\}/);
   assert.doesNotMatch(input,/SECRET/);
   assert.equal(readDailyReview(db).report.rows[0].markets[1].pending,1);
+});
+
+test('일별 보고서와 추가 답변은 주식 전문가가 개인 투자자에게 쉽게 설명하는 문체를 공유한다', () => {
+  const report = { rows: [] };
+  const full = analysisInput(report);
+  const reply = analysisInput(report, null, true);
+  for (const input of [full, reply]) {
+    assert.match(input, /주식 전문가.*개인 투자자.*해요체/);
+    assert.match(input, /전문 용어/);
+    assert.match(input, /20거래일 평균 주가/);
+    assert.doesNotMatch(input, /코인 전문가/);
+  }
+  assert.match(full, /질문형 소제목/);
+  assert.match(reply, /전체 리포트를 반복하지 마세요/);
+  assert.doesNotMatch(reply, /질문형 소제목/);
 });
