@@ -19,6 +19,7 @@
 import sys
 import os
 import json
+import math
 import time
 import uuid
 import gzip
@@ -28,6 +29,27 @@ import urllib.request
 import urllib.error
 import urllib.parse
 from typing import Dict, Any, Optional
+
+
+def execution_values(order):
+    """체결 내역을 우선하고 구형 응답도 지원한다. 주문 수량과 주문가는 체결 근거로 쓰지 않는다."""
+    execution = order.get('execution')
+    sources = (execution, order) if isinstance(execution, dict) else (order,)
+
+    def number(*keys):
+        for source in sources:
+            for key in keys:
+                raw = source.get(key)
+                if raw is None or raw == '':
+                    continue
+                try:
+                    value = float(raw)
+                except (TypeError, ValueError, OverflowError):
+                    return 0.0
+                return value if not isinstance(raw, bool) and math.isfinite(value) and value > 0 else 0.0
+        return 0.0
+
+    return number('filledQuantity', 'filledQty'), number('averageFilledPrice', 'avgFilledPrice', 'averagePrice')
 
 
 class TossApiError(RuntimeError):
@@ -456,8 +478,7 @@ class TossPythonExecutor:
         filled_statuses = {'FILLED', 'COMPLETED', 'EXECUTED'}
 
         order_status = str(res_obj.get('status') or res_obj.get('orderStatus') or '').upper()
-        filled_qty = float(res_obj.get('filledQuantity') or res_obj.get('filledQty') or 0.0)
-        avg_raw_price = float(res_obj.get('avgFilledPrice') or res_obj.get('averagePrice') or 0.0)
+        filled_qty, avg_raw_price = execution_values(res_obj)
 
         if payload['orderType'] == 'MARKET' and order_status not in (rejected_statuses | filled_statuses):
             for _ in range(3):
@@ -630,14 +651,15 @@ class TossPythonExecutor:
                     is_single_id_ep = bool(order_id and ep == f'/api/v1/orders/{urllib.parse.quote(order_id)}')
                     # [Antigravity-Comment] clientOrderId/orderId가 일치하거나, 단건 조회 응답이 식별자 필드를 생략한 1건 객체인 경우 매칭 인정
                     if (client_order_id and item_cid == client_order_id) or (order_id and item_oid == order_id) or (is_single_id_ep and len(candidates) == 1 and not item_oid and not item_cid):
+                        filled_qty, avg_raw_price = execution_values(item)
                         return {
                             'success': True,
                             'found': True,
                             'status': str(item.get('status') or item.get('orderStatus') or 'UNKNOWN').upper(),
                             'orderId': item_oid or order_id,
                             'clientOrderId': item_cid or client_order_id,
-                            'filledQty': float(item.get('filledQuantity') or item.get('filledQty') or 0),
-                            'avgPrice': float(item.get('avgFilledPrice') or item.get('averagePrice') or 0),
+                            'filledQty': filled_qty,
+                            'avgPrice': avg_raw_price,
                             'raw': item,
                         }
             except Exception:

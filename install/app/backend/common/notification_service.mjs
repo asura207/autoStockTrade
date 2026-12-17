@@ -225,6 +225,7 @@ export class NotificationService {
     qty,
     amount,
     totalAmount,
+    currency = 'KRW',
     reason = '',
     orderId = '',
     profitKrw = null,
@@ -235,6 +236,11 @@ export class NotificationService {
     const resolvedStockName = stockName || name || stockCode || symbol || '종목';
     const resolvedStockCode = stockCode || symbol || '-';
     const resolvedAmount = amount !== undefined ? amount : (totalAmount !== undefined ? totalAmount : (Number(price || 0) * Number(qty || 0)));
+    const usd = currency === 'USD';
+    const formatMoney = (value, digits) => value == null || !Number.isFinite(Number(value))
+      ? '미확인' : Number(value).toLocaleString('ko-KR', { maximumFractionDigits: digits }) + (usd ? '달러' : '원');
+    const priceText = formatMoney(price, usd ? 6 : 3);
+    const amountText = formatMoney(resolvedAmount, usd ? 2 : 0);
     const sideEmoji = isBuy ? '🟢 [실전 매수 체결]' : '🔴 [실전 매도 청산]';
     const nowKst = new Intl.DateTimeFormat('ko-KR', {
       timeZone: 'Asia/Seoul',
@@ -257,9 +263,9 @@ export class NotificationService {
 ⏰ <b>시간:</b> ${nowKst}
 🤖 <b>담당 봇:</b> ${escapeHtml(botNickname || botName || '실전 봇')}
 📌 <b>종목:</b> ${escapeHtml(resolvedStockName)} (${escapeHtml(resolvedStockCode)})
-📊 <b>체결단가:</b> ${typeof price === 'number' ? price.toLocaleString() : escapeHtml(price)}원
+📊 <b>체결단가:</b> ${priceText}
 📦 <b>체결수량:</b> ${escapeHtml(qty)}주
-💵 <b>주문금액:</b> ${Math.round(resolvedAmount || 0).toLocaleString()}원${profitText}
+💵 <b>주문금액:</b> ${amountText}${profitText}
 📝 <b>사유:</b> ${escapeHtml(reason || '알고리즘 시그널')}
 🔖 <b>주문번호:</b> <code>${escapeHtml(orderId || 'TOSS_AUTO')}</code>
     `.trim();
@@ -269,12 +275,16 @@ ${sideEmoji} autoStockTrader
 ⏰ 시간: ${nowKst}
 🤖 담당 봇: ${botNickname || botName || '실전 봇'}
 📌 종목: ${resolvedStockName} (${resolvedStockCode})
-📊 체결단가: ${typeof price === 'number' ? price.toLocaleString() : price}원 | 수량: ${qty}주
-💵 주문금액: ${Math.round(resolvedAmount || 0).toLocaleString()}원${profitText ? profitText.replace(/<[^>]*>/g, '') : ''}
+📊 체결단가: ${priceText} | 수량: ${qty}주
+💵 주문금액: ${amountText}${profitText ? profitText.replace(/<[^>]*>/g, '') : ''}
 📝 사유: ${reason || '알고리즘 시그널'} (주문번호: ${orderId || 'TOSS_AUTO'})
     `.trim();
 
-    this.broadcast(tgHtml, plainText).catch(() => {});
+    const tag = `[NotificationService] ${new Date().toISOString()} ${resolvedSide} ${resolvedStockCode}`;
+    this.broadcast(tgHtml, plainText).then(([telegram, discord]) => {
+      const outcome = r => r?.status === 'fulfilled' && r.value === true ? 'API 수락' : '미전송 또는 실패';
+      console.log(`${tag} Telegram=${outcome(telegram)} Discord=${outcome(discord)}`);
+    }).catch(() => console.warn(`${tag} 알림 처리 실패`));
   }
 
   /**

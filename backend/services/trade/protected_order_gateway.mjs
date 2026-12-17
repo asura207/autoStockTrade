@@ -292,6 +292,7 @@ export async function executeProtectedRealOrder({
     if (needsReconciliation(orderRes)) {
       let confirmedFilledQty = confirmedQuantity(orderRes);
       let confirmedAvgPrice = Number(orderRes.executionPrice || 0);
+      let rawPrice = orderRes.executionPriceRaw;
       let confirmedStatus = rawStatus || 'SUBMITTED';
 
       if (typeof executeFn !== 'function' && typeof pythonBridge.getOrderStatus === 'function') {
@@ -304,6 +305,7 @@ export async function executeProtectedRealOrder({
             confirmedStatus = String(st.status || confirmedStatus).toUpperCase();
             if (confirmedQuantity(st)) confirmedFilledQty = confirmedQuantity(st);
             if (Number(st.avgPrice) > 0) {
+              rawPrice = Number(st.avgPrice);
               confirmedAvgPrice = market === 'US'
                 ? Math.round(Number(st.avgPrice) * (resolvedFxRate || 1340))
                 : Math.round(Number(st.avgPrice));
@@ -335,6 +337,7 @@ export async function executeProtectedRealOrder({
         orderStatus: confirmedStatus,
         isPendingFill: false,
         filledQty: confirmedFilledQty,
+        executionPriceRaw: rawPrice,
         executionPrice: confirmedAvgPrice > 0 ? confirmedAvgPrice : orderRes.executionPrice,
       };
     }

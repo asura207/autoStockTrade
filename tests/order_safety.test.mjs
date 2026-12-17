@@ -103,3 +103,58 @@ test('매도 FILLED 수량 누락과 지정가 취소 불확실은 대사 대기
     assert.equal(res.orderId,'pending-id');
   }
 });
+
+test('토스 소수점 매수의 execution에서 실제 수량과 평균가를 읽고 주문 수량을 대신 사용하지 않는다', () => {
+  const run = spawnSync('python3', ['-B', '-c', `
+from backend.python.toss_executor import TossPythonExecutor as T
+t = object.__new__(T)
+item = dict(orderId='ms', symbol='MSFT', side='BUY', status='FILLED', quantity='0.00544', orderAmount='2.31',
+            execution=dict(filledQuantity='0.005439', averageFilledPrice='424.65', filledAmount='2.3'))
+t.fetch_with_auth = lambda *a, **k: dict(result=item)
+params = dict(symbol='MSFT',side='BUY',market='US',orderAmount=2.31,exchangeRate=1350,sessionCode='US_REGULAR')
+st = t.get_order_status(dict(orderId='ms'))
+assert st['filledQty']==0.005439 and st['avgPrice']==424.65, st
+r = t.execute_order(params)
+assert not r['isPendingFill'] and r['filledQty']==0.005439 and r['executionPriceRaw']==424.65, r
+assert r['executionPrice']==round(424.65*1350),r
+item['execution'] = None
+assert t.execute_order(params)['isPendingFill']
+item['execution'] = dict(filledQuantity='0', averageFilledPrice='424.65')
+assert t.get_order_status(dict(orderId='ms'))['filledQty']==0
+`], {encoding:'utf8'});
+  assert.equal(run.status, 0, run.stderr);
+});
+
+test('매수 체결 지연 대사에서 동시 조회와 반복 조회에도 알림은 한 번만 발송한다', async t => {
+  const { NotificationService } = await import('../backend/common/notification_service.mjs');
+  const { createOrderIntent, updateOrderIntentStatus } = await import('../backend/common/risk_guard.mjs');
+  const notify = t.mock.method(NotificationService, 'notifyRealTrade', () => {});
+  const {clientOrderId} = createOrderIntent(db, {botId:'bot_03_bb_rsi_reversion',symbol:'MSFT',side:'BUY',market:'US'});
+  updateOrderIntentStatus(db,clientOrderId,{status:'TIMEOUT_UNKNOWN',brokerOrderId:'ms',errorMsg:'미확정'});
+  const check = filledQty => reconcileTimeoutOrderIntents(db,{orderStatusFn:async()=>({
+    found:true,orderId:'ms',status:'FILLED',filledQty,avgPrice:424.65,
+  })});
+  await check(0);
+  assert.equal(notify.mock.callCount(),0);
+  await Promise.all([check(0.005439),check(0.005439)]);
+  await check(0.005439);
+  assert.equal(notify.mock.callCount(),1);
+  const p = notify.mock.calls[0].arguments[0];
+  assert.deepEqual([p.side,p.stockCode,p.qty,p.price,p.currency],['BUY','MSFT',0.005439,424.65,'USD']);
+  const row = db.prepare('SELECT * FROM order_intents WHERE client_order_id=?').get(clientOrderId);
+  assert.deepEqual([row.status,row.filled_qty,row.avg_fill_price,row.error_msg],['CONFIRMED',0.005439,424.65,null]);
+});
+
+test('지연 체결 알림의 달러 단가·수량과 채널별 전송 로그를 확인한다', async t => {
+  const { NotificationService } = await import('../backend/common/notification_service.mjs');
+  const broadcast = t.mock.method(NotificationService, 'broadcast', async () =>
+    [{status:'fulfilled',value:true},{status:'fulfilled',value:false}]);
+  const log = t.mock.method(console, 'log', () => {});
+  NotificationService.notifyRealTrade({side:'BUY',stockCode:'MSFT',price:424.65,qty:0.005439,amount:2.3,currency:'USD'});
+  await new Promise(resolve => setImmediate(resolve));
+  for (const text of broadcast.mock.calls[0].arguments) {
+    assert.match(text,/424\.65달러/);
+    assert.match(text,/0\.005439주/);
+  }
+  assert.match(log.mock.calls[0].arguments[0],/BUY MSFT Telegram=API 수락 Discord=미전송 또는 실패/);
+});
