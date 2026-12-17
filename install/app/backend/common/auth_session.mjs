@@ -214,21 +214,23 @@ export function resetAuthSessionStateForTest() {
 
 /**
  * [Antigravity-Comment]
- * DB(`system_settings.gate_passcode`) 또는 환경변수(`GATE_PASSCODE`) 기준 유효 입장 코드를 반환합니다.
- * DB 조회가 실패하거나 값이 비어 있으면 환경변수 또는 기본값 `'coin'`으로 폴백합니다.
+ * DB(`system_settings.gate_passcode`)에 저장된 입장 코드를 반환합니다.
+ * DB 조회 실패나 응답 불일치 시 다른 코드로 인증하지 않는다.
  *
- * @param {object|null} db - better-sqlite3 데이터베이스 인스턴스 (없을 경우 폴백 사용)
+ * @param {object|null} db - better-sqlite3 데이터베이스 인스턴스
  * @returns {string} 현재 적용 중인 입장 코드 문자열
  */
 export function getEffectiveGatePasscode(db) {
-  const fallback = String(process.env.GATE_PASSCODE || 'coin').trim() || 'coin';
-  if (!db) return fallback;
+  // 초기 입장 코드 설정은 seedInitialData에서 처리한다.
   try {
-    const row = db.prepare("SELECT value FROM system_settings WHERE key = 'gate_passcode'").get();
-    const dbVal = row?.value ? String(row.value).trim() : '';
-    if (dbVal) return dbVal;
-  } catch {}
-  return fallback;
+    const row = db.prepare("SELECT key, value FROM system_settings WHERE key = 'gate_passcode'").get();
+    if (row?.key === 'gate_passcode' && typeof row.value === 'string' && row.value.trim()) {
+      return row.value.trim();
+    }
+  } catch { /* 인증 실패 횟수와 구분하여 호출자에게 서비스 장애로 전달한다. */ }
+  throw Object.assign(new Error('입장 코드 설정을 조회하지 못했습니다. 잠시 후 다시 시도해 주세요.'), {
+    code: 'GATE_UNAVAILABLE',
+  });
 }
 
 /**

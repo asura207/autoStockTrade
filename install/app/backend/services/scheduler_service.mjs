@@ -62,6 +62,7 @@ import { AssetSnapshotService } from "./asset_snapshot_service.mjs";
 import {
   clearRealOrderCooldownsForTest,
   handleRealOrderFailureCooldown,
+  updateRealBotIdleStatus,
 } from "./scheduler/real_order_state.mjs";
 import {
   shouldSkipLLMCallImpl,

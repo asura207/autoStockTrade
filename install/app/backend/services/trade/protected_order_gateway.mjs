@@ -258,7 +258,10 @@ export async function executeProtectedRealOrder({
           message: '[보안 차단] 기본 입장코드(coin) 사용 중에는 실전 주문을 실행할 수 없습니다. 설정에서 입장코드를 변경하세요.',
         };
       }
-    } catch (_) {}
+    } catch {
+      return { success: false, blocked: true, code: 'GATE_UNAVAILABLE',
+        clientOrderId: lock.clientOrderId, message: '입장 코드 설정 확인 실패로 실전 주문을 보류합니다.' };
+    }
   }
 
   try {

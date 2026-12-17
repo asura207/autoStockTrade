@@ -341,6 +341,7 @@ export class Router {
       // [Antigravity-Comment] 매칭되는 라우트가 없을 경우 404 JSON 에러 응답
       return sendError(res, 404, `Endpoint ${method} ${pathname} not found`);
     } catch (err) {
+      if (err.code === 'GATE_UNAVAILABLE') return sendError(res, 503, err.message);
       // [Antigravity-Comment] 컨트롤러에서 미처 잡지 못한 비동기 예외의 최후 안전망
       console.error(`[Router Error] ${method} ${pathname}:`, err);
       return sendError(res, 500, err.message || '서버 내부 오류가 발생했습니다.');

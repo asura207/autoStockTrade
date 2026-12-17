@@ -20,7 +20,8 @@ export class PostgresSyncAdapter {
   constructor(dbConfig) {
     this.dbConfig = dbConfig;
     this._txDepth = 0;
-    // [Antigravity-Comment] 4바이트 공유 메모리: 0=워커 작업 대기, 1=워커 완료 통지
+    // 공유 메모리에 마지막으로 완료된 요청 번호를 기록한다.
+    this.requestId = 0;
     this.sab = new SharedArrayBuffer(4);
     this.int32 = new Int32Array(this.sab);
     const { port1, port2 } = new MessageChannel();
@@ -54,14 +55,21 @@ export class PostgresSyncAdapter {
    * @returns {Object} 워커가 `port.postMessage`로 보낸 응답 객체
    */
   _sendSync(payload) {
-    Atomics.store(this.int32, 0, 0);
-    this.port1.postMessage(payload);
-    Atomics.wait(this.int32, 0, 0);
-    const res = receiveMessageOnPort(this.port1);
-    if (!res || !res.message) {
-      throw new Error('[DB] 워커로부터 응답을 받지 못했습니다.');
+    const requestId = this.requestId = (this.requestId + 1) | 0;
+    this.port1.postMessage({ ...payload, requestId });
+    // 이전 store를 본 직후 다음 요청을 보냈다면 이전 notify가 지금 도착할 수 있다.
+    // 깨어난 사실만으로 완료를 판단하지 않고 해당 번호가 기록될 때까지 기다린다.
+    for (;;) {
+      const completed = Atomics.load(this.int32, 0);
+      if (completed === requestId) break;
+      Atomics.wait(this.int32, 0, completed);
     }
-    return res.message;
+    // 쓰기를 재실행하지 않는다. 이전 요청의 응답은 현재 요청에 반환하지 않는다.
+    let packet;
+    while ((packet = receiveMessageOnPort(this.port1))) {
+      if (packet.message?.requestId === requestId) return packet.message;
+    }
+    throw new Error('[DB] 현재 요청과 일치하는 워커 응답이 없습니다.');
   }
 
   /**

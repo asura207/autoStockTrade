@@ -239,3 +239,59 @@ test('4. Hashes gate_passcode with scrypt in DB and rejects disallowed system_se
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('DB 조회 실패나 잘못된 응답을 입장 코드로 사용하지 않는다', async () => {
+  const { getEffectiveGatePasscode } = await import('../backend/common/auth_session.mjs');
+  for (const get of [() => { throw new Error('offline'); }, () => ({key:'other',value:'wrong'}), () => undefined]) {
+    assert.throws(() => getEffectiveGatePasscode({prepare: () => ({get})}), {code:'GATE_UNAVAILABLE'});
+  }
+});
+
+test('PostgreSQL 이전 요청의 늦은 깨움과 남은 응답을 다음 조회에 사용하지 않는다', async t => {
+  const { Worker, MessageChannel } = await import('node:worker_threads');
+  const { PostgresSyncAdapter } = await import('../backend/db/adapters.mjs');
+  const {port1,port2} = new MessageChannel();
+  const sab = new SharedArrayBuffer(4);
+  const adapter = Object.assign(Object.create(PostgresSyncAdapter.prototype), {
+    port1, int32:new Int32Array(sab), requestId:0,
+  });
+  const worker = new Worker(`
+    const {workerData:{port,sab}}=require('node:worker_threads');
+    const flag=new Int32Array(sab);
+    let count=0;
+    port.on('message', ({requestId,sql})=>{
+      count++;
+      const id=requestId ?? count;
+      if(count===2) Atomics.notify(flag,0);
+      if(count===3) port.postMessage({requestId:id-1,ok:true,rows:[{value:'stale'}]});
+      setTimeout(()=>{
+        port.postMessage({requestId:id,ok:true,rows:[{value:sql}]});
+        Atomics.store(flag,0,id);
+        Atomics.notify(flag,0);
+      },15);
+    });
+  `, {eval:true,workerData:{port:port2,sab},transferList:[port2]});
+  t.after(async()=>{port1.close();await worker.terminate();});
+  for (const sql of ['first','auth','review','health']) {
+    assert.equal(adapter.query(sql).rows[0].value,sql);
+  }
+});
+
+test('입장 코드 조회 장애는 503으로 응답하며 로그인 실패 횟수에 포함하지 않는다', async t => {
+  resetAuthSessionStateForTest();
+  const db = getDb();
+  const original = db.prepare.bind(db);
+  t.mock.method(db, 'prepare', sql => {
+    if (sql.includes('gate_passcode')) throw new Error('DB unavailable');
+    return original(sql);
+  });
+  const {server,baseUrl} = await createTestServer();
+  t.after(() => server.close());
+  for (let i=0;i<6;i++) {
+    const resp = await fetch(baseUrl+'/api/auth/gate', {
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passcode:'test'}),
+    });
+    assert.equal(resp.status,503);
+    assert.equal(resp.headers.get('set-cookie'),null);
+  }
+});

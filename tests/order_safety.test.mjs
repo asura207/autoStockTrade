@@ -158,3 +158,17 @@ test('지연 체결 알림의 달러 단가·수량과 채널별 전송 로그�
   }
   assert.match(log.mock.calls[0].arguments[0],/BUY MSFT Telegram=API 수락 Discord=미전송 또는 실패/);
 });
+
+test('가상 전용 모드에서 실전 봇은 주문 없이 대기 상태를 갱신한다', async t => {
+  const {SchedulerService} = await import('../backend/services/scheduler_service.mjs');
+  const previous = process.env.ACCOUNT_MODE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ACCOUNT_MODE;
+    else process.env.ACCOUNT_MODE = previous;
+  });
+  process.env.ACCOUNT_MODE = 'VIRTUAL';
+  const bot = {bot_id:'bot_03_bb_rsi_reversion'};
+  const res = await new SchedulerService().runRealTradingCycle(db,[bot],[],{},null);
+  assert.equal(res.skippedByAccountMode,true);
+  assert.match(bot.real_status_msg,/실전 주문이 보류/);
+});

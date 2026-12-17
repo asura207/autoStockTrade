@@ -38,7 +38,7 @@ types.setTypeParser(1114, (val) => {
 
 /**
  * [Antigravity-Comment] 메인 스레드로부터 전달받은 워커 초기화 컨텍스트
- * - `sab`: 4바이트 `SharedArrayBuffer` (인덱스 0의 값이 0이면 대기 중, 1이면 워커 처리 완료 신호)
+ * - `sab`: 4바이트 `SharedArrayBuffer` (인덱스 0은 마지막으로 완료된 요청 번호)
  * - `port`: 요청 수신 및 응답 반환용 `MessagePort` (메인 스레드의 `port1`과 쌍을 이룸)
  * - `dbConfig`: 호스트, 포트, DB명, 사용자, 비밀번호 등 PostgreSQL 접속 정보
  */
@@ -175,18 +175,19 @@ async function handleTransactionCommand(upperSql) {
  * - `finally`: 성공/실패 여부와 무관하게 `Atomics.store` + `Atomics.notify`를 호출해 메인 스레드 블로킹을 반드시 해제
  */
 port.on('message', async (msg) => {
+  const reply = result => port.postMessage({ ...result, requestId: msg.requestId });
   try {
     const rawSql = String(msg.sql || '').trim().replace(/;$/, '').trim();
     const upperSql = rawSql.toUpperCase();
 
     if (msg.type === 'query') {
       if (await handleTransactionCommand(upperSql)) {
-        port.postMessage({ ok: true, rows: [], rowCount: 0 });
+        reply({ ok: true, rows: [], rowCount: 0 });
       } else {
         // 활성 트랜잭션 중이면 전용 txClient를, 아니면 풀에서 자동 할당되는 pool.query 사용
         const runner = txClient || pool;
         const res = await runner.query(msg.sql, msg.params || []);
-        port.postMessage({
+        reply({
           ok: true,
           rows: res.rows || [],
           rowCount: res.rowCount || 0,
@@ -194,29 +195,29 @@ port.on('message', async (msg) => {
       }
     } else if (msg.type === 'exec') {
       if (await handleTransactionCommand(upperSql)) {
-        port.postMessage({ ok: true, rowCount: 0 });
+        reply({ ok: true, rowCount: 0 });
       } else {
         const runner = txClient || pool;
         await runner.query(msg.sql);
-        port.postMessage({ ok: true, rowCount: 0 });
+        reply({ ok: true, rowCount: 0 });
       }
     } else if (msg.type === 'close') {
       await releaseTxClient();
       await pool.end();
-      port.postMessage({ ok: true });
+      reply({ ok: true });
     } else {
-      port.postMessage({ ok: false, error: 'Unknown message type: ' + msg.type });
+      reply({ ok: false, error: 'Unknown message type: ' + msg.type });
     }
   } catch (err) {
-    port.postMessage({
+    reply({
       ok: false,
       error: err.message,
       code: err.code,
       detail: err.detail,
     });
   } finally {
-    // [Antigravity-Comment] 완료 플래그(1) 기록 후 대기 중인 메인 스레드 1개를 즉시 깨움 (데드락 방지 핵심)
-    Atomics.store(int32, 0, 1);
+    // [Antigravity-Comment] 완료된 요청 번호 기록 후 대기 중인 메인 스레드 1개를 즉시 깨움 (데드락 방지 핵심)
+    Atomics.store(int32, 0, msg.requestId);
     Atomics.notify(int32, 0, 1);
   }
 });
