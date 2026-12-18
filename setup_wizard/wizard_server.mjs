@@ -264,7 +264,10 @@ const server = http.createServer(async (req, res) => {
       const security = config.security || {};
       const budget = config.budget || {};
 
-      const gatePasscode = security.gate_passcode || 'coin';
+      const gatePasscode = String(security.gate_passcode ?? '').trim();
+      if (gatePasscode.length < 4 || gatePasscode.toLowerCase() === 'coin') {
+        return sendJson(res, 400, { ok: false, error: '개인 입장 코드를 4자 이상 설정해주세요. 기존 기본값은 사용할 수 없습니다.' });
+      }
       const realTotalBudget = parseInt(budget.real_total_budget || '10000000', 10);
       const virtualSeedPerBot = parseInt(budget.virtual_seed_per_bot || '10000000', 10);
 
@@ -340,7 +343,8 @@ const server = http.createServer(async (req, res) => {
         VALUES (?, ?, ?)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
       `);
-      stmtSet.run('gate_passcode', gatePasscode, nowIso);
+      const { hashGatePasscode } = await import(path.join(APP_DIR, 'backend', 'common', 'auth_session.mjs'));
+      stmtSet.run('gate_passcode', hashGatePasscode(gatePasscode), nowIso);
       stmtSet.run('real_total_budget', String(realTotalBudget), nowIso);
       stmtSet.run('virtual_total_budget', String(virtualSeedPerBot * 10), nowIso);
       stmtSet.run('virtual_seed_money', String(virtualSeedPerBot), nowIso);

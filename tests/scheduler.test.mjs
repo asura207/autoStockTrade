@@ -1,6 +1,11 @@
+import './random_gate_env.mjs';
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+
+const settingsCode = randomBytes(24).toString('hex');
+const schedulerCode = randomBytes(24).toString('hex');
 
 process.env.USE_POSTGRES = 'false';
 process.env.SQLITE_DB_PATH = ':memory:';
@@ -98,7 +103,7 @@ test('4. 설정 API 가드 우회 차단 + updateBot 범위/존재/화이트리�
     INSERT INTO system_settings (key, value, updated_at)
     VALUES ('gate_passcode', ?, ?)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-  `).run(hashGatePasscode('guard-test-pass'), nowIso);
+  `).run(hashGatePasscode(settingsCode), nowIso);
 
   const router = new Router({ newsService: null });
   const server = http.createServer((req, res) => router.handleRequest(req, res));
@@ -110,7 +115,7 @@ test('4. 설정 API 가드 우회 차단 + updateBot 범위/존재/화이트리�
     const loginResp = await fetch(`${baseUrl}/api/auth/gate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passcode: 'guard-test-pass' }),
+      body: JSON.stringify({ passcode: settingsCode }),
     });
     assert.equal(loginResp.status, 200);
     const cookieHeader = (loginResp.headers.get('set-cookie') || '').split(';')[0];
@@ -259,7 +264,7 @@ test('8. [0-3 & 1-10] POST /api/system/settings 가드 정상값 DB 저장 + imp
     INSERT INTO system_settings (key, value, updated_at)
     VALUES ('gate_passcode', ?, ?)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-  `).run(hashGatePasscode('guard-save-pass'), nowIso);
+  `).run(hashGatePasscode(schedulerCode), nowIso);
 
   const router = new Router({ newsService: null });
   const server = http.createServer((req, res) => router.handleRequest(req, res));
@@ -271,7 +276,7 @@ test('8. [0-3 & 1-10] POST /api/system/settings 가드 정상값 DB 저장 + imp
     const loginResp = await fetch(`${baseUrl}/api/auth/gate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passcode: 'guard-save-pass' }),
+      body: JSON.stringify({ passcode: schedulerCode }),
     });
     assert.equal(loginResp.status, 200);
     const cookieHeader = (loginResp.headers.get('set-cookie') || '').split(';')[0];

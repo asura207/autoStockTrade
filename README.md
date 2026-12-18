@@ -1,7 +1,7 @@
 # 🇰🇷 키움증권(시세조회) ⨉ 토스증권(주문체결) 기반 다중 전략 국내주식 자동매매 & 가상매매 AI 퀀트 시스템
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Version](https://img.shields.io/badge/Version-v0.0.42-orange.svg)](history.md)
+[![Version](https://img.shields.io/badge/Version-v0.0.43-orange.svg)](history.md)
 [![Changelog](https://img.shields.io/badge/Changelog-history.md-blueviolet.svg)](history.md)
 [![Node.js](https://img.shields.io/badge/Node.js-v20%2B-green.svg)](https://nodejs.org/)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
@@ -153,7 +153,7 @@ node scripts/build_installer.mjs
   - 텔레그램 봇 연동을 통한 실시간 매수/매도 체결 알림, 익절/손절 도달 통보 및 일일 결산 보고서 발송
 - **반응형 프리미엄 다크 테마 프론트엔드 (React 18 & Vite, Port `9900`)**
   - Pretendard 폰트 기반 `#0b0f19` 다크 테마, 2:8 최적화 분할 레이아웃
-  - 보안 게이트웨이: 기본 입장 패스코드 (`coin`, 대시보드 [환경설정] 탭에서 자유롭게 변경 가능)
+  - 최초 설정에서 개인 입장 코드를 등록하고 대시보드 환경설정에서 변경합니다.
   - 국내 증시 표준 색상 적용 (이익 빨간색 `#ef4444`, 손해 파란색 `#3b82f6`)
   - 실시간 예산 바(`BudgetBar`): 실전 총예산, 토스 가용 예수금, 봇별 자금 할당 실시간 모니터링
 
@@ -376,7 +376,7 @@ autoStockTrader/
 ```
 - 백엔드 (`http://127.0.0.1:8100`) 및 프론트엔드 (`http://127.0.0.1:9900`)가 백그라운드로 구동되고 헬스체크가 자동 수행됩니다.
 - 사내 LAN: `http://<내부IP>:9900`
-- 게이트 입장 코드: 기본값 `coin` *(환경변수 `GATE_PASSCODE` 또는 대시보드 [환경설정]에서 변경 가능)*
+- 신규 DB에서만 `GATE_PASSCODE`로 개인 입장 코드를 지정할 수 있습니다. 비워 두면 최초 설정 마법사에서 등록합니다.
 
 ### 2) 서비스 정상 종료
 ```bash
@@ -412,7 +412,7 @@ sudo ./scripts/setup_postgresql.sh
 ./stop_tunnel.sh
 ```
 - 발급된 보안 HTTPS 주소(`https://*.trycloudflare.com`)를 통해 외부 모바일, 태블릿, 외부 PC 어디서나 포트포워딩 없이 안전하게 접속할 수 있습니다.
-- 백엔드 API (`/api/*`)와 게이트 보안 패스코드(기본값 `coin`)가 그대로 연동됩니다.
+- 백엔드 API (`/api/*`)와 게이트 보안 패스코드가 그대로 연동됩니다.
 
 ---
 

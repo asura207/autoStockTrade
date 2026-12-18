@@ -10,6 +10,19 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
+# .env 로드 시도
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -f "$PROJECT_ROOT/.env" ]; then
+    ENV_PASS=$(grep -E "^LOCAL_PG_PASSWORD=" "$PROJECT_ROOT/.env" | cut -d'=' -f2- | tr -d ' "\r\n')
+    ENV_PORT=$(grep -E "^LOCAL_PG_PORT=" "$PROJECT_ROOT/.env" | cut -d'=' -f2- | tr -d ' "\r\n')
+fi
+DB_PASSWORD="${LOCAL_PG_PASSWORD:-${ENV_PASS:-}}"
+if [[ -z "$DB_PASSWORD" || "$DB_PASSWORD" == *"'"* ]]; then
+    echo "LOCAL_PG_PASSWORD를 설정하세요. 작은따옴표는 지원하지 않습니다." >&2
+    exit 1
+fi
+DB_PORT="${LOCAL_PG_PORT:-${ENV_PORT:-5432}}"
+
 echo "========================================================"
 echo "[1/4] PostgreSQL 16 설정 파일(pg_hba.conf, postgresql.conf) 위치 탐색..."
 echo "========================================================"
@@ -56,15 +69,6 @@ else
     # PostgreSQL 서비스 재기동 시도
     systemctl restart postgresql 2>/dev/null || systemctl restart postgresql-16 2>/dev/null || true
 fi
-
-# .env 로드 시도
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [ -f "$PROJECT_ROOT/.env" ]; then
-    ENV_PASS=$(grep -E "^LOCAL_PG_PASSWORD=" "$PROJECT_ROOT/.env" | cut -d'=' -f2- | tr -d ' "\r\n')
-    ENV_PORT=$(grep -E "^LOCAL_PG_PORT=" "$PROJECT_ROOT/.env" | cut -d'=' -f2- | tr -d ' "\r\n')
-fi
-DB_PASSWORD="${LOCAL_PG_PASSWORD:-${ENV_PASS:-stock123$%^}}"
-DB_PORT="${LOCAL_PG_PORT:-${ENV_PORT:-5432}}"
 
 # 3. stock_trader 계정 및 DB 생성
 echo ""

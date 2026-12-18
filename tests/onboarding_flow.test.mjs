@@ -1,9 +1,14 @@
+import './random_gate_env.mjs';
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+const setupCode = randomBytes(24).toString('hex');
+const secondCode = randomBytes(24).toString('hex');
 
 process.env.USE_POSTGRES = 'false';
 process.env.SQLITE_DB_PATH = ':memory:';
@@ -72,7 +77,7 @@ test('Onboarding flow: uninitialized state -> validation -> step-by-step complet
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         account_mode: 'VIRTUAL',
-        security: { gate_passcode: '123' },
+        security: { gate_passcode: setupCode.slice(0, 3) },
       }),
     });
     assert.equal(badPassResp.status, 400);
@@ -83,7 +88,7 @@ test('Onboarding flow: uninitialized state -> validation -> step-by-step complet
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         account_mode: 'REAL',
-        security: { gate_passcode: 'my-strong-pass-2026' },
+        security: { gate_passcode: setupCode },
         toss: { skip: true },
       }),
     });
@@ -95,7 +100,7 @@ test('Onboarding flow: uninitialized state -> validation -> step-by-step complet
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         account_mode: 'VIRTUAL',
-        security: { gate_passcode: 'my-strong-pass-2026' },
+        security: { gate_passcode: setupCode },
         kiwoom: { skip: true },
         toss: { skip: true },
         ai: {
@@ -143,7 +148,7 @@ test('Onboarding flow: uninitialized state -> validation -> step-by-step complet
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         account_mode: 'VIRTUAL',
-        security: { gate_passcode: 'attacker-overwrite-pass' },
+        security: { gate_passcode: secondCode },
       }),
     });
     assert.equal(replayResp.status, 403);

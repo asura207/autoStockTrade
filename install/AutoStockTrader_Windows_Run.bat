@@ -61,7 +61,9 @@ if not exist "app\config\.setup_completed" set "FIRST_RUN=1"
 if not exist ".env" (
     set "FIRST_RUN=1"
     set "CHOSEN_PORT=19900"
-    set "CHOSEN_PG_PASS=autostock_%RANDOM%%RANDOM%"
+    set "CHOSEN_PG_PASS="
+    for /f %%G in ('powershell.exe -NoProfile -Command "$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [BitConverter]::ToString($b).Replace([string][char]45,[string]::Empty)"') do set "CHOSEN_PG_PASS=%%G"
+    if not defined CHOSEN_PG_PASS exit /b 1
 
     echo.
     echo  🪄 [최초 실행 감지] Docker 인프라 기본 구성을 단계별로 확인합니다.

@@ -68,8 +68,8 @@ fi
 if [ ! -f ".env" ]; then
     FIRST_RUN=1
     DEFAULT_PORT="19900"
-    RAND_PG_PASS="$(tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 20 || date +%s)"
-    [ -z "$RAND_PG_PASS" ] && RAND_PG_PASS="autostock_pg_pass"
+    RAND_PG_PASS="$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
+    [[ "$RAND_PG_PASS" =~ ^[0-9a-f]{64}$ ]] || exit 1
 
     CHOSEN_PORT="$DEFAULT_PORT"
     CHOSEN_PG_PASS="$RAND_PG_PASS"
@@ -90,7 +90,7 @@ if [ ! -f ".env" ]; then
         fi
     fi
 
-    cat > .env <<EOF
+    (umask 077; set -C; cat > .env <<EOF
 # AutoStockTrader Docker Compose 환경 설정 (자동 생성)
 PORT=8100
 FRONTEND_PORT=${CHOSEN_PORT}
@@ -118,7 +118,7 @@ TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 DISCORD_WEBHOOK_URL=
 EOF
-    chmod 600 .env 2>/dev/null || true
+    ) || exit 1
     echo "• 클린 초기 .env 구성을 생성했습니다. (포트: ${CHOSEN_PORT})"
 fi
 

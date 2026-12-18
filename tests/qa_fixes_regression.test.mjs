@@ -1,3 +1,5 @@
+import './random_gate_env.mjs';
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -376,7 +378,7 @@ test('QA-7. API health reports SQLite accurately, /api/stats honors mode param, 
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
       body: JSON.stringify({
-        system_settings: [{ key: 'gate_passcode', value: 'hacked-pass' }],
+        system_settings: [{ key: 'gate_passcode', value: randomBytes(24).toString('hex') }],
         bots: [
           {
             ...db.prepare("SELECT * FROM bots WHERE bot_id = 'bot_01_volatility_breakout'").get(),
@@ -414,7 +416,7 @@ test('QA-8. NewsService parses Naver Finance HTML & Python init_db.py respects U
       'import sys; sys.path.insert(0, "backend/python"); import init_db; conn = init_db.get_db_connection(":memory:"); print(type(conn).__name__); conn.close()',
     ],
     {
-      env: { ...process.env, USE_POSTGRES: 'false', LOCAL_PG_PASSWORD: 'fake_password_present' },
+      env: { ...process.env, USE_POSTGRES: 'false', LOCAL_PG_PASSWORD: randomBytes(24).toString('hex') },
       encoding: 'utf8',
     }
   ).trim();

@@ -1,7 +1,15 @@
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 
+const loginCode = randomBytes(24).toString('hex');
+const invalidCode = randomBytes(24).toString('hex');
+const previousCode = randomBytes(24).toString('hex');
+const newCode = randomBytes(24).toString('hex');
+const staleCode = randomBytes(24).toString('hex');
+
+process.env.GATE_PASSCODE = 'coin'; // Forbidden legacy value must not seed the database.
 process.env.USE_POSTGRES = 'false';
 process.env.SQLITE_DB_PATH = ':memory:';
 process.env.AUTOSTOCK_TEST_MODE = '1';
@@ -11,6 +19,13 @@ const { Router } = await import('../backend/routes/router.mjs');
 const { resetAuthSessionStateForTest, hashGatePasscode } = await import('../backend/common/auth_session.mjs');
 
 await initDatabase();
+
+test('legacy default cannot initialize a gate or authorize a session', async () => {
+  const { GATE_PASSCODE } = await import('../backend/config/env.mjs');
+  const { getEffectiveGatePasscode } = await import('../backend/common/auth_session.mjs');
+  assert.equal(GATE_PASSCODE, '');
+  assert.throws(() => getEffectiveGatePasscode(getDb()), { code: 'GATE_UNAVAILABLE' });
+});
 
 async function createTestServer() {
   const router = new Router({ newsService: null });
@@ -59,18 +74,18 @@ test('2. Rejects removed hardcoded bypass passcodes and issues real HMAC cookie 
     INSERT INTO system_settings (key, value, updated_at)
     VALUES ('gate_passcode', ?, ?)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-  `).run(hashGatePasscode('custom-secret-99'), nowIso);
+  `).run(hashGatePasscode(loginCode), nowIso);
 
   const { server, baseUrl, port } = await createTestServer();
   try {
-    // Hardcoded legacy backdoors & stale 'coin' default must fail with 401
-    for (const badCode of ['sws@2129', '!@#sws2129', 'coin', 'AUTH_GATE_PASSED_2026']) {
+    // Reject obsolete defaults and unrelated credentials.
+    for (const badCode of ['coin', invalidCode, randomBytes(24).toString('hex'), staleCode]) {
       const badResp = await fetch(`${baseUrl}/api/auth/gate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.88.0.2' },
         body: JSON.stringify({ passcode: badCode }),
       });
-      assert.equal(badResp.status, 401, `Legacy/invalid passcode "${badCode}" must be rejected`);
+      assert.equal(badResp.status, 401, 'Invalid passcode must be rejected');
     }
 
     // Wait: reset rate limit after 4 failures or test valid code as 5th attempt
@@ -81,7 +96,7 @@ test('2. Rejects removed hardcoded bypass passcodes and issues real HMAC cookie 
         'X-Forwarded-For': '10.88.0.2',
         Origin: `http://127.0.0.1:${port}`,
       },
-      body: JSON.stringify({ passcode: 'custom-secret-99' }),
+      body: JSON.stringify({ passcode: loginCode }),
     });
     assert.equal(okResp.status, 200);
     const okData = await okResp.json();
@@ -91,7 +106,7 @@ test('2. Rejects removed hardcoded bypass passcodes and issues real HMAC cookie 
     const setCookie = okResp.headers.get('set-cookie') || '';
     assert.ok(setCookie.includes('autoStockTrader_session='), 'Expected HttpOnly session cookie');
     const cookieVal = decodeURIComponent(setCookie.split(';')[0].split('=').slice(1).join('='));
-    assert.notEqual(cookieVal, 'AUTH_GATE_PASSED_2026');
+    assert.notEqual(cookieVal, loginCode);
     assert.ok(cookieVal.includes('.'), 'Expected signed token payload.sig in cookie');
     assert.ok(setCookie.includes('HttpOnly'));
     assert.ok(setCookie.includes('SameSite=Lax'));
@@ -160,14 +175,14 @@ test('3. Triggers 429 rate limiting after 5 failed passcode attempts', async () 
       const r = await fetch(`${baseUrl}/api/auth/gate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.88.0.99' },
-        body: JSON.stringify({ passcode: 'wrong-passcode' }),
+        body: JSON.stringify({ passcode: invalidCode }),
       });
       assert.equal(r.status, 401);
     }
     const locked = await fetch(`${baseUrl}/api/auth/gate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.88.0.99' },
-      body: JSON.stringify({ passcode: 'wrong-passcode' }),
+      body: JSON.stringify({ passcode: invalidCode }),
     });
     assert.equal(locked.status, 429);
     assert.ok(locked.headers.get('retry-after'));
@@ -184,14 +199,14 @@ test('4. Hashes gate_passcode with scrypt in DB and rejects disallowed system_se
     INSERT INTO system_settings (key, value, updated_at)
     VALUES ('gate_passcode', ?, ?)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-  `).run(hashGatePasscode('initial-pass-123'), nowIso);
+  `).run(hashGatePasscode(previousCode), nowIso);
 
   const { server, baseUrl } = await createTestServer();
   try {
     const loginResp = await fetch(`${baseUrl}/api/auth/gate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.88.0.50' },
-      body: JSON.stringify({ passcode: 'initial-pass-123' }),
+      body: JSON.stringify({ passcode: previousCode }),
     });
     assert.equal(loginResp.status, 200);
     const cookieHeader = (loginResp.headers.get('set-cookie') || '').split(';')[0];
@@ -208,7 +223,7 @@ test('4. Hashes gate_passcode with scrypt in DB and rejects disallowed system_se
     const updateResp = await fetch(`${baseUrl}/api/system/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
-      body: JSON.stringify({ settings: { gate_passcode: 'new-hashed-pass-777' } }),
+      body: JSON.stringify({ settings: { gate_passcode: newCode } }),
     });
     assert.equal(updateResp.status, 200);
     const newCookieHeader = (updateResp.headers.get('set-cookie') || '').split(';')[0];
@@ -216,7 +231,7 @@ test('4. Hashes gate_passcode with scrypt in DB and rejects disallowed system_se
 
     const storedRow = db.prepare("SELECT value FROM system_settings WHERE key = 'gate_passcode'").get();
     assert.ok(String(storedRow.value || '').startsWith('scrypt$'), 'gate_passcode must be stored as scrypt$ hash');
-    assert.notEqual(storedRow.value, 'new-hashed-pass-777');
+    assert.notEqual(storedRow.value, newCode);
 
     // Old cookie must be invalidated; new cookie must work; login with new plaintext passcode must succeed
     const oldSessionCheck = await fetch(`${baseUrl}/api/system/settings`, {
@@ -232,7 +247,7 @@ test('4. Hashes gate_passcode with scrypt in DB and rejects disallowed system_se
     const reLoginResp = await fetch(`${baseUrl}/api/auth/gate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.88.0.51' },
-      body: JSON.stringify({ passcode: 'new-hashed-pass-777' }),
+      body: JSON.stringify({ passcode: newCode }),
     });
     assert.equal(reLoginResp.status, 200);
   } finally {
@@ -289,9 +304,28 @@ test('입장 코드 조회 장애는 503으로 응답하며 로그인 실패 횟
   t.after(() => server.close());
   for (let i=0;i<6;i++) {
     const resp = await fetch(baseUrl+'/api/auth/gate', {
-      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passcode:'test'}),
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passcode: invalidCode}),
     });
     assert.equal(resp.status,503);
     assert.equal(resp.headers.get('set-cookie'),null);
+  }
+});
+
+test('restarting without an initial code preserves the account hash', async () => {
+  const { seedInitialData } = await import('../backend/db/seed_and_migrate.mjs');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { initSqliteSchema } = await import('../backend/db/schema_sqlite.mjs');
+  const db = new DatabaseSync(':memory:');
+  try {
+    initSqliteSchema(db);
+    seedInitialData(db);
+    const read = db.prepare("SELECT value FROM system_settings WHERE key = 'gate_passcode'");
+    assert.equal(read.get(), undefined);
+    const stored = hashGatePasscode(randomBytes(24).toString('hex'));
+    db.prepare("INSERT INTO system_settings (key, value, updated_at) VALUES ('gate_passcode', ?, CURRENT_TIMESTAMP)").run(stored);
+    seedInitialData(db);
+    assert.equal(read.get().value, stored);
+  } finally {
+    db.close();
   }
 });

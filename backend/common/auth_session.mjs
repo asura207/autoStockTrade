@@ -10,7 +10,7 @@
  * [아키텍처 내 위치 및 외부 연동]
  * - API 서버(`node_server.mjs`) 및 인증 미들웨어에서 요청 검증 시 직접 호출됩니다.
  * - `backend/config/env.mjs`의 `PROJECT_ROOT`를 사용하여 비밀키 파일(`data/.session_secret`) 경로를 결정합니다.
- * - SQLite `system_settings` 테이블(`gate_passcode` 키)에서 동적 입장 코드를 조회하며, 미설정 시 환경변수/기본값으로 폴백합니다.
+ * - DB에서 입장 코드를 조회하며, 누락되면 인증을 중단합니다.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';

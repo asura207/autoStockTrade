@@ -60,8 +60,10 @@ loadEnv();
 export const PORT = parseInt(process.env.PORT || '8100', 10);
 // [Antigravity-Comment] 증권사(키움/토스) 및 LLM(Gemini/Ollama) 인증 정보·모델 설정이 저장되는 JSON 파일 경로
 export const BROKER_CONFIG_PATH = path.join(PROJECT_ROOT, 'config', 'broker_config.json');
-// [Antigravity-Comment] 대시보드 접근 인증용 기본 게이트 패스코드 (미설정 시 'coin'으로 폴백하며 하단에서 보안 경고 출력)
-export const GATE_PASSCODE = process.env.GATE_PASSCODE || 'coin';
+// 신규 DB의 최초 설정에만 사용한다.
+const initialCode = process.env.GATE_PASSCODE?.trim() || '';
+export const GATE_PASSCODE = initialCode.length >= 4 && initialCode.toLowerCase() !== 'coin' ? initialCode : '';
+
 // [Antigravity-Comment] PostgreSQL 사용 여부 플래그 (문자열 'true'일 때만 활성화, 기본값 false -> SQLite 사용)
 export const USE_POSTGRES = String(process.env.USE_POSTGRES || '').toLowerCase() === 'true';
 
@@ -488,13 +490,6 @@ export const env = {
     process.env.BACKUP_LLM_TIMEOUT_MS = String(runtimeOverrides.BACKUP_LLM_TIMEOUT_MS);
   },
 };
-
-// 4.1 기본 게이트 패스코드 사용 시 보안 경고 출력
-// [Antigravity-Comment] 초기 기본 비밀번호('coin') 노출 위험을 기동 로그로 경고한다.
-if (GATE_PASSCODE === 'coin') {
-  console.warn('\x1b[33m%s\x1b[0m', '⚠️ [보안 경고] 기본 게이트 패스코드(coin)가 사용 중입니다.');
-  console.warn('\x1b[33m%s\x1b[0m', '   외부 포트포워딩(9900, 8100) 또는 원격 환경에서는 .env의 GATE_PASSCODE 또는 [환경설정] 메뉴에서 안전한 비밀번호로 변경하세요.');
-}
 
 // Ensure base directories exist
 // [Antigravity-Comment] SQLite DB/상태(data), 로그(logs), 증권사·LLM 설정(config) 저장용 기본 디렉터리를 기동 시 자동 보장

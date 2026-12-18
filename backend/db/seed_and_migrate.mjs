@@ -1,6 +1,7 @@
 /**
  * 초기 시스템 설정 시딩 및 11대 퀀트 봇 마이그레이션/시딩
  */
+import { GATE_PASSCODE } from "../config/env.mjs";
 import { hashGatePasscode, isHashedPasscode } from "../common/auth_session.mjs";
 
 /**
@@ -65,10 +66,8 @@ export function seedInitialData(dbInstance) {
     day: '2-digit',
   }).format(new Date());
 
-  const configuredPasscode = process.env.GATE_PASSCODE || 'coin';
-  const hashedConfiguredPasscode = hashGatePasscode(configuredPasscode);
   const initSettings = [
-    { key: 'gate_passcode', value: hashedConfiguredPasscode },
+    ...(GATE_PASSCODE ? [{ key: 'gate_passcode', value: hashGatePasscode(GATE_PASSCODE) }] : []),
     { key: 'total_capital', value: '30000000' },
     { key: 'virtual_seed_money', value: '1000000' },
     { key: 'virtual_total_budget', value: '10000000' },
@@ -114,7 +113,7 @@ export function seedInitialData(dbInstance) {
     const passRow = dbInstance.prepare("SELECT value FROM system_settings WHERE key = 'gate_passcode'").get();
     const curVal = String(passRow?.value || '').trim();
     if (curVal && !isHashedPasscode(curVal)) {
-      const targetPlain = (curVal === 'coin' && process.env.GATE_PASSCODE) ? process.env.GATE_PASSCODE : curVal;
+      const targetPlain = (curVal === 'coin' && GATE_PASSCODE) ? GATE_PASSCODE : curVal;
       dbInstance.prepare(`
         UPDATE system_settings SET value = ?, updated_at = ? WHERE key = 'gate_passcode'
       `).run(hashGatePasscode(targetPlain), nowIso);
