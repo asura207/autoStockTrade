@@ -88,6 +88,32 @@
   cursor: not-allowed;
 }
 
+.dividend-screenshot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.95), rgba(30, 41, 59, 0.92));
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #e0f2fe;
+}
+
+.dividend-screenshot-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(37, 99, 235, 0.24));
+  border-color: rgba(56, 189, 248, 0.78);
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.2);
+}
+
+.dividend-screenshot-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .dividend-banner {
   margin-top: 14px;
   padding: 10px 14px;

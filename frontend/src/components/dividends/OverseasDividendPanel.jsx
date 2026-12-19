@@ -8,8 +8,9 @@
  * - 하단은 `[📊 티커별 배당·회수율 현황]`(기본 활성)과 `[📋 배당 지급 상세 이력 (50건 페이징)]` 탭으로 전환합니다.
  * - 화면 진입·새로고침·필터/탭 전환 시에는 오직 DB 데이터만 조회하며, 외부 API는 수동 동기화 클릭 시에만 호출합니다.
  */
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { api } from '../../services/api';
+import { captureAndDownloadDividendScreenshot } from '../../utils/dividendScreenshot';
 import MonthlyDividendChart from './MonthlyDividendChart';
 import TickerDividendBoard from './TickerDividendBoard';
 import TickerPurchaseModal from './TickerPurchaseModal';
@@ -168,7 +169,9 @@ export default function OverseasDividendPanel() {
   const [appliedSearch, setAppliedSearch] = useState('');
   const [isLoadingBoard, setIsLoadingBoard] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isCapturing, setIsCapturing] = useState(false);
   const [bannerInfo, setBannerInfo] = useState(null);
+  const panelCaptureRef = useRef(null);
 
   // 매수 이력 관리 모달 상태
   const [purchaseModalTarget, setPurchaseModalTarget] = useState(null);
@@ -431,6 +434,35 @@ export default function OverseasDividendPanel() {
     loadDividendBoard(pagination.page, appliedSearch, selectedYear, selectedTicker);
   };
 
+  const handleCaptureScreenshot = async () => {
+    if (isCapturing || !panelCaptureRef.current) return;
+    setIsCapturing(true);
+    setBannerInfo(null);
+    try {
+      const { filename, width, height } = await captureAndDownloadDividendScreenshot(
+        panelCaptureRef.current,
+        {
+          activeTab,
+          selectedYear,
+          selectedTicker,
+          tickerBoardYear,
+          currency,
+        }
+      );
+      setBannerInfo({
+        type: 'success',
+        text: `전체화면 스크린샷을 저장했습니다: ${filename} (${width}×${height}px)`,
+      });
+    } catch (err) {
+      setBannerInfo({
+        type: 'error',
+        text: `스크린샷 촬영 실패: ${err?.message || '브라우저 환경에서 이미지를 생성하지 못했습니다.'}`,
+      });
+    } finally {
+      setIsCapturing(false);
+    }
+  };
+
   const pageNumbers = (() => {
     const total = Math.max(1, pagination.totalPages);
     const cur = pagination.page;
@@ -462,8 +494,9 @@ export default function OverseasDividendPanel() {
   const endNo = totalCount === 0 ? 0 : Math.min(totalCount, (pagination.page - 1) * FIXED_PAGE_SIZE + items.length);
 
   return (
-    <div className="dividend-panel-wrapper">
-      {/* 1. 상단 컨트롤 바: 제목/동기화 상태 + 전역 원/달러 통화 전환 토글 + 수동 동기화 버튼 */}
+    <>
+      <div className="dividend-panel-wrapper" ref={panelCaptureRef}>
+      {/* 1. 상단 컨트롤 바: 제목/동기화 상태 + 전역 원/달러 통화 전환 토글 + 전체 스크린샷 + 수동 동기화 버튼 */}
       <div className="board-card dividend-header-card">
         <div className="dividend-header-top">
           <div>
@@ -507,9 +540,30 @@ export default function OverseasDividendPanel() {
 
             <button
               type="button"
+              className="btn-action dividend-screenshot-btn"
+              onClick={handleCaptureScreenshot}
+              disabled={isCapturing || isSyncing || isLoadingBoard || isLoadingTickerBoard}
+              data-screenshot-ignore="true"
+              title="현재 해외 주식 배당 화면 전체(차트·테이블 포함)를 고해상도 PNG 이미지로 저장합니다"
+            >
+              {isCapturing ? (
+                <>
+                  <span className="ai-spin-icon" style={{ display: 'inline-block' }}>⏳</span>
+                  <span>스크린샷 저장 중...</span>
+                </>
+              ) : (
+                <>
+                  <span>📸</span>
+                  <span>전체 스크린샷</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               className="btn-primary dividend-sync-btn"
               onClick={handleManualSync}
-              disabled={isSyncing}
+              disabled={isSyncing || isCapturing}
             >
               {isSyncing ? (
                 <>
@@ -527,7 +581,10 @@ export default function OverseasDividendPanel() {
         </div>
 
         {bannerInfo && (
-          <div className={`dividend-banner ${bannerInfo.type === 'error' ? 'error' : 'success'}`}>
+          <div
+            className={`dividend-banner ${bannerInfo.type === 'error' ? 'error' : 'success'}`}
+            data-screenshot-ignore="true"
+          >
             <span>{bannerInfo.type === 'error' ? '⚠️' : '✅'} {bannerInfo.text}</span>
             <button
               type="button"
@@ -973,7 +1030,9 @@ export default function OverseasDividendPanel() {
         )}
       </div>
 
-      {/* 티커 매수 이력 관리 모달 */}
+      </div>
+
+      {/* 티커 매수 이력 관리 모달 (스크린샷 캡처 영역 바깥) */}
       <TickerPurchaseModal
         isOpen={Boolean(purchaseModalTarget)}
         ticker={purchaseModalTarget?.ticker || ''}
@@ -981,6 +1040,6 @@ export default function OverseasDividendPanel() {
         onClose={() => setPurchaseModalTarget(null)}
         onUpdated={handlePurchaseUpdated}
       />
-    </div>
+    </>
   );
 }

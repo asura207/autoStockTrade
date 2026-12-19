@@ -583,3 +583,134 @@ test('6. 키움 유가잔고 원장(tp=2,3) 및 배당 주기 검증으로 TSLY 
   assert.equal(fallbackOnlyItems[1].shares, 4);
   assert.equal(fallbackOnlyItems[1].dividend_per_share, 0.08);
 });
+
+test('7. 해외 주식 배당 전체화면 스크린샷 유틸리티(파일명·안전 배율·필터·폴백·DOM 원복) 검증', async () => {
+  const {
+    buildDividendScreenshotFilename,
+    computeSafePixelRatio,
+    shouldIncludeInScreenshot,
+    captureElementToPngBlob,
+  } = await import('../frontend/src/utils/dividendScreenshot.js');
+
+  const fixedNow = new Date('2026-12-19T12:34:56.000Z'); // KST 2026-12-19 21:34:56
+  assert.equal(
+    buildDividendScreenshotFilename({
+      activeTab: 'history',
+      selectedYear: '2026',
+      selectedTicker: '',
+      currency: 'USD',
+      now: fixedNow,
+    }),
+    'overseas-dividends_history_2026_USD_20261219-213456.png'
+  );
+  assert.equal(
+    buildDividendScreenshotFilename({
+      activeTab: 'history',
+      selectedYear: '2026',
+      selectedTicker: 'SCHD',
+      currency: 'KRW',
+      now: fixedNow,
+    }),
+    'overseas-dividends_history_2026_SCHD_KRW_20261219-213456.png'
+  );
+  assert.equal(
+    buildDividendScreenshotFilename({
+      activeTab: 'tickers',
+      tickerBoardYear: 'ALL',
+      currency: 'KRW',
+      now: fixedNow,
+    }),
+    'overseas-dividends_tickers_all_KRW_20261219-213456.png'
+  );
+
+  // 안전 pixelRatio 계산
+  assert.equal(computeSafePixelRatio(1200, 2200, 2), 2);
+  const clampedRatio = computeSafePixelRatio(1200, 12000, 2);
+  assert.ok(clampedRatio < 2 && clampedRatio >= 1, `expected clamped ratio between 1 and 2, got ${clampedRatio}`);
+  assert.equal(computeSafePixelRatio(0, 500, 2), 1);
+
+  // 캡처 제외 필터
+  assert.equal(shouldIncludeInScreenshot({ nodeType: 3 }), true);
+  assert.equal(shouldIncludeInScreenshot({ getAttribute: (k) => (k === 'data-screenshot-ignore' ? 'true' : null) }), false);
+  assert.equal(shouldIncludeInScreenshot({ getAttribute: () => null }), true);
+
+  // 가로 스크롤 테이블 확장·폼 속성 동기화·원복 및 폰트 오류 시 skipFonts 폴백 검증
+  const optionA = {
+    selected: false,
+    _selectedAttr: true,
+    hasAttribute: (k) => (k === 'selected' ? optionA._selectedAttr : false),
+    setAttribute: (k) => { if (k === 'selected') optionA._selectedAttr = true; },
+    removeAttribute: (k) => { if (k === 'selected') optionA._selectedAttr = false; },
+  };
+  const optionB = {
+    selected: true,
+    _selectedAttr: false,
+    hasAttribute: (k) => (k === 'selected' ? optionB._selectedAttr : false),
+    setAttribute: (k) => { if (k === 'selected') optionB._selectedAttr = true; },
+    removeAttribute: (k) => { if (k === 'selected') optionB._selectedAttr = false; },
+  };
+  const fakeSelect = { options: [optionA, optionB] };
+  const fakeInput = {
+    value: 'SCHD',
+    _attr: null,
+    getAttribute: (k) => (k === 'value' ? fakeInput._attr : null),
+    setAttribute: (k, v) => { if (k === 'value') fakeInput._attr = v; },
+    removeAttribute: (k) => { if (k === 'value') fakeInput._attr = null; },
+  };
+  const fakeWrapper = {
+    scrollWidth: 1400,
+    clientWidth: 960,
+    scrollLeft: 120,
+    style: { overflow: '', overflowX: 'auto' },
+  };
+  const fakeRoot = {
+    scrollWidth: 1440,
+    scrollHeight: 2400,
+    style: { width: '', minWidth: '' },
+    getBoundingClientRect: () => ({ width: 1000, height: 2400 }),
+    querySelectorAll: (sel) => {
+      if (sel === 'select') return [fakeSelect];
+      if (sel === 'input') return [fakeInput];
+      if (sel === '.table-wrapper') return [fakeWrapper];
+      return [];
+    },
+  };
+
+  const calls = [];
+  const fakeBlob = new Blob(['fake-png'], { type: 'image/png' });
+  const result = await captureElementToPngBlob(fakeRoot, {
+    toBlobImpl: async (_el, opts) => {
+      calls.push({
+        skipFonts: Boolean(opts.skipFonts),
+        width: opts.width,
+        height: opts.height,
+        wrapperOverflowX: fakeWrapper.style.overflowX,
+        optionBSelectedAttr: optionB._selectedAttr,
+        inputValueAttr: fakeInput._attr,
+      });
+      if (!opts.skipFonts) {
+        throw new Error('Failed to fetch remote font stylesheet');
+      }
+      return fakeBlob;
+    },
+  });
+
+  assert.equal(result.blob, fakeBlob);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].skipFonts, false);
+  assert.equal(calls[1].skipFonts, true);
+  assert.equal(calls[0].wrapperOverflowX, 'visible');
+  assert.equal(calls[0].optionBSelectedAttr, true);
+  assert.equal(calls[0].inputValueAttr, 'SCHD');
+  assert.equal(result.width, 1440 + 48);
+  assert.equal(result.height, 2400 + 48);
+
+  // 캡처 종료 후 모든 임시 DOM 스타일·속성이 원복되었는지 확인
+  assert.equal(fakeRoot.style.width, '');
+  assert.equal(fakeRoot.style.minWidth, '');
+  assert.equal(fakeWrapper.style.overflowX, 'auto');
+  assert.equal(fakeWrapper.scrollLeft, 120);
+  assert.equal(optionA._selectedAttr, true);
+  assert.equal(optionB._selectedAttr, false);
+  assert.equal(fakeInput._attr, null);
+});
