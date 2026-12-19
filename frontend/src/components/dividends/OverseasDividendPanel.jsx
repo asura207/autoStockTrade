@@ -115,6 +115,14 @@ export default function OverseasDividendPanel() {
     avgMonthlyGrossKrw: 0,
     avgMonthlyNetUsd: 0,
     avgMonthlyNetKrw: 0,
+    currentYear: getCurrentKstYear(),
+    currentYearDividendCount: 0,
+    currentYearGrossUsd: 0,
+    currentYearGrossKrw: 0,
+    currentYearTaxUsd: 0,
+    currentYearTaxKrw: 0,
+    currentYearNetUsd: 0,
+    currentYearNetKrw: 0,
     currentFxRate: 1340,
   });
   const [syncMeta, setSyncMeta] = useState({
@@ -156,6 +164,14 @@ export default function OverseasDividendPanel() {
     avgMonthlyGrossKrw: 0,
     avgMonthlyNetUsd: 0,
     avgMonthlyNetKrw: 0,
+    currentYear: getCurrentKstYear(),
+    currentYearDividendCount: 0,
+    currentYearGrossUsd: 0,
+    currentYearGrossKrw: 0,
+    currentYearTaxUsd: 0,
+    currentYearTaxKrw: 0,
+    currentYearNetUsd: 0,
+    currentYearNetKrw: 0,
     currentFxRate: 1340,
   });
   const [tickerSearchInput, setTickerSearchInput] = useState('');
@@ -711,15 +727,25 @@ export default function OverseasDividendPanel() {
             )}
           </div>
 
-          {/* ⑤ 월평균 배당금 (세전 / 세후) */}
+          {/* ⑤ 올해 누적 배당금 (세후 실수령 / 세전 병기) */}
           <div className="metric-card">
-            <div className="metric-title">⑤ {kpiScopeLabel} 월평균 배당금</div>
+            <div className="metric-title">
+              ⑤ 올해 누적 배당금 ({tickerSummary.currentYear || getCurrentKstYear()}년)
+            </div>
             <div className="metric-value" style={{ color: '#34d399' }}>
-              {isUsd ? formatUsd(tickerSummary.avgMonthlyNetUsd, 2) : formatKrw(tickerSummary.avgMonthlyNetKrw)}
+              {isUsd ? formatUsd(tickerSummary.currentYearNetUsd, 2) : formatKrw(tickerSummary.currentYearNetKrw)}
             </div>
             <div className="dividend-kpi-sub">
-              세전 {isUsd ? formatUsd(tickerSummary.avgMonthlyGrossUsd, 2) : formatKrw(tickerSummary.avgMonthlyGrossKrw)} / 월
-              <span style={{ color: '#64748b' }}> ({tickerSummary.elapsedMonths || 12}개월)</span>
+              <span>
+                {isUsd
+                  ? formatKrw(tickerSummary.currentYearNetKrw)
+                  : formatUsd(tickerSummary.currentYearNetUsd, 2)}
+              </span>
+              <span style={{ color: '#64748b', marginLeft: '6px' }}>
+                (세전 {isUsd
+                  ? formatUsd(tickerSummary.currentYearGrossUsd, 2)
+                  : formatKrw(tickerSummary.currentYearGrossKrw)})
+              </span>
             </div>
           </div>
         </div>

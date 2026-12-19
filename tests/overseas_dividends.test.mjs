@@ -22,6 +22,7 @@ const {
   syncOverseasDividends,
   getOverseasDividendsBoard,
   getMonthlyDividendSeries,
+  getTickerDividendBoard,
 } = await import('../backend/services/dividend_service.mjs');
 const { Router } = await import('../backend/routes/router.mjs');
 const { createSignedSessionToken, getEffectiveGatePasscode } = await import('../backend/common/auth_session.mjs');
@@ -713,4 +714,50 @@ test('7. 해외 주식 배당 전체화면 스크린샷 유틸리티(파일명·
   assert.equal(optionA._selectedAttr, true);
   assert.equal(optionB._selectedAttr, false);
   assert.equal(fakeInput._attr, null);
+});
+
+test('8. getTickerDividendBoard 올해 누적 배당금(currentYear*) 집계 및 연도/검색 필터 독립성 검증', () => {
+  const curYear = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+  }).format(new Date());
+  const prevYear = String(Number(curYear) - 1);
+
+  db.prepare('DELETE FROM overseas_dividends').run();
+  const insertStmt = db.prepare(`
+    INSERT INTO overseas_dividends (
+      unique_key, pay_date, pay_month, ticker, stock_name, shares, dividend_per_share,
+      gross_amount, tax_amount, net_amount, currency, fx_rate,
+      gross_amount_krw, tax_amount_krw, net_amount_krw
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'USD', 1400, ?, ?, ?)
+  `);
+
+  // 작년 배당 (SCHD $100 세전 / $85 세후)
+  insertStmt.run('cy_prev_1', `${prevYear}-06-15`, `${prevYear}-06`, 'SCHD', 'Schwab Dividend', 100, 1.0, 100, 15, 85, 140000, 21000, 119000);
+  // 올해 배당 (SCHD $200 세전 / $170 세후, JEPQ $300 세전 / $255 세후)
+  insertStmt.run('cy_cur_1', `${curYear}-03-20`, `${curYear}-03`, 'SCHD', 'Schwab Dividend', 100, 2.0, 200, 30, 170, 280000, 42000, 238000);
+  insertStmt.run('cy_cur_2', `${curYear}-06-20`, `${curYear}-06`, 'JEPQ', 'JPMorgan Nasdaq', 150, 2.0, 300, 45, 255, 420000, 63000, 357000);
+
+  // 1) 전체 누적 조회 시: total은 작년+올해 합계, currentYear*는 올해만 합산
+  const allBoard = getTickerDividendBoard({ year: 'ALL', database: db });
+  assert.equal(allBoard.summary.currentYear, curYear);
+  assert.equal(allBoard.summary.totalNetUsd, 510);
+  assert.equal(allBoard.summary.currentYearGrossUsd, 500);
+  assert.equal(allBoard.summary.currentYearNetUsd, 425);
+  assert.equal(allBoard.summary.currentYearGrossKrw, 700000);
+  assert.equal(allBoard.summary.currentYearNetKrw, 595000);
+  assert.equal(allBoard.summary.currentYearDividendCount, 2);
+
+  // 2) 과거 연도(prevYear) 조회 시에도 올해 누적 배당금은 올해 전체 기준으로 유지
+  const prevBoard = getTickerDividendBoard({ year: prevYear, database: db });
+  assert.equal(prevBoard.summary.totalNetUsd, 85);
+  assert.equal(prevBoard.summary.currentYearNetUsd, 425);
+  assert.equal(prevBoard.summary.currentYearNetKrw, 595000);
+
+  // 3) 검색 필터 적용 시 검색된 티커의 올해 누적 배당금만 집계
+  const filteredBoard = getTickerDividendBoard({ year: 'ALL', search: 'JEPQ', database: db });
+  assert.equal(filteredBoard.summary.currentYearGrossUsd, 300);
+  assert.equal(filteredBoard.summary.currentYearNetUsd, 255);
+  assert.equal(filteredBoard.summary.currentYearNetKrw, 357000);
+  assert.equal(filteredBoard.summary.currentYearDividendCount, 1);
 });

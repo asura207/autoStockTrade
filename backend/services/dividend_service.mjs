@@ -1025,6 +1025,63 @@ export function getTickerDividendBoard({
   const avgMonthlyGrossKrw = avgDivisor > 0 ? Math.round(totalGrossKrw / avgDivisor) : 0;
   const avgMonthlyNetUsd = avgDivisor > 0 ? Number((totalNetUsd / avgDivisor).toFixed(2)) : 0;
   const avgMonthlyNetKrw = avgDivisor > 0 ? Math.round(totalNetKrw / avgDivisor) : 0;
+
+  // 올해(KST 기준 currentYear) 누적 배당금 집계 (검색어 적용 시 검색 조건 반영)
+  const currentYearDivRows = db
+    .prepare(`
+      SELECT
+        UPPER(TRIM(ticker)) AS ticker,
+        MAX(stock_name) AS stock_name,
+        COUNT(*) AS dividend_count,
+        COALESCE(SUM(gross_amount), 0) AS gross_usd,
+        COALESCE(SUM(tax_amount), 0) AS tax_usd,
+        COALESCE(SUM(net_amount), 0) AS net_usd,
+        COALESCE(SUM(CASE
+          WHEN COALESCE(gross_amount_krw, 0) > 0 THEN gross_amount_krw
+          ELSE CAST(ROUND(gross_amount * CASE WHEN UPPER(COALESCE(currency, 'USD')) = 'KRW' THEN 1 WHEN fx_rate > 0 THEN fx_rate ELSE ${DEFAULT_FALLBACK_FX_RATE} END) AS INTEGER)
+        END), 0) AS gross_krw,
+        COALESCE(SUM(CASE
+          WHEN COALESCE(tax_amount_krw, 0) > 0 THEN tax_amount_krw
+          ELSE CAST(ROUND(tax_amount * CASE WHEN UPPER(COALESCE(currency, 'USD')) = 'KRW' THEN 1 WHEN fx_rate > 0 THEN fx_rate ELSE ${DEFAULT_FALLBACK_FX_RATE} END) AS INTEGER)
+        END), 0) AS tax_krw,
+        COALESCE(SUM(net_amount_krw), 0) AS net_krw
+      FROM overseas_dividends
+      WHERE pay_date LIKE ?
+      GROUP BY UPPER(TRIM(ticker))
+    `)
+    .all(`${currentYear}-%`);
+
+  const searchUpper = trimmedSearch.toUpperCase();
+  let currentYearGrossUsd = 0;
+  let currentYearGrossKrw = 0;
+  let currentYearTaxUsd = 0;
+  let currentYearTaxKrw = 0;
+  let currentYearNetUsd = 0;
+  let currentYearNetKrw = 0;
+  let currentYearDividendCount = 0;
+
+  for (const r of currentYearDivRows) {
+    const tk = String(r.ticker || '').trim().toUpperCase();
+    const nm = String(r.stock_name || tk).trim().toUpperCase();
+    if (searchUpper && !tk.includes(searchUpper) && !nm.includes(searchUpper)) {
+      continue;
+    }
+    currentYearGrossUsd += safeNum(r.gross_usd, 0);
+    currentYearGrossKrw += safeNum(r.gross_krw, 0);
+    currentYearTaxUsd += safeNum(r.tax_usd, 0);
+    currentYearTaxKrw += safeNum(r.tax_krw, 0);
+    currentYearNetUsd += safeNum(r.net_usd, 0);
+    currentYearNetKrw += safeNum(r.net_krw, 0);
+    currentYearDividendCount += Number(r.dividend_count || 0);
+  }
+
+  currentYearGrossUsd = Number(currentYearGrossUsd.toFixed(4));
+  currentYearGrossKrw = Math.round(currentYearGrossKrw);
+  currentYearTaxUsd = Number(currentYearTaxUsd.toFixed(4));
+  currentYearTaxKrw = Math.round(currentYearTaxKrw);
+  currentYearNetUsd = Number(currentYearNetUsd.toFixed(4));
+  currentYearNetKrw = Math.round(currentYearNetKrw);
+
   const currentFxRate = resolveReferenceFxRate(db);
 
   // 정렬 적용
@@ -1103,6 +1160,14 @@ export function getTickerDividendBoard({
       avgMonthlyGrossKrw,
       avgMonthlyNetUsd,
       avgMonthlyNetKrw,
+      currentYear,
+      currentYearDividendCount,
+      currentYearGrossUsd,
+      currentYearGrossKrw,
+      currentYearTaxUsd,
+      currentYearTaxKrw,
+      currentYearNetUsd,
+      currentYearNetKrw,
       currentFxRate,
     },
   };
