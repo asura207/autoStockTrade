@@ -623,10 +623,8 @@ export default function OverseasDividendPanel() {
               {isUsd ? formatUsd(detailSummary.totalNetUsd, 2) : formatKrw(detailSummary.totalNetKrw)}
             </div>
             <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-              {isUsd ? `약 ${formatKrw(detailSummary.totalNetKrw)}` : formatUsd(detailSummary.totalNetUsd, 2)}{' '}
-              <span style={{ color: '#64748b' }}>
-                (세전 {isUsd ? formatUsd(detailSummary.totalGrossUsd, 2) : formatKrw(detailSummary.totalGrossKrw)})
-              </span>
+              세전 {isUsd ? formatUsd(detailSummary.totalGrossUsd, 2) : formatKrw(detailSummary.totalGrossKrw)}
+              <span style={{ color: '#64748b' }}> · {currency} 기준</span>
             </div>
           </div>
 
@@ -642,11 +640,11 @@ export default function OverseasDividendPanel() {
 
           <div className="metric-card">
             <div className="metric-title">③ {selectedTicker ? `${selectedYear} [${selectedTicker}]` : selectedYear} 월평균 배당금</div>
-            <div className="metric-value" style={{ color: '#34d399' }}>
+            <div className="metric-value" style={{ color: isUsd ? '#38bdf8' : '#34d399' }}>
               {isUsd ? formatUsd(detailSummary.avgMonthlyNetUsd, 2) : formatKrw(detailSummary.avgMonthlyNetKrw)}
             </div>
             <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-              {isUsd ? `약 ${formatKrw(detailSummary.avgMonthlyNetKrw)} / 월` : `${formatUsd(detailSummary.avgMonthlyNetUsd, 2)} / 월`}{' '}
+              세전 {isUsd ? formatUsd(detailSummary.avgMonthlyGrossUsd, 2) : formatKrw(detailSummary.avgMonthlyGrossKrw)} / 월{' '}
               <span style={{ color: '#64748b' }}>(경과 {detailSummary.elapsedMonths || 12}개월 기준)</span>
             </div>
           </div>
@@ -657,7 +655,7 @@ export default function OverseasDividendPanel() {
               {isUsd ? formatUsd(detailSummary.totalTaxUsd, 2) : formatKrw(detailSummary.totalTaxKrw)}
             </div>
             <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-              {isUsd ? `약 ${formatKrw(detailSummary.totalTaxKrw)}` : formatUsd(detailSummary.totalTaxUsd, 2)} · 해외 현지 배당소득세 차감 합계
+              해외 현지 배당소득세 차감 합계 ({currency} 기준)
             </div>
           </div>
         </div>
@@ -670,8 +668,8 @@ export default function OverseasDividendPanel() {
               {isUsd ? formatUsd(tickerSummary.totalCostUsd, 2) : formatKrw(tickerSummary.totalCostKrw)}
             </div>
             <div className="dividend-kpi-sub">
-              {isUsd ? formatKrw(tickerSummary.totalCostKrw) : formatUsd(tickerSummary.totalCostUsd, 2)}
-              <span style={{ color: '#64748b' }}> · {Number(tickerSummary.totalTickerCount || 0)}종목</span>
+              <span>{Number(tickerSummary.totalTickerCount || 0)}종목</span>
+              <span style={{ color: '#64748b' }}> · {currency} 기준</span>
             </div>
           </div>
 
@@ -682,7 +680,8 @@ export default function OverseasDividendPanel() {
               {isUsd ? formatUsd(tickerSummary.totalGrossUsd, 2) : formatKrw(tickerSummary.totalGrossKrw)}
             </div>
             <div className="dividend-kpi-sub">
-              {isUsd ? formatKrw(tickerSummary.totalGrossKrw) : formatUsd(tickerSummary.totalGrossUsd, 2)}
+              <span>총 {Number(tickerSummary.totalDividendCount || 0).toLocaleString('ko-KR')}회 지급</span>
+              <span style={{ color: '#64748b' }}> · {currency} 기준</span>
             </div>
           </div>
 
@@ -693,10 +692,10 @@ export default function OverseasDividendPanel() {
               {isUsd ? formatUsd(tickerSummary.totalNetUsd, 2) : formatKrw(tickerSummary.totalNetKrw)}
             </div>
             <div className="dividend-kpi-sub">
-              <span>{isUsd ? formatKrw(tickerSummary.totalNetKrw) : formatUsd(tickerSummary.totalNetUsd, 2)}</span>
-              <span style={{ color: '#f87171', marginLeft: '6px' }}>
-                (세금 -{isUsd ? formatUsd(tickerSummary.totalTaxUsd, 2) : formatKrw(tickerSummary.totalTaxKrw)})
+              <span style={{ color: '#f87171' }}>
+                세금 -{isUsd ? formatUsd(tickerSummary.totalTaxUsd, 2) : formatKrw(tickerSummary.totalTaxKrw)}
               </span>
+              <span style={{ color: '#64748b' }}> · {currency} 기준</span>
             </div>
           </div>
 
@@ -727,24 +726,24 @@ export default function OverseasDividendPanel() {
             )}
           </div>
 
-          {/* ⑤ 올해 누적 배당금 (세후 실수령 / 세전 병기) */}
+          {/* ⑤ 올해 누적 배당금 (세후 실수령 / 세전·세금 단일 통화 표기) */}
           <div className="metric-card">
             <div className="metric-title">
               ⑤ 올해 누적 배당금 ({tickerSummary.currentYear || getCurrentKstYear()}년)
             </div>
-            <div className="metric-value" style={{ color: '#34d399' }}>
+            <div className="metric-value" style={{ color: isUsd ? '#38bdf8' : '#34d399' }}>
               {isUsd ? formatUsd(tickerSummary.currentYearNetUsd, 2) : formatKrw(tickerSummary.currentYearNetKrw)}
             </div>
             <div className="dividend-kpi-sub">
               <span>
-                {isUsd
-                  ? formatKrw(tickerSummary.currentYearNetKrw)
-                  : formatUsd(tickerSummary.currentYearNetUsd, 2)}
-              </span>
-              <span style={{ color: '#64748b', marginLeft: '6px' }}>
-                (세전 {isUsd
+                세전 {isUsd
                   ? formatUsd(tickerSummary.currentYearGrossUsd, 2)
-                  : formatKrw(tickerSummary.currentYearGrossKrw)})
+                  : formatKrw(tickerSummary.currentYearGrossKrw)}
+              </span>
+              <span style={{ color: '#f87171', marginLeft: '6px' }}>
+                (세금 -{isUsd
+                  ? formatUsd(tickerSummary.currentYearTaxUsd, 2)
+                  : formatKrw(tickerSummary.currentYearTaxKrw)})
               </span>
             </div>
           </div>
