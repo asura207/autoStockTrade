@@ -10,6 +10,27 @@ process.env.AUTOSTOCK_TEST_MODE = '1';
 const { initDatabase } = await import('../backend/db/index.mjs');
 const db = await initDatabase();
 
+test('재기동 대사 전후 미확정 주문은 시간 경과만으로 중복 발주를 허용하지 않는다', async () => {
+  const { createOrderIntent, hasActiveOrderIntent } = await import('../backend/common/risk_guard.mjs');
+  const key = { botId:'bot_03_bb_rsi_reversion', symbol:'MSFT', side:'BUY', market:'US' };
+  const start = Date.parse('2026-12-16T16:48:49.855Z');
+  const at = seconds => new Date(start + seconds * 1000).toISOString();
+  const { clientOrderId } = createOrderIntent(db, { ...key, nowIso:at(0) });
+  const active = seconds => hasActiveOrderIntent(db, { ...key, nowMs:start + seconds * 1000 });
+  await reconcileTimeoutOrderIntents(db, { nowIso:at(75) });
+  assert.equal(active(75)?.status, 'PENDING');
+  assert.equal(active(600)?.client_order_id, clientOrderId);
+  const result = await reconcileTimeoutOrderIntents(db, {
+    nowIso:at(600), orderStatusFn:async () => { throw new Error('offline'); },
+  });
+  assert.equal(result.pendingSwept, 1);
+  assert.equal(active(601)?.status, 'TIMEOUT_UNKNOWN');
+  await reconcileTimeoutOrderIntents(db, {
+    nowIso:at(602), orderStatusFn:async () => ({ found:true, status:'CANCELLED', filledQty:0 }),
+  });
+  assert.equal(active(603), null);
+});
+
 test('Toss 체결 수량 누락, 부분체결 취소, 취소 불확실', () => {
   const run = spawnSync('python3', ['-B', '-c', `
 from backend.python.toss_executor import TossPythonExecutor as T
@@ -143,6 +164,20 @@ test('매수 체결 지연 대사에서 동시 조회와 반복 조회에도 알
   assert.deepEqual([p.side,p.stockCode,p.qty,p.price,p.currency],['BUY','MSFT',0.005439,424.65,'USD']);
   const row = db.prepare('SELECT * FROM order_intents WHERE client_order_id=?').get(clientOrderId);
   assert.deepEqual([row.status,row.filled_qty,row.avg_fill_price,row.error_msg],['CONFIRMED',0.005439,424.65,null]);
+
+  const { syncRealHoldingsWithDbImpl } = await import('../backend/services/scheduler/broker_position_sync.mjs');
+  const balance = { isMock:false, holdingsVerified:true, holdings:[
+    { stockCode:'MSFT', stockName:'Microsoft', qty:0.005439, avgBuyPrice:572215 },
+  ] };
+  for (let i = 0; i < 2; i++) syncRealHoldingsWithDbImpl(db, [], balance, row.updated_at);
+  const trades = db.prepare("SELECT * FROM trades WHERE buy_order_no='ms'").all();
+  const positions = db.prepare("SELECT * FROM bot_positions WHERE order_no='ms'").all();
+  assert.equal(trades.length, 1);
+  assert.equal(positions.length, 1);
+  assert.equal(positions[0].trade_id, trades[0].id);
+  assert.equal(positions[0].qty, row.filled_qty);
+  assert.deepEqual([trades[0].bot_id, trades[0].buy_qty, trades[0].buy_price, trades[0].buy_amount],
+    [row.bot_id, 0.005439, 572215, 3112]);
 });
 
 test('지연 체결 알림의 달러 단가·수량과 채널별 전송 로그를 확인한다', async t => {

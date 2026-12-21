@@ -171,7 +171,7 @@ export async function runRealTradingTrackWithSoftRouting({
       continue;
     }
 
-    if (!executeRealSellOrder && hasActiveOrderIntent(db, { botId: ownerBot.bot_id, symbol: pos.stock_code, side: 'SELL', windowSec: 60, nowMs })) {
+    if (!executeRealSellOrder && hasActiveOrderIntent(db, { botId: ownerBot.bot_id, symbol: pos.stock_code, side: 'SELL' })) {
       metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
       continue;
     }

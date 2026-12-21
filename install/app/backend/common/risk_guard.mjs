@@ -296,13 +296,12 @@ export function generateClientOrderId(botId = '', symbol = '', side = 'BUY') {
 
 /**
  * [Antigravity-Comment]
- * 최근 `windowSec`(기본 60초) 내에 동일 봇·종목·방향의 미완료 주문 인텐트(`PENDING` 또는 `TIMEOUT_UNKNOWN`)가 존재하는지 조회합니다.
+ * 동일 봇·종목·방향의 미확정 주문은 대사가 끝날 때까지 중복 발주를 차단한다.
  * - 용도: 네트워크 지연 또는 루프 중첩으로 인한 동일 종목 중복 발주(Double Order) 원천 차단
  * - 반환값: 진행 중인 최신 `order_intents` 행 또는 `null`
  */
-export function hasActiveOrderIntent(db, { botId, symbol, side, windowSec = 60, nowMs = Date.now() }) {
+export function hasActiveOrderIntent(db, { botId, symbol, side }) {
   if (!db) return null;
-  const cutoffIso = new Date(nowMs - Math.max(1, windowSec) * 1000).toISOString();
   try {
     const row = db.prepare(`
       SELECT *
@@ -311,10 +310,9 @@ export function hasActiveOrderIntent(db, { botId, symbol, side, windowSec = 60, 
         AND symbol = ?
         AND side = ?
         AND status IN ('PENDING', 'TIMEOUT_UNKNOWN')
-        AND (status = 'TIMEOUT_UNKNOWN' OR created_at >= ?)
       ORDER BY id DESC
       LIMIT 1
-    `).get(String(botId), String(symbol), String(side).toUpperCase(), cutoffIso);
+    `).get(String(botId), String(symbol), String(side).toUpperCase());
     return row || null;
   } catch (_) {
     return null;

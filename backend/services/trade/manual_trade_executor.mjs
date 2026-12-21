@@ -126,8 +126,8 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
           // 우선순위가 미국 1주 온주 우선이고 단일 통화(USD 또는 원화 자동환전+5% 버퍼) 잔고가 1주 매수에 충분한 경우: 미국 1주 온주 매수
           if (preferUsUnit && effectiveUsCash >= unitPriceKrw && unitPriceKrw > 0 && hasSingleCurrencyPower) {
             if (getActiveSymbolCooldown(targetStock.code, { db })) throw new Error(`[${targetStock.code}] 재진입 쿨다운 활성`);
-            if (hasActiveOrderIntent(db, { botId, symbol: targetStock.code, side: 'BUY', windowSec: 60 })) {
-              throw new Error(`[${targetStock.code} BUY] 60초 내 진행 중인 실전 매수 의도(order_intents)가 존재하여 중복 수동 주문을 차단합니다.`);
+            if (hasActiveOrderIntent(db, { botId, symbol: targetStock.code, side: 'BUY' })) {
+              throw new Error(`[${targetStock.code} BUY] 진행 중인 실전 매수 의도(order_intents)가 존재하여 중복 수동 주문을 차단합니다.`);
             }
             const useExtendedLimit = Boolean(us23hSettings.us_23h_trading_enabled && usSession.isExtended);
             const manualLimitPrice = useExtendedLimit
@@ -292,8 +292,8 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
             }
 
             if (getActiveSymbolCooldown(targetStock.code, { db })) throw new Error(`[${targetStock.code}] 재진입 쿨다운 활성`);
-            if (hasActiveOrderIntent(db, { botId, symbol: targetStock.code, side: 'BUY', windowSec: 60 })) {
-              throw new Error(`[${targetStock.code} BUY] 60초 내 진행 중인 실전 매수 의도(order_intents)가 존재하여 중복 수동 주문을 차단합니다.`);
+            if (hasActiveOrderIntent(db, { botId, symbol: targetStock.code, side: 'BUY' })) {
+              throw new Error(`[${targetStock.code} BUY] 진행 중인 실전 매수 의도(order_intents)가 존재하여 중복 수동 주문을 차단합니다.`);
             }
             // [Antigravity-Comment] 수동 미국 소수점 매수는 과도한 단건 진입 방지를 위해 $1.00 ~ $10.00 범위로 클램핑
             const targetUsd = Math.max(1.0, Math.min(10.0, affordableUsd));
@@ -439,8 +439,8 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
           }
 
           if (getActiveSymbolCooldown(targetStock.code, { db })) throw new Error(`[${targetStock.code}] 재진입 쿨다운 활성`);
-          if (hasActiveOrderIntent(db, { botId, symbol: targetStock.code, side: 'BUY', windowSec: 60 })) {
-            throw new Error(`[${targetStock.code} BUY] 60초 내 진행 중인 실전 매수 의도(order_intents)가 존재하여 중복 수동 주문을 차단합니다.`);
+          if (hasActiveOrderIntent(db, { botId, symbol: targetStock.code, side: 'BUY' })) {
+            throw new Error(`[${targetStock.code} BUY] 진행 중인 실전 매수 의도(order_intents)가 존재하여 중복 수동 주문을 차단합니다.`);
           }
           const buyReason = `웹 수동 국내 1주 온주 매수 (${buyQty}주)`;
           const intent = createOrderIntent(db, {
@@ -606,8 +606,8 @@ export async function executeManualTradeImpl({ botId, side, stockCode, positionI
           ? bot
           : (db.prepare('SELECT * FROM bots WHERE bot_id = ?').get(effectiveBotId) || bot);
 
-        if (hasActiveOrderIntent(db, { botId: effectiveBotId, symbol: targetPos.stock_code, side: 'SELL', windowSec: 60 })) {
-          throw new Error(`[${targetPos.stock_code} SELL] 60초 내 진행 중인 실전 매도 의도(order_intents)가 존재하여 중복 수동 청산을 차단합니다.`);
+        if (hasActiveOrderIntent(db, { botId: effectiveBotId, symbol: targetPos.stock_code, side: 'SELL' })) {
+          throw new Error(`[${targetPos.stock_code} SELL] 진행 중인 실전 매도 의도(order_intents)가 존재하여 중복 수동 청산을 차단합니다.`);
         }
 
         const sellReason = '웹 수동 실전 매도 청산';

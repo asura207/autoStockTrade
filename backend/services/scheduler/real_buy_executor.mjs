@@ -252,9 +252,9 @@ export async function executeDefaultPriorityRealBuy({
           continue;
         }
 
-        // [Antigravity-Comment] 동일 봇·종목·방향 60초 내 중복 주문 의도(OrderIntent) 차단
+        // [Antigravity-Comment] 동일 봇·종목·방향 중복 주문 의도(OrderIntent) 차단
         if (getActiveSymbolCooldown(stock.code, { db, nowMs })) continue;
-        if (hasActiveOrderIntent(db, { botId: realBot.bot_id, symbol: stock.code, side: 'BUY', windowSec: 60, nowMs })) {
+        if (hasActiveOrderIntent(db, { botId: realBot.bot_id, symbol: stock.code, side: 'BUY' })) {
           metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
           continue;
         }
@@ -513,7 +513,7 @@ export async function executeDefaultPriorityRealBuy({
         }
 
         if (getActiveSymbolCooldown(stock.code, { db, nowMs })) continue;
-        if (hasActiveOrderIntent(db, { botId: realBot.bot_id, symbol: stock.code, side: 'BUY', windowSec: 60, nowMs })) {
+        if (hasActiveOrderIntent(db, { botId: realBot.bot_id, symbol: stock.code, side: 'BUY' })) {
           metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
           continue;
         }
@@ -823,7 +823,7 @@ export async function executeDefaultPriorityRealBuy({
       }
 
       if (getActiveSymbolCooldown(stock.code, { db, nowMs })) continue;
-      if (hasActiveOrderIntent(db, { botId: realBot.bot_id, symbol: stock.code, side: 'BUY', windowSec: 60, nowMs })) {
+      if (hasActiveOrderIntent(db, { botId: realBot.bot_id, symbol: stock.code, side: 'BUY' })) {
         metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
         continue;
       }

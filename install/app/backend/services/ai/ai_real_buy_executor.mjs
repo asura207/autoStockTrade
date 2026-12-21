@@ -18,7 +18,7 @@ import { metricsCollector } from "../../common/metrics_collector.mjs";
  * AI 추천 실전 매수 주문을 `order_intents` 중복 방지 가드 및 DB 트랜잭션 원장 동기화와 함께 안전하게 실행한다.
  *
  * 실행 흐름:
- * 1) 60초 내 동일 `(botId, symbol, BUY)` 진행 중 주문 의도가 있으면 `duplicateIntentBlocks` 메트릭 증가 후 차단
+ * 1) 동일 `(botId, symbol, BUY)` 진행 중 주문 의도가 있으면 `duplicateIntentBlocks` 메트릭 증가 후 차단
  * 2) `createOrderIntent()` 생성 후 `executeProtectedRealOrder()`로 브로커 주문 전송
  * 3) 실패/타임아웃 시 `order_intents` 상태를 `TIMEOUT_UNKNOWN` 또는 `FAILED`로 마킹
  * 4) 체결 성공 시 단일 DB 트랜잭션 안에서 포지션/거래원장 개설(`openTradeAndPosition`), 봇 가용원화 차감,
@@ -45,11 +45,11 @@ export async function executeAiRealBuyWithIntent({
 }) {
   const botId = bot?.bot_id;
   const nowMs = Date.parse(nowIso) || Date.now();
-  // [Antigravity-Comment] 동일 봇·종목에 대한 60초 이내 중복 실전 매수 요청을 order_intents 기반으로 차단
+  // [Antigravity-Comment] 동일 봇·종목에 대한 중복 실전 매수 요청을 order_intents 기반으로 차단
   if (getActiveSymbolCooldown(stock.code, { db, nowMs })) throw new Error(`[${stock.code}] 재진입 쿨다운 활성`);
-  if (hasActiveOrderIntent(db, { botId, symbol: stock.code, side: 'BUY', windowSec: 60, nowMs })) {
+  if (hasActiveOrderIntent(db, { botId, symbol: stock.code, side: 'BUY' })) {
     metricsCollector.incrementCounter('duplicateIntentBlocks', 1);
-    throw new Error(`[${stock.code} BUY] 60초 내 진행 중인 주문 의도(order_intents)가 존재하여 중복 AI 실전 매수를 차단합니다.`);
+    throw new Error(`[${stock.code} BUY] 진행 중인 주문 의도(order_intents)가 존재하여 중복 AI 실전 매수를 차단합니다.`);
   }
   const intent = createOrderIntent(db, {
     botId,
