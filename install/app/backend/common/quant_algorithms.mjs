@@ -66,7 +66,9 @@ export function parseBotConfig(bot, market) {
     const config = typeof bot.config_json === 'string'
       ? JSON.parse(bot.config_json || '{}')
       : (bot.config_json || {});
-    return { ...config, ...config?.markets?.[market] };
+    const resolved = { ...config, ...config?.markets?.[market] };
+    if (bot.bot_id === 'bot_06_envelope_sniper' && market === 'US') resolved.reentry_min ??= 30;
+    return resolved;
   } catch (_) {
     return {};
   }

@@ -3,7 +3,7 @@ import { APP_VERSION } from '../config/version.mjs';
 import { isUsSymbol } from './trade_ledger.mjs';
 import { marketDate } from './quote_safety.mjs';
 
-const limits = { loss_exit_pct: 20, downtrend_bars: 20, max_hold_min: 10080,
+const limits = { reentry_min: 1440, loss_exit_pct: 20, downtrend_bars: 20, max_hold_min: 10080,
   loss_streak_limit: 50, daily_entry_limit: 100 };
 export const controlKeys = Object.keys(limits);
 
@@ -29,6 +29,17 @@ export function validateControls(input, allowed) {
 // 매수일의 현지 거래일 기준. 분할 청산 행은 동일 매수로 묶는다.
 export function entryLimits(db, botId, mode, now, configs) {
   const blocked = new Map();
+  // 청산 시점 기준으로 전일 매수분도 포함한다. 기존 위험관리 대기는 별도로 유지한다.
+  const maxWait = Math.max(0, ...Object.values(configs).map(c => c.reentry_min || 0));
+  if (maxWait > 0 && maxWait <= limits.reentry_min) {
+    const exits = db.prepare(`SELECT stock_code,sell_date FROM trades
+      WHERE bot_id=? AND trade_mode=? AND status='CLOSED' AND sell_date>? AND sell_date<=?`)
+      .all(botId, mode, new Date(now - maxWait * 60000).toISOString(), new Date(now).toISOString());
+    for (const { stock_code: code, sell_date } of exits) {
+      const wait = configs[isUsSymbol(code) ? 'US' : 'KR']?.reentry_min;
+      if (now - Date.parse(sell_date) < wait * 60000) blocked.set(code, '재진입 대기');
+    }
+  }
   if (!Object.values(configs).some(c => c.daily_entry_limit > 0 || c.loss_streak_limit > 0)) return blocked;
   const rows = db.prepare(`SELECT stock_code,buy_date,buy_order_no,status,profit_krw,sell_date
     FROM trades WHERE bot_id=? AND trade_mode=? AND buy_date>=? ORDER BY sell_date DESC`)

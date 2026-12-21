@@ -5,6 +5,7 @@ import { api } from "../../services/api";
 
 export const PARAM_META = {
   loss_exit_pct: { label: '추세 이탈 청산 손실률', unit: '%', step: 0.1, min: 0, max: 20, desc: '세전 손실이 이 값 이상이고 전략별 추세 이탈 조건도 충족하면 청산' },
+  reentry_min: { label: '동일 종목 재진입 최소 대기', unit: '분', step: 1, min: 0, max: 1440, desc: '자동매수 시 청산 후 대기합니다. 기존 위험관리 대기가 더 길면 그 시간을 유지합니다. 일봉 시뮬레이션에는 적용되지 않습니다.' },
   downtrend_bars: { label: '연속 하락 차단', unit: '회', step: 1, min: 0, max: 20, desc: '연속 하락한 종가 횟수가 기준에 도달하면 역추세 매수 보류' },
   max_hold_min: { label: '최대 보유시간', unit: '분', step: 1, min: 0, max: 10080, desc: '휴장 시간을 포함한 경과 시간 기준으로 다음 거래 가능 시점에 청산 평가' },
   daily_entry_limit: { label: '종목별 일일 진입 한도', unit: '회', step: 1, min: 0, max: 100, desc: '현지 거래일 기준 봇별 동일 종목 매수 횟수 제한' },
@@ -133,6 +134,9 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
   if (['MEAN_REVERSION', 'ENVELOPE_REVERSAL'].includes(strategy)) common.downtrend_bars ??= 0;
   if (['DUAL_MOMENTUM','MACD_VOLUME','SUPERTREND','ICHIMOKU_BREAKOUT','KELTNER_SQUEEZE','MA_PULLBACK'].includes(strategy)) common.loss_exit_pct ??= 0;
   const visibleParams = scope === 'ALL' ? common : { ...common, ...configObj.markets?.[scope] };
+  if (currentBot?.bot_id === 'bot_06_envelope_sniper' && scope !== 'ALL') {
+    visibleParams.reentry_min ??= scope === 'US' ? 30 : 0;
+  }
   const handleParamChange = (key, rawVal) => {
     setDryRunResult(null);
     if (scope !== 'ALL') {
@@ -388,7 +392,8 @@ export function BotStrategyTunerSection({ bots = [], onSaveBotConfig, onResetBot
           {scope !== 'ALL' && <button type="button" onClick={() => {
             setConfigObj(prev => ({ ...prev, markets: { ...prev.markets, [scope]: {} } }));
             setDryRunResult(null);
-          }}>이 시장의 설정을 공통값으로 복원</button>}
+          }}>이 시장의 설정 초기화</button>}
+          {currentBot?.bot_id === 'bot_06_envelope_sniper' && <p>재진입 최소 대기는 시장별로 설정합니다. 기본값은 미국 30분, 국내 0분입니다.</p>}
           <p>시장별 수정값이 공통값보다 우선합니다. 추가 청산·진입 제한은 0이면 꺼집니다.</p>
         </h5>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px' }}>

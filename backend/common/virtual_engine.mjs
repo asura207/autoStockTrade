@@ -41,8 +41,8 @@ export function virtualCooldowns(db, botId, nowMs, settings = getGuardSettings(d
   const since = new Date(nowMs - Math.max(stop, normal) * 60000).toISOString();
   const rows = db.prepare(`
     SELECT stock_code, sell_date, profit_krw, sell_reason FROM trades
-    WHERE trade_mode = 'VIRTUAL' AND bot_id = ? AND status = 'CLOSED' AND sell_date >= ?
-  `).all(botId, since);
+    WHERE trade_mode = 'VIRTUAL' AND bot_id = ? AND status = 'CLOSED' AND sell_date >= ? AND sell_date <= ?
+  `).all(botId, since, new Date(nowMs).toISOString());
   const blocked = new Set();
   for (const row of rows) {
     const loss = Number(row.profit_krw) < 0 || /손절|stoploss/i.test(row.sell_reason || '');

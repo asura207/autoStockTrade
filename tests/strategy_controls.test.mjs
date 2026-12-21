@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluatePureQuantAlgorithm as entry, evaluatePureQuantExit as exit } from '../backend/common/quant_algorithms.mjs';
 import { initDatabase } from '../backend/db/index.mjs';
-import { VirtualPaperTradingEngine } from '../backend/common/virtual_engine.mjs';
+import { VirtualPaperTradingEngine, virtualCooldowns } from '../backend/common/virtual_engine.mjs';
 const db = await initDatabase();
 const position = { avg_buy_price: 100, created_at: '2026-12-01T00:00:00Z' };
 const clock = { nowMs: Date.parse('2026-12-01T01:00:00Z') };
@@ -142,4 +142,46 @@ test('세부 조건은 동시 탈락·자료 부족을 구분하고 앞 단계 �
   assert.equal(metric('RSI 상한', 'US', 'VIRTUAL').failed, 0);
   assert.equal(stats.signals.find(r => r.bot_id === bot.bot_id && r.market === 'US' &&
     r.trade_mode === 'REAL' && r.reason === 'BUY').hits, 1);
+});
+
+test('BOT 06 미국 수익 청산 후 30분 경계와 시장·모드·봇 분리', async () => {
+  const { parseBotConfig } = await import('../backend/common/quant_algorithms.mjs');
+  const bot = { bot_id:'bot_06_envelope_sniper', strategy_type:'ENVELOPE_REVERSAL', config_json:'{}' };
+  const sold = '2026-12-16T14:50:38.787Z';
+  const add = db.prepare(`INSERT INTO trades(bot_id,trade_mode,stock_code,status,profit_krw,buy_date,sell_date)
+    VALUES (?,?,?,'CLOSED',1070,'2026-12-14T15:02:15.831Z',?)`);
+  add.run(bot.bot_id,'VIRTUAL','NVDA',sold);
+  add.run(bot.bot_id,'VIRTUAL','005930',sold);
+  add.run(bot.bot_id,'REAL','MSFT',sold);
+  const blocked = (ms, mode='VIRTUAL', id=bot.bot_id) => entryLimits(db,id,mode,ms,{
+    KR:parseBotConfig(bot,'KR'), US:parseBotConfig(bot,'US'),
+  });
+  const attempt = Date.parse('2026-12-16T15:09:52.831Z');
+  assert.deepEqual([...blocked(attempt)], [['NVDA','재진입 대기']]);
+  assert.deepEqual([...blocked(attempt,'REAL').keys()], ['MSFT']);
+  assert.equal(blocked(attempt,'VIRTUAL','other').size,0);
+  assert.equal(blocked(Date.parse(sold)-1).size,0);
+  assert.equal(blocked(Date.parse(sold)+1800000-1).has('NVDA'),true);
+  assert.equal(blocked(Date.parse(sold)+1800000).size,0);
+  bot.config_json = { markets:{ US:{reentry_min:0} } };
+  assert.equal(blocked(attempt).size,0);
+  bot.config_json = { reentry_min:60 };
+  assert.equal(blocked(Date.parse(sold)+1800000).size,2);
+  assert.equal(parseBotConfig({strategy_type:'MEAN_REVERSION'},'US').reentry_min,undefined);
+  for (const reentry_min of [-1, 0.5, 1441])
+    assert.throws(() => validateControls({reentry_min},new Set(['reentry_min'])));
+});
+
+test('BOT 06 추가 대기가 끝나도 기존 손절 대기 60분은 유지한다', () => {
+  const id = 'bot_06_envelope_sniper';
+  const sold = '2026-12-15T14:30:23.954Z';
+  db.prepare(`INSERT INTO trades(bot_id,trade_mode,stock_code,status,profit_krw,buy_date,sell_date)
+    VALUES (?,'VIRTUAL','NVDA','CLOSED',-2691,'2026-12-14T15:02:15.831Z',?)`).run(id,sold);
+  db.prepare(`INSERT INTO trades(bot_id,trade_mode,stock_code,status,profit_krw,buy_date,sell_date)
+    VALUES (?,'VIRTUAL','NVDA','CLOSED',1070,'2026-12-15T15:30:36.525Z','2026-12-16T14:50:38.787Z')`).run(id);
+  const now = Date.parse(sold) + 45 * 60000;
+  const guard = { guard_stoploss_cooldown_min:60, guard_normal_exit_cooldown_min:5 };
+  assert.equal(entryLimits(db,id,'VIRTUAL',now,{KR:{},US:{reentry_min:30}}).has('NVDA'),false);
+  assert.equal(virtualCooldowns(db,id,now,guard).has('NVDA'),true);
+  assert.equal(virtualCooldowns(db,id,Date.parse('2026-12-15T15:30:36.525Z'),guard).has('NVDA'),false);
 });
