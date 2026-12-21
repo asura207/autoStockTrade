@@ -138,3 +138,51 @@ test('미국 개장 유예는 공통 적용하고 실전 시간외 온주만 설
   assert.equal(read(pre, { usSession: { session: 'US_PRE_MARKET', canBuyUnit: false } }), 0);
   assert.equal(read(pre, { usSession: { session: 'US_PRE_MARKET', canBuyUnit: true } }), 1);
 });
+
+test('실전 매수 미확정은 다른 봇의 동일 종목 매수만 차단한다', async () => {
+  const {createOrderIntent,hasActiveOrderIntent,updateOrderIntentStatus}=await import('../backend/common/risk_guard.mjs');
+  const key={botId,symbol:'TSLA',side:'BUY',market:'US'};
+  const {clientOrderId}=createOrderIntent(db,key);
+  const second={...key,botId:'bot_11'};
+  for (const status of ['PENDING','TIMEOUT_UNKNOWN','LEDGER_SYNC_FAILED']) {
+    updateOrderIntentStatus(db,clientOrderId,{status});
+    assert.equal(hasActiveOrderIntent(db,second)?.client_order_id,clientOrderId);
+    assert.equal(hasActiveOrderIntent(db,{...second,side:'SELL'}),null);
+    assert.equal(hasActiveOrderIntent(db,{...second,symbol:'AMD'}),null);
+  }
+  updateOrderIntentStatus(db,clientOrderId,{status:'FAILED'});
+  assert.equal(hasActiveOrderIntent(db,second),null);
+});
+
+test('가상 자동매수 경합과 종목 합산 한도는 원장 기록 전에 검사한다',async()=>{
+  const {saveGuardSettings}=await import('../backend/common/pre_trade_guard.mjs');
+  const engine=new VirtualPaperTradingEngine(()=>db,client,()=>now);
+  const a={...buy,stockCode:'005380',automatic:true,requestedBudget:51000};
+  const b={...a,botId:'bot_06_envelope_sniper'};
+  const orders=await Promise.allSettled([engine.executeVirtualBuy(a),engine.executeVirtualBuy(b)]);
+  assert.equal(orders.filter(o=>o.status==='fulfilled').length,1);
+  assert.match(orders.find(o=>o.status==='rejected').reason.message,/중복/);
+  const other=orders[0].status==='fulfilled'?b:a;
+  const balance=()=>db.prepare('SELECT virtual_krw FROM bots WHERE bot_id=?').get(other.botId).virtual_krw;
+  const before=balance();
+  assert.throws(()=>saveGuardSettings({guard_virtual_symbol_krw:-1},db));
+  const settings=saveGuardSettings({guard_virtual_unique:false,guard_virtual_symbol_krw:99999},db);
+  assert.equal(settings.guard_virtual_unique,false);
+  await assert.rejects(engine.executeVirtualBuy(other),/종목.*한도/);
+  assert.equal(balance(),before);
+  saveGuardSettings({guard_virtual_symbol_krw:100000},db);
+  await engine.executeVirtualBuy(other);
+  assert.equal(db.prepare("SELECT SUM(buy_amount) n FROM bot_positions WHERE stock_code='005380' AND trade_mode='VIRTUAL' AND status='OPEN'").get().n,100000);
+});
+
+test('보유 원금 비중은 모드별로 분리하고 동일 종목의 여러 봇을 합산한다',async()=>{
+  const {summarizeExposure}=await import('../frontend/src/utils/exposure.mjs');
+  const row={trade_mode:'VIRTUAL',stock_code:'AAPL',bot_id:'a',buy_amount:'100'};
+  const result=summarizeExposure([row,{...row,bot_id:'b'},{...row,stock_code:'TSLA'},
+    {...row,trade_mode:'REAL'},{...row,status:'CLOSED'}],'VIRTUAL');
+  assert.equal(result.total,300);
+  assert.equal(result.rows[0].amount,200);
+  assert.equal(result.rows[0].owners.size,2);
+  assert.equal(result.rows[0].code,'AAPL');
+  assert.equal(result.duplicates,1);
+});

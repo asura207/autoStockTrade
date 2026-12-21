@@ -9,6 +9,7 @@
  *   - react: UI 테이블 컴포넌트 렌더링
  */
 import React from 'react';
+import { summarizeExposure } from '../../utils/exposure.mjs';
 
 /**
  * [Antigravity-Comment]
@@ -19,13 +20,14 @@ import React from 'react';
  * @param {string} props.activeTradeMode - 현재 화면의 거래 모드 필터 ('REAL' | 'VIRTUAL' | 'ALL')
  * @returns {JSX.Element} 보유 포지션 현황 카드 및 데이터 테이블
  */
-export default function PositionsTable({ positions, onSellPosition, activeTradeMode }) {
+export default function PositionsTable({ positions, portfolio = positions, onSellPosition, activeTradeMode }) {
   // [Antigravity-Comment] 'ALL' 모드가 아니면 선택된 거래 모드(REAL 또는 VIRTUAL)와 일치하는 포지션만 필터링
   const filteredPositions = positions.filter(
     (p) => activeTradeMode === 'ALL' || p.trade_mode === activeTradeMode
   );
 
   // [Antigravity-Comment] 가상 아레나 전용 뷰 여부 (헤더 타이틀 및 시세 소스 배지 분기용)
+  const exposure = summarizeExposure(portfolio, activeTradeMode);
   const isVirtualView = activeTradeMode === 'VIRTUAL';
   return (
     <div className="board-card">
@@ -47,6 +49,23 @@ export default function PositionsTable({ positions, onSellPosition, activeTradeM
       </div>
 
       {/* [Antigravity-Comment] 가로 스크롤 지원 보유 포지션 테이블 */}
+      {exposure.total > 0 && <details style={{ marginBottom: 16, padding: 12, background: 'var(--bg-input)', borderRadius: 8 }}>
+        <summary style={{ cursor: 'pointer' }}>
+          {isVirtualView ? '가상' : '실전'} 전체 보유 원금 {Math.round(exposure.total).toLocaleString()}원
+          {' · '}최대 비중 {exposure.rows[0].code} {(100 * exposure.rows[0].amount / exposure.total).toFixed(1)}%
+          {' · '}<span style={{color: exposure.duplicates ? '#fbbf24' : undefined}}>여러 봇 보유 {exposure.duplicates}종목</span>
+        </summary>
+        <p style={{fontSize:12}}>현금과 평가손익을 제외하고 모든 봇의 매수 원금을 합산합니다.</p>
+        {exposure.rows.map(r => <div key={r.code} style={{padding:'7px 0', borderTop:'1px solid var(--border-color)'}}>
+          <div style={{display:'flex', justifyContent:'space-between', flexWrap:'wrap', gap:8}}>
+            <strong>{r.name || r.code} {r.name && r.name !== r.code ? '(' + r.code + ')' : ''}</strong>
+            <span>{Math.round(r.amount).toLocaleString()}원 · {(100 * r.amount / exposure.total).toFixed(1)}%</span>
+          </div>
+          <small style={{color:r.owners.size > 1 ? '#fbbf24' : 'var(--text-muted)', overflowWrap:'anywhere'}}>
+            {[...r.owners].join(' · ')}
+          </small>
+        </div>)}
+      </details>}
       <div className="table-wrapper">
         <table className="custom-table">
           <thead>

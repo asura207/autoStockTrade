@@ -91,7 +91,7 @@ export class VirtualPaperTradingEngine {
    * @throws {Error} DB 미준비, 봇 미존재, 리스크/블랙리스트 차단, Mock 시세, 예수금/예산 부족, 주문 수량 0일 때 예외 발생
    */
   // 가상 매수 체결 (키움/토스 시세의 매도 1호가 기준)
-  async executeVirtualBuy({ botId, stockCode, stockName, requestedBudget, isFractional: forceFractional, buyReason = null, strategyEntry = false }) {
+  async executeVirtualBuy({ botId, stockCode, stockName, requestedBudget, isFractional: forceFractional, buyReason = null, strategyEntry = false, automatic = false }) {
     const db = this.getDb();
     if (!db) throw new Error('데이터베이스가 준비되지 않았습니다.');
 
@@ -184,7 +184,17 @@ export class VirtualPaperTradingEngine {
     // 원장 & 포지션 동시 생성 + 봇 가상 예수금 차감 (원자적 트랜잭션 & 실전 선택 봇 last_status_msg 보호)
     let tradeId;
     const runBuyTx = () => {
-      if (virtualCooldowns(db, botId, fillMs).has(stockCode)) {
+      const settings = getGuardSettings(db);
+      const cap = settings.guard_virtual_symbol_krw;
+      if ((automatic && settings.guard_virtual_unique) || cap > 0) {
+        const held = db.prepare(`SELECT COUNT(*) AS positions, COALESCE(SUM(buy_amount),0) AS principal
+          FROM bot_positions WHERE trade_mode='VIRTUAL' AND status='OPEN' AND stock_code=?`).get(stockCode);
+        if (automatic && settings.guard_virtual_unique && Number(held.positions) > 0)
+          throw new Error(`[${stockCode}] 가상 자동매수 중복 보유 차단`);
+        if (cap > 0 && Number(held.principal) + buyAmount > cap)
+          throw new Error(`[${stockCode}] 가상 종목 합산 원금 한도 ${cap.toLocaleString()}원 초과`);
+      }
+      if (virtualCooldowns(db, botId, fillMs, settings).has(stockCode)) {
         throw new Error(`[${stockCode}] 가상 재진입 쿨다운`);
       }
       const opened = openTradeAndPosition(db, {

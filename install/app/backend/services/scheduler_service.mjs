@@ -863,10 +863,13 @@ export class SchedulerService {
         usBlacklist = JSON.parse(filterRow?.us_blacklist_tickers_json || filterRow?.blacklist_tickers_json || '[]');
       } catch (e) {}
 
-      const heldCodes = db.prepare("SELECT stock_code FROM bot_positions WHERE bot_id = ? AND trade_mode = 'VIRTUAL' AND status = 'OPEN'").all(bot.bot_id).map((p) => p.stock_code);
+      const guards = cooldownSettings ?? getGuardSettings(db);
+      const heldCodes = new Set(db.prepare(`SELECT stock_code,bot_id FROM bot_positions
+        WHERE trade_mode='VIRTUAL' AND status='OPEN'`).all()
+        .filter(p => guards.guard_virtual_unique || p.bot_id === bot.bot_id).map(p => p.stock_code));
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
-      const cooling = virtualCooldowns(db, bot.bot_id, nowMs, cooldownSettings);
+      const cooling = virtualCooldowns(db, bot.bot_id, nowMs, guards);
       const signals = signalBatch(db, bot, 'VIRTUAL', nowMs);
       const limits = entryLimits(db, bot.bot_id, 'VIRTUAL', nowMs, {
         KR: parseBotConfig(bot, 'KR'), US: parseBotConfig(bot, 'US'),
@@ -877,7 +880,7 @@ export class SchedulerService {
           signals.add(c, limits.get(c.code) || '재진입 대기');
           return false;
         }
-        if (heldCodes.includes(c.code)) return false;
+        if (heldCodes.has(c.code)) return false;
         if (c.market === 'KR' && (krHalt || krBlacklist.includes(c.code))) {
           signals.add(c, krHalt ? '시장 매수 중지' : '제외 종목');
           return false;
@@ -931,6 +934,7 @@ export class SchedulerService {
         // [Antigravity-Comment] 미국 정규장 개장 직후 10분(09:30~09:39 ET) 시가 갭/스프레드 노이즈 방어: 신규 매수만 유예 (매도는 정상 허용)
         if (investAmount >= 10000) {
           await virtualEngine.executeVirtualBuy({
+            automatic: true,
             botId: bot.bot_id,
             stockCode: bestStock.code,
             stockName: bestStock.name,

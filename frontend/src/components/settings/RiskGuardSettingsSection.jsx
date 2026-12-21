@@ -39,6 +39,8 @@ export function RiskGuardSettingsSection({
   // [Antigravity-Comment] 손절 청산 후 동일 종목 재진입 금지 쿨다운 시간 (단위: 분, 기본값 60분)
   const [stoplossCooldownMin, setStoplossCooldownMin] = useState(60);
   // [Antigravity-Comment] 일반 익절/청산 후 동일 종목 최소 쿨다운 시간 (단위: 분, 기본값 5분)
+  const [uniqueVirtual, setUniqueVirtual] = useState(true);
+  const [virtualCap, setVirtualCap] = useState(0);
   const [normalCooldownMin, setNormalCooldownMin] = useState(5);
   // [Antigravity-Comment] 손절 종목 당일(KST) 재진입 전면 차단 여부 (기본값 false)
   const [banSameDay, setBanSameDay] = useState(false);
@@ -60,6 +62,8 @@ export function RiskGuardSettingsSection({
     if (!st) return;
     setStatus(st);
     const s = st.settings || {};
+    setUniqueVirtual(s.guard_virtual_unique ?? true);
+    setVirtualCap(s.guard_virtual_symbol_krw ?? 0);
     if (s.guard_max_single_order_krw !== undefined) setMaxSingleOrder(s.guard_max_single_order_krw);
     if (s.guard_max_daily_real_orders !== undefined) setMaxDailyOrders(s.guard_max_daily_real_orders);
     if (s.guard_daily_loss_limit_pct !== undefined) setDailyLossLimitPct(s.guard_daily_loss_limit_pct);
@@ -95,6 +99,8 @@ export function RiskGuardSettingsSection({
         guard_daily_loss_limit_pct: -Math.abs(Number(dailyLossLimitPct || -3.0)),
         guard_max_consecutive_errors: Number(maxConsecErrors),
         guard_stoploss_cooldown_min: Number(stoplossCooldownMin),
+        guard_virtual_unique: uniqueVirtual,
+        guard_virtual_symbol_krw: Number(virtualCap),
         guard_normal_exit_cooldown_min: Number(normalCooldownMin),
         guard_stoploss_ban_same_day: banSameDay,
         guard_auto_reset_next_day: autoResetNextDay,
@@ -323,6 +329,16 @@ export function RiskGuardSettingsSection({
           />
         </div>
       </div>
+
+      <fieldset style={{padding:14, marginBottom:18, border:'1px solid var(--border-color)', borderRadius:8}}>
+        <legend>가상 아레나 종목 집중도 관리</legend>
+        <label><input type="checkbox" checked={uniqueVirtual} onChange={e=>setUniqueVirtual(e.target.checked)} /> 보유 종목의 자동·AI 중복 매수 차단</label>
+        <label style={{display:'block',marginTop:10}}>전체 가상 봇의 종목별 합산 원금 한도 (원)
+          <input type="number" min="0" step="1" className="input-field" value={virtualCap}
+            onChange={e=>setVirtualCap(e.target.value)} style={{marginLeft:8,maxWidth:'100%'}} />
+        </label>
+        <p style={{fontSize:12}}>0원이면 원금 한도를 적용하지 않습니다. 한도는 수동 매수에도 적용하며 기존 보유분은 매도하지 않습니다. 중복 차단 시 먼저 매수한 봇이 종목을 보유합니다.</p>
+      </fieldset>
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '18px' }}>
         <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', fontSize: '12.5px', color: '#cbd5e1' }}>

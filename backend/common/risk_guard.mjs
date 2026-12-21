@@ -296,7 +296,7 @@ export function generateClientOrderId(botId = '', symbol = '', side = 'BUY') {
 
 /**
  * [Antigravity-Comment]
- * 동일 봇·종목·방향의 미확정 주문은 대사가 끝날 때까지 중복 발주를 차단한다.
+ * 매수는 계좌 전체, 매도는 담당 봇 기준으로 미확정 주문의 중복 발주를 차단한다.
  * - 용도: 네트워크 지연 또는 루프 중첩으로 인한 동일 종목 중복 발주(Double Order) 원천 차단
  * - 반환값: 진행 중인 최신 `order_intents` 행 또는 `null`
  */
@@ -306,10 +306,11 @@ export function hasActiveOrderIntent(db, { botId, symbol, side }) {
     const row = db.prepare(`
       SELECT *
       FROM order_intents
-      WHERE bot_id = ?
+      WHERE (side = 'BUY' OR bot_id = ?)
         AND symbol = ?
         AND side = ?
-        AND status IN ('PENDING', 'TIMEOUT_UNKNOWN')
+        AND (status IN ('PENDING', 'TIMEOUT_UNKNOWN')
+          OR (side = 'BUY' AND status = 'LEDGER_SYNC_FAILED'))
       ORDER BY id DESC
       LIMIT 1
     `).get(String(botId), String(symbol), String(side).toUpperCase());

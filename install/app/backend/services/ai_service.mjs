@@ -834,6 +834,7 @@ export class AiService {
 
           if (!isReal) {
             const vResult = await virtualEngine.executeVirtualBuy({
+              automatic: true,
               botId,
               stockCode: stock.code,
               stockName: stock.name,

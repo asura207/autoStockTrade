@@ -608,6 +608,7 @@ export default function LabPanel({
       {/* [Antigravity-Comment] 선택된 가상 봇(`selectedArenaBotId`)의 실시간 보유 포지션 테이블 (미선택 시 전체 가상 포지션 표시) */}
       {/* Real-time Virtual Positions Table - 선택된 가상 봇 포지션 */}
       <PositionsTable
+        portfolio={virtualPositions}
         positions={virtualPositions.filter(
           (p) => !selectedArenaBotId || p.bot_id === selectedArenaBotId
         )}

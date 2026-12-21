@@ -61,6 +61,8 @@ let consecutiveOrderErrors = 0;
  * - guard_auto_reset_next_day: 익영업일 KST 08:50 이후 킬스위치 자동 해제 여부 (기본 false, 안전상 수동 해제 권장)
  */
 export const DEFAULT_GUARD_SETTINGS = {
+  guard_virtual_unique: true,
+  guard_virtual_symbol_krw: 0,
   guard_max_single_order_krw: 1000000,
   guard_max_daily_real_orders: 20,
   guard_daily_loss_limit_pct: -3.0,
@@ -278,6 +280,8 @@ export function getGuardSettings(db = getDb()) {
 
   // [Antigravity-Comment] DB 수동 조작 등으로 비정상적인 최소치가 들어와도 방화벽이 무력화되지 않도록 하한 클램핑 적용
   return {
+    guard_virtual_unique: readSystemSetting(db, 'guard_virtual_unique', 'true') !== 'false',
+    guard_virtual_symbol_krw: Math.max(0, safeFinite(readSystemSetting(db, 'guard_virtual_symbol_krw', '0'), 0)),
     guard_max_single_order_krw: Math.max(10000, Math.round(maxSingle)),
     guard_max_daily_real_orders: Math.max(1, Math.round(maxDaily)),
     guard_daily_loss_limit_pct: lossLimitNum === 0 ? -3.0 : -Math.abs(lossLimitNum),
@@ -305,6 +309,11 @@ export function saveGuardSettings(payload = {}, db = getDb()) {
   const current = getGuardSettings(db);
   const nowIso = new Date().toISOString();
 
+  const unique = payload.guard_virtual_unique ?? current.guard_virtual_unique;
+  const cap = payload.guard_virtual_symbol_krw ?? current.guard_virtual_symbol_krw;
+  if (typeof unique !== 'boolean' || !Number.isSafeInteger(cap) || cap < 0) {
+    throw new Error('가상 중복 제한은 참/거짓, 종목별 한도는 0 이상의 정수여야 합니다.');
+  }
   const nextMaxSingle = payload.guard_max_single_order_krw !== undefined
     ? Number(payload.guard_max_single_order_krw)
     : current.guard_max_single_order_krw;
@@ -357,6 +366,8 @@ export function saveGuardSettings(payload = {}, db = getDb()) {
     ? Boolean(payload.guard_auto_reset_next_day === true || payload.guard_auto_reset_next_day === 'true')
     : current.guard_auto_reset_next_day;
 
+  upsertSystemSetting(db, 'guard_virtual_unique', String(unique), nowIso);
+  upsertSystemSetting(db, 'guard_virtual_symbol_krw', cap, nowIso);
   upsertSystemSetting(db, 'guard_max_single_order_krw', Math.round(nextMaxSingle), nowIso);
   upsertSystemSetting(db, 'guard_max_daily_real_orders', Math.round(nextMaxDaily), nowIso);
   upsertSystemSetting(db, 'guard_daily_loss_limit_pct', nextLossLimit, nowIso);
