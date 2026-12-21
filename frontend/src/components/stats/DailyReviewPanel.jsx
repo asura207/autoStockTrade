@@ -146,6 +146,17 @@ function ReviewPrompt({ report }) {
   </div>;
 }
 
+function CostDetail({ m }) {
+  if (!m.closed || m.costs == null) return null;
+  if (m.missingCosts) return <><dt>비용 분석 보류</dt><dd>자료 누락 {number(m.missingCosts)}건</dd></>;
+  return <>
+    <dt>비용 차감 전 손익</dt><dd>{number(m.grossPnl)}원</dd>
+    <dt>원장 수수료·세금</dt><dd>{number(m.costs)}원</dd>
+    <dt>현행 요율 추정 비용</dt><dd>{number(m.estimatedCosts)}원</dd>
+    <dt>비용 차감 후 손실 전환</dt><dd className={m.costLosses ? 'dr-watch' : ''}>{number(m.costLosses)}건</dd>
+  </>;
+}
+
 function MarketDetail({ m, real }) {
   return <section className="dr-detail">
     <h4>{m.market === 'KR' ? '국내' : '미국'} · <span className={'dr-' + m.status}>{statuses[m.status]}</span></h4>
@@ -157,6 +168,7 @@ function MarketDetail({ m, real }) {
       {real && <><dt>매수 주문 시도</dt><dd>{m.attempts}건</dd>
         <dt>주문 실패 / 미확정·대사 대기</dt><dd>{m.failedOrders} / {m.pending}건</dd></>}
       <dt>매수 / 청산 / 수익 청산</dt><dd>{m.buys} / {m.closed} / {m.wins}건</dd>
+      <CostDetail m={m} />
       <dt>실현손익</dt><dd>{number(m.pnl)}원</dd>
     </dl>
     {!!m.reasons.length && <><h5>주요 차단·미충족 사유</h5>
@@ -231,6 +243,17 @@ export default function DailyReviewPanel() {
       <div className="dr-counts">{Object.entries(statuses).map(([key, text]) =>
         <div key={key}><span className={'dr-' + key}>{text}</span><strong>{markets.filter(m => m.status === key).length}</strong></div>)}</div>
       <p className="dr-muted">봇별 국내·미국을 각각 집계합니다. 봇 이름을 누르면 조건별 탈락률과 주문 내역을 볼 수 있습니다.</p>
+      {report.costSummary && <section>
+        <h3>청산 손익과 거래비용</h3>
+        <div className="dr-columns">{Object.entries(report.costSummary).map(([mode, m]) =>
+          <section className="dr-detail" key={mode}>
+            <b>{mode === 'REAL' ? '실전' : '가상'} · 청산 {number(m.closed)}건</b>
+            <dl><CostDetail m={m} />
+              <dt>원장 순손익</dt><dd><strong>{number(m.pnl)}원</strong></dd>
+            </dl>
+          </section>)}</div>
+        <p className="dr-muted">추정 비용은 청산 건별 매수·매도 금액에 현재 설정된 요율을 적용한 비교값입니다. 원장 순손익에는 다시 차감하지 않습니다. 환전 비용과 슬리피지는 별도 추정하지 않습니다.</p>
+      </section>}
       <AnalysisPanel key={'analysis-' + report.date} report={report} data={data}
         reload={() => setRefresh(n => n + 1)} />
       <ReviewPrompt key={report.date} report={report} />

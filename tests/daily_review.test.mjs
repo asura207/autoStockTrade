@@ -354,3 +354,44 @@ test('일별 보고서와 추가 답변은 주식 전문가가 개인 투자자�
   assert.match(reply, /전체 리포트를 반복하지 마세요/);
   assert.doesNotMatch(reply, /질문형 소제목/);
 });
+
+test('부분 매도 시 홀수 매수 수수료를 청산분과 두 잔량 원장에 중복 배분하지 않는다', async t => {
+  const { openTradeAndPosition, closeTradeAndPosition } = await import('../backend/common/trade_ledger.mjs');
+  const db = setup(t);
+  const ids = openTradeAndPosition(db, {
+    botId:'bot_03_bb', tradeMode:'REAL', stockCode:'MSFT', stockName:'Microsoft',
+    orderNo:'buy', price:1000, qty:2, amount:2000, buyFee:5,
+  });
+  closeTradeAndPosition(db, {
+    ...ids, allowPartial:true, sellOrderNo:'half', sellPrice:1100, sellQty:1,
+    sellAmount:1100, feeAndTax:6, profitKrw:94, profitPct:9.4,
+  });
+  assert.equal(db.prepare('SELECT buy_fee FROM bot_positions').get().buy_fee, 2);
+  assert.equal(db.prepare("SELECT fee_and_tax FROM trades WHERE status='HOLDING'").get().fee_and_tax, 2);
+});
+
+test('일별 거래비용은 청산분만 모드별로 집계하고 비용으로 손실 전환된 건을 구분한다', t => {
+  const db = setup(t);
+  const insert = db.prepare(`INSERT INTO trades(bot_id,trade_mode,stock_code,buy_date,sell_date,buy_amount,sell_amount,fee_and_tax,profit_krw,status)
+    VALUES ('bot_03_bb',?,'MSFT','2026-12-11T16:00:00Z',?,10000,?,?,?,?)`);
+  const day = '2026-12-14T17:00:00Z';
+  insert.run('REAL', day, 10020, 50, -30, 'CLOSED');
+  insert.run('REAL', day, 10010, 50, -40, 'CLOSED');
+  insert.run('REAL', null, null, 25, null, 'HOLDING');
+  insert.run('VIRTUAL', day, 10100, 50, 50, 'CLOSED');
+  const report = buildDailyReview(db, '2026-12-15', now);
+  const us = report.rows.find(r => r.mode === 'REAL').markets.find(m => m.market === 'US');
+  assert.deepEqual([us.grossPnl, us.costs, us.pnl, us.costLosses], [30,100,-70,2]);
+  assert.equal(us.status,'watch');
+  assert.equal(report.costSummary.REAL.costs,100);
+  assert.equal(report.costSummary.VIRTUAL.pnl,50);
+  assert.equal(report.costSummary.VIRTUAL.costLosses,0);
+});
+
+test('MSFT 원장 비용과 현행 왕복 추정 비용을 분리하고 과거 순손익을 유지한다', t => {
+  const db = setup(t);
+  db.exec(`INSERT INTO trades(bot_id,trade_mode,stock_code,buy_date,sell_date,buy_amount,sell_amount,fee_and_tax,profit_krw,status)
+    VALUES ('bot_03_bb','REAL','MSFT','2026-12-11T16:00:00Z','2026-12-14T17:00:00Z',3112,3237,8,117,'CLOSED')`);
+  const { REAL } = buildDailyReview(db, '2026-12-15', now).costSummary;
+  assert.deepEqual([REAL.grossPnl, REAL.costs, REAL.estimatedCosts, REAL.pnl], [125,8,16,117]);
+});

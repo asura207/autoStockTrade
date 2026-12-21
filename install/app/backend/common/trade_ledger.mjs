@@ -239,7 +239,9 @@ export function closeTradeAndPosition(db, {
           const soldRatio = numSellQty / posQty;
           const soldBuyAmt = Math.round(Number(posSnapshot.buy_amount || 0) * soldRatio);
           const remBuyAmt = Math.max(0, Math.round(Number(posSnapshot.buy_amount || 0) - soldBuyAmt));
-          const remBuyFee = Math.max(0, Math.round(Number(posSnapshot.buy_fee || 0) * (1 - soldRatio)));
+          // 청산분에서 반올림한 수수료를 빼야 양쪽에 같은 1원이 중복되지 않는다.
+          const buyFee = Number(posSnapshot.buy_fee || 0);
+          const remBuyFee = buyFee - Math.round(buyFee * soldRatio);
           // 잔량 포지션은 OPEN 유지
           db.prepare(`
             UPDATE bot_positions
@@ -281,9 +283,9 @@ export function closeTradeAndPosition(db, {
           if (tradeId) {
             db.prepare(`
               UPDATE trades
-              SET buy_qty = ?, buy_amount = ?
+              SET buy_qty = ?, buy_amount = ?, fee_and_tax = ?
               WHERE id = ? AND status = 'HOLDING'
-            `).run(remainingQty, remBuyAmt, tradeId);
+            `).run(remainingQty, remBuyAmt, remBuyFee, tradeId);
           }
           return { partial: true, remainingQty };
         }

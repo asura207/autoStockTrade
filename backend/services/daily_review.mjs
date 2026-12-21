@@ -1,5 +1,5 @@
 import { marketDate } from '../common/quote_safety.mjs';
-import { isUsSymbol } from '../common/trade_ledger.mjs';
+import { isUsSymbol, calculateOrderBuyFee, calculateOrderSellCosts } from '../common/trade_ledger.mjs';
 import { APP_VERSION } from '../config/version.mjs';
 
 const DAY = 86400000;
@@ -9,9 +9,36 @@ const afterEntry = new Set(['시장 국면 차단', 'AI 매도 의견', '시간�
 const unresolved = new Set(['PENDING', 'TIMEOUT_UNKNOWN', 'LEDGER_SYNC_FAILED']);
 const pct = (num, den) => den ? Math.round(1000000 * num / den) / 10000 : null;
 
+function emptyCosts() {
+  return { closed: 0, pnl: 0, grossPnl: 0, costs: 0, estimatedCosts: 0, costLosses: 0, missingCosts: 0 };
+}
+
+function addClose(summary, trade) {
+  summary.closed++;
+  const net = Number(trade.profit_krw);
+  summary.pnl += net;
+  if (trade.fee_and_tax == null || trade.buy_amount == null || trade.sell_amount == null || trade.profit_krw == null) {
+    summary.missingCosts++;
+    return;
+  }
+  const gross = Number(trade.sell_amount) - Number(trade.buy_amount);
+  summary.grossPnl += gross;
+  summary.costs += Number(trade.fee_and_tax);
+  // 과거 원장과 별도로 현재 요율을 청산 건별로 적용한다.
+  summary.estimatedCosts += calculateOrderBuyFee(trade.buy_amount, trade.stock_code)
+    + calculateOrderSellCosts(trade.sell_amount, trade.stock_code).totalSellCosts;
+  if (gross > 0 && net < 0 && gross < Number(trade.fee_and_tax)) summary.costLosses++;
+}
+
+function finishCosts(summary) {
+  summary.pnl = Math.round(summary.pnl);
+  summary.grossPnl = Math.round(summary.grossPnl);
+  summary.costs = Math.round(summary.costs);
+}
+
 function emptyMarket(market) {
   return { market, evaluated: 0, signals: 0, postBlocked: 0, excluded: 0, reasons: [], conditions: [],
-    versions: [], evaluatedByVersion: {}, buys: 0, closed: 0, wins: 0, pnl: 0, attempts: 0, failedOrders: 0, pending: 0,
+    versions: [], evaluatedByVersion: {}, buys: 0, ...emptyCosts(), wins: 0, attempts: 0, failedOrders: 0, pending: 0,
     priorEvaluated: 0, priorSignals: 0, status: 'unknown', notes: [] };
 }
 
@@ -78,7 +105,7 @@ function assess(m, issues, bot, mode) {
   m.conditions.sort((a, b) => (b.failurePct ?? -1) - (a.failurePct ?? -1) || b.evaluated - a.evaluated);
   m.signalPct = pct(m.signals, m.evaluated);
   m.priorPct = pct(m.priorSignals, m.priorEvaluated);
-  m.pnl = Math.round(m.pnl);
+  finishCosts(m);
   m.status = m.evaluated || m.closed || m.buys ? 'ok' : 'unknown';
   const flag = (text, action) => {
     m.notes.push(text);
@@ -108,6 +135,8 @@ function assess(m, issues, bot, mode) {
   else if (m.signals > m.postBlocked && !m.buys && !m.attempts) {
     flag(mode === 'REAL' ? '매수 신호 이후 주문 기록 없음 · 예산·우선순위 확인' : '신호 이후 가상 매수 없음 · 후보 순위·예산 확인');
   }
+  if (m.missingCosts) flag(`비용 분석 자료 누락 ${m.missingCosts}건`);
+  else if (m.grossPnl > 0 && m.pnl < 0 && m.costs > m.grossPnl) flag('거래비용 차감 후 손실 전환');
   if (m.closed >= 3 && !m.wins && m.pnl < 0) flag(`청산 ${m.closed}건 수익 없음`);
   if (m.status === 'unknown') m.notes.push(m.excluded ? '전략 평가 전 제외' : '평가 기록 없음 · 휴장 또는 자료 미수집 가능');
   if (m.status === 'ok') m.notes.push(m.evaluated < 100 ? '이상 징후 없음 · 표본 적음' : '이상 징후 없음');
@@ -136,6 +165,7 @@ export function buildDailyReview(db, date, nowMs) {
   const key = day.replaceAll('-', '');
   const prior = isoDay(cutoff - 8 * DAY).replaceAll('-', '');
   const report = { date, day, version: APP_VERSION, generatedAt: new Date(nowMs).toISOString(), rows: [], issues: [] };
+  report.costSummary = { REAL: emptyCosts(), VIRTUAL: emptyCosts() };
   const bots = db.prepare('SELECT bot_id,name,strategy_type,is_real_selected,is_real_running,is_virtual_running FROM bots ORDER BY bot_id').all();
   const groups = new Map();
   function group(id, mode, market) {
@@ -161,7 +191,7 @@ export function buildDailyReview(db, date, nowMs) {
     return Number.isFinite(ms) && ms < cutoff && marketDate(market, ms) === key;
   }
   const entries = new Set();
-  const trades = db.prepare(`SELECT id,bot_id,trade_mode,stock_code,buy_order_no,buy_date,sell_date,profit_krw,status
+  const trades = db.prepare(`SELECT id,bot_id,trade_mode,stock_code,buy_order_no,buy_date,sell_date,buy_amount,sell_amount,fee_and_tax,profit_krw,status
     FROM trades WHERE (buy_date>=? AND buy_date<?) OR (sell_date>=? AND sell_date<?)`).all(from, until, from, until);
   for (const t of trades) {
     const market = isUsSymbol(t.stock_code) ? 'US' : 'KR';
@@ -172,11 +202,13 @@ export function buildDailyReview(db, date, nowMs) {
       m.buys++;
     }
     if (t.status === 'CLOSED' && inDay(t.sell_date, market)) {
-      m.closed++;
-      m.pnl += Number(t.profit_krw);
+      addClose(m, t);
+      const total = report.costSummary[t.trade_mode];
+      if (total) addClose(total, t);
       if (Number(t.profit_krw) > 0) m.wins++;
     }
   }
+  Object.values(report.costSummary).forEach(finishCosts);
   const orders = db.prepare(`SELECT bot_id,market,side,status,created_at FROM order_intents
     WHERE created_at>=? AND created_at<?`).all(from, until);
   for (const o of orders) {
