@@ -199,6 +199,51 @@ function BotGroup({ rows, real }) {
   </section>;
 }
 
+function ExitComparison({ report }) {
+  if (!report.exitReview) return null;
+  const eligible = report.exitReview.filter(r => r.paired);
+  const pairs = eligible.filter(r => r.alternative);
+  const won = x => number(Math.round(x)) + '원';
+  const mode = x => x === 'REAL' ? '실전' : '가상';
+  const delta = pairs.reduce((s,r) => s + r.alternative.delta, 0);
+  const time = ms => new Date(ms).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false});
+  return <section>
+    <h3>청산 후 가격과 전략 비교</h3>
+    <div className="dr-detail">
+      <strong>BOT 08 가상 · VWAP 이탈 0.5% → 0.6%</strong>
+      <p>비교 가능 {pairs.length} / {eligible.length}건
+        {pairs.length > 0 && <> · 추정 순손익 차이 {won(delta)} · 개선 {pairs.filter(r=>r.alternative.delta>0).length}건</>}</p>
+      <p className="dr-muted">동일 진입을 기준으로 다음 분부터 분봉 종가로 청산 조건을 다시 평가합니다. 30분까지 신호가 없으면 그때 평가합니다. 매수 1호가가 없으면 종가를 사용하며 매도 비용을 반영합니다. 장중 경로와 재진입은 반영하지 않습니다.</p>
+    </div>
+    <details>
+      <summary>청산별 관측 가격과 손익 ({report.exitReview.length}건)</summary>
+      <p className="dr-muted">정규장 수신 시세 기준입니다. 각 목표 시각부터 1분 이내에 관측한 첫 분봉 종가를 표시합니다. 자료가 없으면 —로 표시합니다.</p>
+      <div className="table-wrapper"><table className="custom-table">
+        <thead><tr>{['모드 / 종목','봇 / 청산 시각(KST)','청산가','5분','15분','30분','원장 순손익','0.6% 추정 순손익','차이 / 사유'].map(h=><th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{report.exitReview.map(r => <tr key={r.id}>
+          <td>{mode(r.mode)} · {r.code}</td><td>{r.bot}<br/>{time(r.sold)}</td><td>{won(r.price)}</td>
+          {r.prices.map((p,i)=><td key={i}>{p == null ? '—' : won(p)}</td>)}
+          <td>{won(r.pnl)}</td>
+          <td>{r.alternative ? won(r.alternative.pnl) : r.paired ? '비교 보류' : '—'}</td>
+          <td>{r.alternative ? <>{won(r.alternative.delta)} · {r.alternative.reason}</> : '—'}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </details>
+    <details>
+      <summary>최근 30일 매수 버전별 성과</summary>
+      <p className="dr-muted">대상일까지 시장 현지 청산일 기준입니다. 수익률은 순손익 합계 ÷ 청산분 매수 원금 합계입니다. 버전별 거래 기간과 표본이 다릅니다.</p>
+      <div className="table-wrapper"><table className="custom-table">
+        <thead><tr>{['봇','모드','시장','매수 버전','청산','승률','원금','순손익','수익률'].map(h=><th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{report.versionPerformance.map(r=><tr key={[r.bot,r.mode,r.market,r.version].join('/')}>
+          <td>{r.bot}</td><td>{mode(r.mode)}</td><td>{r.market}</td><td>{r.version}</td>
+          <td>{r.closed}건</td><td>{(100*r.wins/r.closed).toFixed(1)}%</td>
+          <td>{won(r.principal)}</td><td>{won(r.pnl)}</td><td>{r.returnPct.toFixed(2)}%</td>
+        </tr>)}</tbody>
+      </table></div>
+    </details>
+  </section>;
+}
+
 export default function DailyReviewPanel() {
   const [date, setDate] = usePageSelection('reviewDate', '', day => /^\d{4}-\d{2}-\d{2}$/.test(day));
   const [data, setData] = useState(null);
@@ -254,6 +299,7 @@ export default function DailyReviewPanel() {
           </section>)}</div>
         <p className="dr-muted">추정 비용은 청산 건별 매수·매도 금액에 현재 설정된 요율을 적용한 비교값입니다. 원장 순손익에는 다시 차감하지 않습니다. 환전 비용과 슬리피지는 별도 추정하지 않습니다.</p>
       </section>}
+      <ExitComparison report={report} />
       <AnalysisPanel key={'analysis-' + report.date} report={report} data={data}
         reload={() => setRefresh(n => n + 1)} />
       <ReviewPrompt key={report.date} report={report} />

@@ -1,4 +1,5 @@
 import { createDailyAnalysisSchedule, dailyAnalyzers } from './review_codex.mjs';
+import { recordMinutes, captureVwapExit } from './intraday_review.mjs';
 import { readDailyReview, runDailyReview } from './daily_review.mjs';
 import { entryLimits, signalBatch } from '../common/strategy_controls.mjs';
 import { virtualSessionOpen, freshQuote, selectEntryQuotes } from '../common/quote_safety.mjs';
@@ -639,6 +640,12 @@ export class SchedulerService {
 
       const candidateQuotes = rawCandidateQuotes;
       this.lastCandidateQuotes = candidateQuotes;
+      // 시세 수집 장애가 매매 처리를 중단시키지 않도록 분리한다.
+      try {
+        recordMinutes(db, candidateQuotes);
+      } catch (err) {
+        console.warn('[분봉 기록 실패]', err.message);
+      }
 
       // ===========================================================================
       // [TRACK A] 11대 퀀트 봇 상시 가상 경쟁 아레나 (Always-On | 순수 알고리즘 | LLM 미사용)
@@ -830,6 +837,13 @@ export class SchedulerService {
           } catch (err) {
             console.warn(`[가상매도 보류] ${pos.stock_code}: ${err.message}`);
             continue;
+          }
+          if (!isFastCycleMode && bot.bot_id === 'bot_08_stoch_vwap_scalp' && exitEval.reason?.startsWith('[VWAP이탈청산]')) {
+            try {
+              captureVwapExit(db, bot, pos, quote, sellTime);
+            } catch (err) {
+              console.warn('[VWAP 비교 기록 실패]', err.message);
+            }
           }
           dashboardEventBus.publish('trade_executed', { mode: 'VIRTUAL', side: 'SELL', botId: bot.bot_id, symbol: pos.stock_code });
           dashboardEventBus.publish('positions_updated', { mode: 'VIRTUAL', botId: bot.bot_id });

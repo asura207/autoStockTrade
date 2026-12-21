@@ -149,6 +149,16 @@ const BACKUP_TABLES_SPEC = [
     selectSql: 'SELECT * FROM daily_codex_reports',
   },
   {
+    table: 'intraday_minutes',
+    conflictKey: ['market','symbol','minute_ms'],
+    selectSql: 'SELECT * FROM intraday_minutes ORDER BY minute_ms DESC LIMIT 1000',
+  },
+  {
+    table: 'vwap_exit_context',
+    conflictKey: 'trade_id',
+    selectSql: 'SELECT * FROM vwap_exit_context ORDER BY observed_ms DESC LIMIT 500',
+  },
+  {
     table: 'daily_bot_reviews',
     conflictKey: 'review_date',
     selectSql: 'SELECT * FROM daily_bot_reviews',
@@ -269,6 +279,9 @@ export async function syncPgToSqliteBackup({
     // 다른 프로세스(메인 API 서버 등)가 SQLite에 잠시 락을 잡았을 때 최대 5초 대기하여 SQLITE_BUSY 완화
     sqliteDb.exec('PRAGMA busy_timeout = 5000;');
     initSqliteSchema(sqliteDb);
+    const minuteCutoff = Date.now() - 30 * 86400000;
+    sqliteDb.prepare("DELETE FROM intraday_minutes WHERE minute_ms<?").run(minuteCutoff);
+    sqliteDb.prepare("DELETE FROM vwap_exit_context WHERE observed_ms<?").run(minuteCutoff);
 
     // 각 테이블별 PG 데이터 조회 후 SQLite 컬럼 교집합 기반 안전 UPSERT
     for (const spec of BACKUP_TABLES_SPEC) {

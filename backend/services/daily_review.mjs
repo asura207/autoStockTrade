@@ -1,3 +1,4 @@
+import { reviewExit } from './intraday_review.mjs';
 import { marketDate } from '../common/quote_safety.mjs';
 import { isUsSymbol, calculateOrderBuyFee, calculateOrderSellCosts } from '../common/trade_ledger.mjs';
 import { APP_VERSION } from '../config/version.mjs';
@@ -158,6 +159,32 @@ ${evidence}
 결함별 회귀 테스트를 추가하고 npm test를 실행한 뒤 원인, 변경 파일, 검증 결과와 남은 위험을 정리해줘. `;
 }
 
+// 진입 시 저장한 알고리즘 버전별로 청산분을 비교한다. 매수 원금 합계가 수익률 분모다.
+function versionPerformance(db, cutoff, through) {
+  const start = isoDay(cutoff - 30 * DAY).replaceAll('-', '');
+  const rows = db.prepare(`SELECT bot_id,trade_mode,stock_code,algo_version,sell_date,profit_krw,buy_amount
+    FROM trades WHERE status='CLOSED' AND sell_date>=? AND sell_date<? AND profit_krw IS NOT NULL
+    AND buy_amount>0 ORDER BY bot_id,trade_mode,sell_date`)
+    .all(new Date(cutoff-31*DAY).toISOString(), new Date(cutoff).toISOString());
+  const groups = new Map();
+  for (const t of rows) {
+    const market = isUsSymbol(t.stock_code) ? 'US' : 'KR';
+    const ms = Date.parse(t.sell_date);
+    if (!Number.isFinite(ms)) continue;
+    const date = marketDate(market, ms);
+    if (date < start || date > through) continue;
+    const version = t.algo_version || '미상';
+    const key = [t.bot_id,t.trade_mode,market,version].join('/');
+    const g = groups.get(key) ?? {bot:t.bot_id,mode:t.trade_mode,market,version,closed:0,wins:0,pnl:0,principal:0};
+    g.closed++;
+    if (Number(t.profit_krw)>0) g.wins++;
+    g.pnl += Number(t.profit_krw);
+    g.principal += Number(t.buy_amount);
+    groups.set(key,g);
+  }
+  return [...groups.values()].map(g => ({...g,returnPct:pct(g.pnl,g.principal),pnl:Math.round(g.pnl)}));
+}
+
 export function buildDailyReview(db, date, nowMs) {
   // 한국 09:00은 UTC 00:00이다. 집계 키는 각 시장의 전날 현지 날짜다.
   const cutoff = Date.parse(date + 'T00:00:00Z');
@@ -165,6 +192,8 @@ export function buildDailyReview(db, date, nowMs) {
   const key = day.replaceAll('-', '');
   const prior = isoDay(cutoff - 8 * DAY).replaceAll('-', '');
   const report = { date, day, version: APP_VERSION, generatedAt: new Date(nowMs).toISOString(), rows: [], issues: [] };
+  report.versionPerformance = versionPerformance(db, cutoff, key);
+  report.exitReview = [];
   report.costSummary = { REAL: emptyCosts(), VIRTUAL: emptyCosts() };
   const bots = db.prepare('SELECT bot_id,name,strategy_type,is_real_selected,is_real_running,is_virtual_running FROM bots ORDER BY bot_id').all();
   const groups = new Map();
@@ -191,7 +220,7 @@ export function buildDailyReview(db, date, nowMs) {
     return Number.isFinite(ms) && ms < cutoff && marketDate(market, ms) === key;
   }
   const entries = new Set();
-  const trades = db.prepare(`SELECT id,bot_id,trade_mode,stock_code,buy_order_no,buy_date,sell_date,buy_amount,sell_amount,fee_and_tax,profit_krw,status
+  const trades = db.prepare(`SELECT id,bot_id,trade_mode,stock_code,buy_order_no,buy_date,sell_date,sell_price,sell_qty,sell_reason,buy_amount,sell_amount,fee_and_tax,profit_krw,status
     FROM trades WHERE (buy_date>=? AND buy_date<?) OR (sell_date>=? AND sell_date<?)`).all(from, until, from, until);
   for (const t of trades) {
     const market = isUsSymbol(t.stock_code) ? 'US' : 'KR';
@@ -203,6 +232,7 @@ export function buildDailyReview(db, date, nowMs) {
     }
     if (t.status === 'CLOSED' && inDay(t.sell_date, market)) {
       addClose(m, t);
+      if (t.sell_price > 0 && t.profit_krw != null) report.exitReview.push(reviewExit(db,t,market,cutoff));
       const total = report.costSummary[t.trade_mode];
       if (total) addClose(total, t);
       if (Number(t.profit_krw) > 0) m.wins++;

@@ -77,6 +77,19 @@ CREATE TABLE IF NOT EXISTS daily_codex_reports (
   completed_at TEXT NOT NULL,
   result_text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS intraday_minutes (
+  market TEXT NOT NULL, symbol TEXT NOT NULL, minute_ms BIGINT NOT NULL,
+  observed_ms BIGINT NOT NULL, open DOUBLE PRECISION NOT NULL,
+  high DOUBLE PRECISION NOT NULL, low DOUBLE PRECISION NOT NULL, close DOUBLE PRECISION NOT NULL,
+  cumulative_volume DOUBLE PRECISION, vwap DOUBLE PRECISION, bid DOUBLE PRECISION,
+  atr_pct DOUBLE PRECISION, stoch_k DOUBLE PRECISION, stoch_d DOUBLE PRECISION,
+  samples INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(market,symbol,minute_ms)
+);
+CREATE INDEX IF NOT EXISTS idx_intraday_minutes_time ON intraday_minutes(minute_ms);
+CREATE TABLE IF NOT EXISTS vwap_exit_context (
+  trade_id BIGINT PRIMARY KEY, observed_ms BIGINT NOT NULL, context_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS daily_bot_reviews (
   review_date TEXT PRIMARY KEY,
   generated_at TEXT NOT NULL,

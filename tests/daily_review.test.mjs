@@ -283,6 +283,7 @@ test('오전 9시 당일 저장된 점검을 자동 분석하고 재기동 시 �
 });
 
 test('자동 분석 실패 시 5분 간격 1회만 재시도한다', async t => {
+  const log = t.mock.method(console, 'log', () => {});
   const db = setup(t);
   runDailyReview(db, now);
   const { report } = readDailyReview(db);
@@ -293,6 +294,7 @@ test('자동 분석 실패 시 5분 간격 1회만 재시도한다', async t => 
     check(db,report,now + delay);
     await nextTick();
     assert.equal(calls, delay < 300000 ? 1 : 2);
+    assert.equal(log.mock.callCount(), calls);
   }
 });
 
@@ -394,4 +396,95 @@ test('MSFT 원장 비용과 현행 왕복 추정 비용을 분리하고 과거 �
     VALUES ('bot_03_bb','REAL','MSFT','2026-12-11T16:00:00Z','2026-12-14T17:00:00Z',3112,3237,8,117,'CLOSED')`);
   const { REAL } = buildDailyReview(db, '2026-12-15', now).costSummary;
   assert.deepEqual([REAL.grossPnl, REAL.costs, REAL.estimatedCosts, REAL.pnl], [125,8,16,117]);
+});
+
+test('장중 분봉은 신선한 정규장 관측치만 반영하고 중복·역순·근사 VWAP을 배제한다', async t => {
+  const { recordMinutes } = await import('../backend/services/intraday_review.mjs');
+  const db = setup(t);
+  const start = Date.parse('2026-12-14T15:30:00Z');
+  function tick(seconds,price,extra={}) {
+    const fetchedAt = start + seconds*1000;
+    recordMinutes(db,[{code:'AAPL',market:'US',current_price:price,vwap:105,volume:100+seconds,fetchedAt,...extra}],Math.max(fetchedAt,start+30000));
+  }
+  tick(0,100);
+  tick(10,112);
+  tick(20,95);
+  tick(30,108,{isVwapApproximate:true});
+  tick(30,200);
+  tick(25,300);
+  tick(61,100,{isMock:true});
+  tick(65,100,{isSyntheticCandles:true});
+  tick(120,100,{fetchedAt:start});
+  tick(6*3600,100);
+  const rows=db.prepare('SELECT * FROM intraday_minutes').all();
+  assert.equal(rows.length,1);
+  const x=rows[0];
+  assert.deepEqual([x.open,x.high,x.low,x.close,x.samples,x.vwap,x.cumulative_volume],[100,112,95,108,4,null,130]);
+});
+
+test('종료 후 5·15·30분 관측과 BOT 08 대안 청산은 원장을 바꾸지 않고 누락 구간을 건너뛰지 않는다',async t=>{
+  const { recordMinutes, captureVwapExit }=await import('../backend/services/intraday_review.mjs');
+  const db=setup(t);
+  const start=Date.parse('2026-12-14T15:30:00Z');
+  const bot={bot_id:'bot_08_stoch_vwap_scalp',strategy_type:'VWAP_STOCH_SCALP',stop_loss_pct:-1.2,take_profit_pct:2.5};
+  const id=db.prepare(`INSERT INTO trades(bot_id,trade_mode,stock_code,buy_date,sell_date,buy_price,sell_price,buy_amount,sell_amount,sell_qty,fee_and_tax,profit_krw,status,sell_reason)
+    VALUES (?,'VIRTUAL','AAPL','2026-12-14T15:00:00Z','2026-12-14T15:30:00Z',10000,9945,10000,9945,1,50,-105,'CLOSED','[VWAP이탈청산]')`).run(bot.bot_id).lastInsertRowid;
+  const q={code:'AAPL',market:'US',current_price:9945,vwap:10000};
+  captureVwapExit(db,bot,{trade_id:id,avg_buy_price:10000,highest_price:10000,stock_code:'AAPL'},q,start);
+  const tick=(i,price)=>recordMinutes(db,[{...q,current_price:price,bidPrice1:price-1,fetchedAt:start+i*60000}],start+i*60000);
+  tick(1,10000);
+  tick(3,9930);
+  tick(5,10100);
+  tick(16,10200);
+  tick(30,10300);
+  const read=()=>buildDailyReview(db,'2026-12-15',now).exitReview[0];
+  assert.deepEqual(read().prices,[10100,null,10300]);
+  assert.equal(read().alternative,null);
+  tick(2,10000);
+  const result=read();
+  assert.equal(result.alternative.price,9929);
+  assert.equal(result.alternative.pnl,-121);
+  assert.equal(result.alternative.delta,-16);
+  assert.equal(db.prepare('SELECT profit_krw FROM trades WHERE id=?').get(id).profit_krw,-105);
+});
+
+test('최근 30일 매수 버전 성과는 현지 청산일·봇·모드를 구분하고 미래와 보유분을 제외한다', t=>{
+  const db=setup(t);
+  const insert=db.prepare(`INSERT INTO trades(bot_id,trade_mode,stock_code,buy_date,sell_date,algo_version,profit_krw,buy_amount,status)
+    VALUES ('bot_03_bb',?,'AAPL','2026-11-01T15:00:00Z',?,?,?,10000,?)`);
+  for(const [date,version,pnl,mode] of [
+    ['2026-11-14','0.0.48',300],['2026-11-15','0.0.49',200],['2026-12-14','0.0.49',-100],
+    ['2026-12-14','0.0.50',50],['2026-12-14','0.0.50',20,'REAL'],['2026-12-15','0.0.51',500],
+  ]) insert.run(mode||'VIRTUAL',date+'T16:00:00Z',version,pnl,'CLOSED');
+  insert.run('VIRTUAL',null,'0.0.51',null,'HOLDING');
+  const stats=buildDailyReview(db,'2026-12-15',now).versionPerformance;
+  assert.equal(stats.length,3);
+  const v=stats.find(r=>r.version==='0.0.49');
+  assert.deepEqual([v.closed,v.wins,v.pnl,v.returnPct],[2,1,100,0.5]);
+});
+
+test('0.6% 비교는 손절을 우선하고 신호가 없으면 30분에 평가하며 장 종료 후로 이월하지 않는다',async t=>{
+  const {recordMinutes,captureVwapExit,reviewExit}=await import('../backend/services/intraday_review.mjs');
+  const db=setup(t);
+  const start=Date.parse('2026-12-14T15:30:00Z');
+  const bot={bot_id:'bot_08_stoch_vwap_scalp',strategy_type:'VWAP_STOCH_SCALP',stop_loss_pct:-1.2,take_profit_pct:2.5};
+  const trade={id:1,bot_id:bot.bot_id,trade_mode:'VIRTUAL',stock_code:'AAPL',sell_reason:'[VWAP이탈청산]',
+    sell_date:new Date(start).toISOString(),sell_amount:9945,sell_price:9945,sell_qty:1,profit_krw:-105};
+  const q={code:'AAPL',market:'US',current_price:9945,vwap:10000};
+  captureVwapExit(db,bot,{trade_id:1,avg_buy_price:10000,stock_code:'AAPL'},q,start);
+  const read=()=>reviewExit(db,trade,'US',now);
+  for(let i=1;i<=30;i++){
+    const fetchedAt=start+i*60000;
+    recordMinutes(db,[{...q,fetchedAt}],fetchedAt);
+  }
+  assert.equal(read().alternative.reason,'30분 평가');
+  assert.equal(read().alternative.delta,0);
+  recordMinutes(db,[{...q,current_price:9700,fetchedAt:start+61000}],start+61000);
+  assert.equal(read().alternative.reason,'원칙손절');
+  assert.equal(read().alternative.price,9700);
+  assert.equal(reviewExit(db,{...trade,trade_mode:'REAL'},'US',now).alternative,null);
+  const later=start+31*86400000;
+  recordMinutes(db,[{...q,fetchedAt:later}],later);
+  assert.deepEqual(read().prices,[null,null,null]);
+  assert.equal(db.prepare('SELECT count(*) n FROM vwap_exit_context').get().n,0);
 });

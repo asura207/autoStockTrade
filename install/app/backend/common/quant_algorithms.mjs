@@ -1022,8 +1022,9 @@ export function evaluatePureQuantExit(bot, pos, quote, options = { fastCycleEnab
           const reason = `[스캘핑과열청산] Stoch-RSI 과매수 K(${stochK}) < D(${stochD}) 익절 (${netProfitPct >= 0 ? '+' : ''}${netProfitPct.toFixed(2)}% net)`;
           return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
         }
-        if (vwapPrice > 0 && !quote.isVwapApproximate && curPrice < vwapPrice * 0.995) {
-          const reason = `[VWAP이탈청산] 현재가(${Math.round(curPrice).toLocaleString()}원) VWAP(${Math.round(vwapPrice).toLocaleString()}원) -0.5% 하향 이탈 청산 (${netProfitPct >= 0 ? '+' : ''}${netProfitPct.toFixed(2)}% net)`;
+        const exitPct = options.vwapExitPct ?? 0.5;
+        if (vwapPrice > 0 && !quote.isVwapApproximate && curPrice < vwapPrice * (1 - exitPct / 100)) {
+          const reason = `[VWAP이탈청산] 현재가(${Math.round(curPrice).toLocaleString()}원) VWAP(${Math.round(vwapPrice).toLocaleString()}원) -${exitPct}% 하향 이탈 청산 (${netProfitPct >= 0 ? '+' : ''}${netProfitPct.toFixed(2)}% net)`;
           return { shouldExit: true, highestPrice, trailingActive, exitReason: reason, reason };
         }
         break;
