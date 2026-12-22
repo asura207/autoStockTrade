@@ -878,9 +878,14 @@ export class SchedulerService {
       } catch (e) {}
 
       const guards = cooldownSettings ?? getGuardSettings(db);
-      const heldCodes = new Set(db.prepare(`SELECT stock_code,bot_id FROM bot_positions
-        WHERE trade_mode='VIRTUAL' AND status='OPEN'`).all()
+      const openVirtualPositions = db.prepare(`SELECT stock_code,bot_id,buy_amount FROM bot_positions
+        WHERE trade_mode='VIRTUAL' AND status='OPEN'`).all();
+      const heldCodes = new Set(openVirtualPositions
         .filter(p => guards.guard_virtual_unique || p.bot_id === bot.bot_id).map(p => p.stock_code));
+      const symbolPrincipals = new Map();
+      for (const p of openVirtualPositions) {
+        symbolPrincipals.set(p.stock_code, (symbolPrincipals.get(p.stock_code) || 0) + Number(p.buy_amount || 0));
+      }
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       const cooling = virtualCooldowns(db, bot.bot_id, nowMs, guards);
@@ -907,20 +912,47 @@ export class SchedulerService {
       });
       if (pool.length === 0) return signals.flush();
 
-      let bestStock = null;
-      let bestSignal = null;
+      const buyCandidates = [];
       // [Antigravity-Comment] 시장별 매수 가능 후보 종목의 20일선 상회 비율(시장 브레드스)을 산출해 약세장 돌파/추세 헛신호 차단 및 비중 축소에 반영
       const breadthFor = createMarketBreadthLookup(entryQuotes);
 
       for (const stock of pool) {
         const sig = signals.evaluate(stock, breadthFor(stock));
-        if (sig.shouldBuy && (!bestSignal || sig.score > bestSignal.score)) {
-          bestStock = stock;
-          bestSignal = sig;
+        if (sig.shouldBuy) {
+          buyCandidates.push({ stock, sig });
         }
       }
 
       signals.flush();
+
+      buyCandidates.sort((a, b) => b.sig.score - a.sig.score);
+
+      const virtualKrw = Number(bot.virtual_krw || 0);
+      const symbolCap = Number(guards.guard_virtual_symbol_krw || 0);
+      const calcInvestAmount = (stock, sig) => {
+        const stockMarket = stock?.market === 'US' ? 'US' : 'KR';
+        const marketMult = stockMarket === 'US' ? (usMult > 0 ? usMult : 1.0) : (krMult > 0 ? krMult : 1.0);
+        const marketBreadth = breadthFor(stock);
+        const breadthSizingMult = (marketBreadth !== null && marketBreadth < 0.35) ? 0.5 : 1.0;
+        const multiplier = marketMult * breadthSizingMult;
+        // 정통 변동성(ATR) 댐퍼 및 알고리즘 점수 가중치(15%~40%) 동적 포지션 사이징
+        const baseInvest = calculateDynamicPositionSize(bot, sig.score, stock, virtualKrw);
+        return Math.floor(Math.min(virtualKrw, baseInvest) * multiplier);
+      };
+
+      let bestStock = null;
+      let bestSignal = null;
+      let bestInvestAmount = 0;
+      for (const { stock, sig } of buyCandidates) {
+        const amt = calcInvestAmount(stock, sig);
+        if (symbolCap > 0 && (symbolPrincipals.get(stock.code) || 0) + amt > symbolCap) {
+          continue;
+        }
+        bestStock = stock;
+        bestSignal = sig;
+        bestInvestAmount = amt;
+        break;
+      }
 
       // 2.1 정밀 전략 검증 모드(fastCycle = false)에서는 무작위 진입을 비활성화하고,
       // 오직 evaluatePureQuantAlgorithm(bot, stock)의 순수 퀀트 수식 시그널로만 매매
@@ -931,19 +963,11 @@ export class SchedulerService {
           score: 75,
           reason: `[순수알고리즘] ${bot.nickname} 상시 시뮬레이션 탐색 진입`
         };
+        bestInvestAmount = calcInvestAmount(bestStock, bestSignal);
       }
 
       if (bestStock && bestSignal) {
-        const virtualKrw = Number(bot.virtual_krw || 0);
-        const stockMarket = bestStock?.market === 'US' ? 'US' : 'KR';
-        const marketMult = stockMarket === 'US' ? (usMult > 0 ? usMult : 1.0) : (krMult > 0 ? krMult : 1.0);
-        const marketBreadth = breadthFor(bestStock);
-        const breadthSizingMult = (marketBreadth !== null && marketBreadth < 0.35) ? 0.5 : 1.0;
-        const multiplier = marketMult * breadthSizingMult;
-        
-        // 정통 변동성(ATR) 댐퍼 및 알고리즘 점수 가중치(15%~40%) 동적 포지션 사이징
-        const baseInvest = calculateDynamicPositionSize(bot, bestSignal.score, bestStock, virtualKrw);
-        const investAmount = Math.floor(Math.min(virtualKrw, baseInvest) * multiplier);
+        const investAmount = bestInvestAmount;
 
         // [Antigravity-Comment] 미국 정규장 개장 직후 10분(09:30~09:39 ET) 시가 갭/스프레드 노이즈 방어: 신규 매수만 유예 (매도는 정상 허용)
         if (investAmount >= 10000) {

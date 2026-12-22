@@ -175,14 +175,27 @@ test('가상 자동매수 경합과 종목 합산 한도는 원장 기록 전에
   assert.equal(db.prepare("SELECT SUM(buy_amount) n FROM bot_positions WHERE stock_code='005380' AND trade_mode='VIRTUAL' AND status='OPEN'").get().n,100000);
 });
 
-test('보유 원금 비중은 모드별로 분리하고 동일 종목의 여러 봇을 합산한다',async()=>{
+test('보유 원금 비중은 모드별로 분리하고 ALL 모드와 동일 종목의 여러 봇을 합산한다',async()=>{
   const {summarizeExposure}=await import('../frontend/src/utils/exposure.mjs');
   const row={trade_mode:'VIRTUAL',stock_code:'AAPL',bot_id:'a',buy_amount:'100'};
-  const result=summarizeExposure([row,{...row,bot_id:'b'},{...row,stock_code:'TSLA'},
-    {...row,trade_mode:'REAL'},{...row,status:'CLOSED'}],'VIRTUAL');
+  const list=[row,{...row,bot_id:'b'},{...row,stock_code:'TSLA'},
+    {...row,trade_mode:'REAL'},{...row,status:'CLOSED'}];
+  const result=summarizeExposure(list,'VIRTUAL');
   assert.equal(result.total,300);
   assert.equal(result.rows[0].amount,200);
   assert.equal(result.rows[0].owners.size,2);
   assert.equal(result.rows[0].code,'AAPL');
   assert.equal(result.duplicates,1);
+  const allResult=summarizeExposure(list,'ALL');
+  assert.equal(allResult.total,400);
+  assert.equal(allResult.rows[0].amount,300);
+});
+
+test('getGuardSettings는 소수 저장된 종목 한도를 정수로 보정해 후속 저장 실패를 막는다', async () => {
+  const { getGuardSettings, saveGuardSettings } = await import('../backend/common/pre_trade_guard.mjs');
+  db.prepare(`INSERT INTO system_settings(key,value,updated_at) VALUES ('guard_virtual_symbol_krw','12345.6',?)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(new Date().toISOString());
+  assert.equal(getGuardSettings(db).guard_virtual_symbol_krw, 12346);
+  const saved = saveGuardSettings({ guard_virtual_unique: true }, db);
+  assert.equal(saved.guard_virtual_symbol_krw, 12346);
 });

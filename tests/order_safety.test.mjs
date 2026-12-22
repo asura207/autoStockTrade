@@ -207,3 +207,52 @@ test('가상 전용 모드에서 실전 봇은 주문 없이 대기 상태를 �
   assert.equal(res.skippedByAccountMode,true);
   assert.match(bot.real_status_msg,/실전 주문이 보류/);
 });
+
+test('실계좌 대사는 로컬 동기화 완료·브로커 미보유 LEDGER_SYNC_FAILED 잠금을 해소하고 미등록 보유분은 유지한다', async () => {
+  const { createOrderIntent, updateOrderIntentStatus, hasActiveOrderIntent } = await import('../backend/common/risk_guard.mjs');
+  const { reconcileLocalWithBroker } = await import('../backend/common/pre_trade_guard.mjs');
+  const { openTradeAndPosition } = await import('../backend/common/trade_ledger.mjs');
+  db.exec("DELETE FROM order_intents; DELETE FROM bot_positions; DELETE FROM trades; DELETE FROM symbol_cooldowns;");
+  const oldIso = '2026-12-14T00:00:00.000Z';
+  const nowIso = '2026-12-14T01:00:00.000Z';
+
+  // 1) 이미 로컬 포지션이 동기화된 종목(AAPL) -> 대사 시 해소되어야 함
+  openTradeAndPosition(db, {
+    botId: 'bot_01', tradeMode: 'REAL', stockCode: 'AAPL', stockName: 'Apple',
+    orderNo: 'TOSS_SYNC_AAPL', price: 10000, qty: 1, amount: 10000, buyDate: oldIso,
+  });
+  const aaplIntent = createOrderIntent(db, {
+    botId: 'bot_01', market: 'US', symbol: 'AAPL', side: 'BUY', qty: 1, amountKrw: 10000, nowIso: oldIso,
+  });
+  updateOrderIntentStatus(db, aaplIntent.clientOrderId, { status: 'LEDGER_SYNC_FAILED', nowIso: oldIso });
+
+  // 2) 브로커에도 없고 2분 이상 경과한 종목(MSFT) -> 대사 시 해소되어야 함
+  const msftIntent = createOrderIntent(db, {
+    botId: 'bot_01', market: 'US', symbol: 'MSFT', side: 'BUY', qty: 1, amountKrw: 10000, nowIso: oldIso,
+  });
+  updateOrderIntentStatus(db, msftIntent.clientOrderId, { status: 'LEDGER_SYNC_FAILED', nowIso: oldIso });
+
+  // 3) 브로커에는 보유 중이나 로컬 미등록인 종목(NVDA) -> 원장 복원 전까지 차단 유지
+  const nvdaIntent = createOrderIntent(db, {
+    botId: 'bot_01', market: 'US', symbol: 'NVDA', side: 'BUY', qty: 1, amountKrw: 10000, nowIso: oldIso,
+  });
+  updateOrderIntentStatus(db, nvdaIntent.clientOrderId, { status: 'LEDGER_SYNC_FAILED', nowIso: oldIso });
+
+  const result = await reconcileLocalWithBroker({
+    db,
+    nowIso,
+    tossBal: {
+      isMock: false,
+      holdingsVerified: true,
+      holdings: [
+        { stockCode: 'AAPL', stockName: 'Apple', qty: 1, avgBuyPrice: 10000 },
+        { stockCode: 'NVDA', stockName: 'NVIDIA', qty: 1, avgBuyPrice: 10000 },
+      ],
+    },
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(hasActiveOrderIntent(db, { botId: 'bot_02', symbol: 'AAPL', side: 'BUY' }), null);
+  assert.equal(hasActiveOrderIntent(db, { botId: 'bot_02', symbol: 'MSFT', side: 'BUY' }), null);
+  assert.ok(hasActiveOrderIntent(db, { botId: 'bot_02', symbol: 'NVDA', side: 'BUY' }));
+});

@@ -488,3 +488,27 @@ test('0.6% 비교는 손절을 우선하고 신호가 없으면 30분에 평가�
   assert.deepEqual(read().prices,[null,null,null]);
   assert.equal(db.prepare('SELECT count(*) n FROM vwap_exit_context').get().n,0);
 });
+
+test('청산 시각이 분 말미(:58)여도 연속 분봉의 5·15·30분 가격과 30분 대안 평가가 누락되지 않는다', async t => {
+  const { recordMinutes, captureVwapExit, reviewExit } = await import('../backend/services/intraday_review.mjs');
+  const db = setup(t);
+  const baseMin = Date.parse('2026-12-14T15:30:00Z');
+  const soldMs = baseMin + 58000; // 15:30:58Z
+  const bot = { bot_id: 'bot_08_stoch_vwap_scalp', strategy_type: 'VWAP_STOCH_SCALP', stop_loss_pct: -1.2, take_profit_pct: 2.5 };
+  const trade = {
+    id: 2, bot_id: bot.bot_id, trade_mode: 'VIRTUAL', stock_code: 'AAPL', sell_reason: '[VWAP이탈청산]',
+    sell_date: new Date(soldMs).toISOString(), sell_amount: 9945, sell_price: 9945, sell_qty: 1, profit_krw: -105,
+  };
+  const q = { code: 'AAPL', market: 'US', current_price: 9945, vwap: 10000 };
+  captureVwapExit(db, bot, { trade_id: 2, avg_buy_price: 10000, stock_code: 'AAPL' }, q, soldMs);
+  for (let i = 1; i <= 31; i++) {
+    // 1~30분은 :55초(sold의 :58초보다 이름), 31분은 :59초(sold+31분보다 1초 늦음) 관측 시뮬레이션
+    const secOffset = i === 31 ? 59000 : 55000;
+    const fetchedAt = baseMin + i * 60000 + secOffset;
+    recordMinutes(db, [{ ...q, current_price: 10000 + i, bidPrice1: 10000 + i, fetchedAt }], fetchedAt);
+  }
+  const reviewed = reviewExit(db, trade, 'US', now);
+  assert.deepEqual(reviewed.prices, [10006, 10016, 10031]);
+  assert.equal(reviewed.alternative.reason, '30분 평가');
+  assert.equal(reviewed.alternative.price, 10031);
+});

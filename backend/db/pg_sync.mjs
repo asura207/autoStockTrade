@@ -151,12 +151,12 @@ const BACKUP_TABLES_SPEC = [
   {
     table: 'intraday_minutes',
     conflictKey: ['market','symbol','minute_ms'],
-    selectSql: 'SELECT * FROM intraday_minutes ORDER BY minute_ms DESC LIMIT 1000',
+    selectSql: 'SELECT * FROM intraday_minutes ORDER BY minute_ms DESC LIMIT 50000',
   },
   {
     table: 'vwap_exit_context',
     conflictKey: 'trade_id',
-    selectSql: 'SELECT * FROM vwap_exit_context ORDER BY observed_ms DESC LIMIT 500',
+    selectSql: 'SELECT * FROM vwap_exit_context ORDER BY observed_ms DESC LIMIT 2000',
   },
   {
     table: 'daily_bot_reviews',

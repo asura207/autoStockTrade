@@ -83,12 +83,15 @@ function alternativeExit(t,market,bars,context) {
 
 export function reviewExit(db,t,market,cutoff) {
   const sold = Date.parse(t.sell_date);
+  const soldMin = Math.floor(sold/MIN)*MIN;
+  const maxBarMin = Math.ceil((sold + 30*MIN)/MIN)*MIN;
   const bars = db.prepare(`SELECT * FROM intraday_minutes WHERE market=? AND symbol=?
-    AND minute_ms>=? AND minute_ms<? AND observed_ms>? AND observed_ms<? ORDER BY minute_ms`)
-    .all(market,t.stock_code,Math.floor(sold/MIN)*MIN,sold+31*MIN,sold,Math.min(cutoff,sold+31*MIN));
+    AND minute_ms>=? AND minute_ms<=? AND observed_ms>? AND observed_ms<? ORDER BY minute_ms`)
+    .all(market,t.stock_code,soldMin,maxBarMin,sold,cutoff);
   const prices = [5,15,30].map(n => {
     const target = sold + n*MIN;
-    return bars.find(b => b.observed_ms >= target && b.observed_ms < target+MIN)?.close ?? null;
+    const maxMin = Math.ceil(target/MIN)*MIN;
+    return bars.find(b => Number(b.observed_ms) >= target && Number(b.minute_ms) <= maxMin)?.close ?? null;
   });
   const paired = t.trade_mode==='VIRTUAL' && t.bot_id==='bot_08_stoch_vwap_scalp' && t.sell_reason?.startsWith('[VWAP이탈청산]');
   const row = paired && db.prepare('SELECT context_json FROM vwap_exit_context WHERE trade_id=?').get(t.id);

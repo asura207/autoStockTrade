@@ -3,7 +3,7 @@ export function summarizeExposure(positions, mode) {
   const groups = new Map();
   let total = 0;
   for (const p of positions) {
-    if (p.trade_mode !== mode || (p.status && p.status !== 'OPEN')) continue;
+    if ((mode && mode !== 'ALL' && p.trade_mode !== mode) || (p.status && p.status !== 'OPEN')) continue;
     const code = p.stock_code;
     const amount = Number(p.buy_amount ?? p.avg_buy_price * p.qty);
     if (!code || !Number.isFinite(amount) || amount <= 0) continue;

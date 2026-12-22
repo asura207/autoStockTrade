@@ -69,6 +69,8 @@ const ALLOWED_SYSTEM_SETTING_KEYS = new Set([
   'guard_normal_exit_cooldown_min',
   'guard_max_consecutive_errors',
   'guard_auto_reset_next_day',
+  'guard_virtual_unique',
+  'guard_virtual_symbol_krw',
   'guard_us_extended_limit_timeout_sec',
   'guard_us_extended_hours_enabled',
   'guard_us_day_market_enabled',
@@ -263,6 +265,8 @@ export class SettingsController {
       // guard_* 키는 saveGuardSettings와 동일한 범위 검증을 강제 (가드 우회 차단)
       const guardPatch = {};
       const GUARD_CORE_KEYS = new Set([
+        'guard_virtual_unique',
+        'guard_virtual_symbol_krw',
         'guard_max_single_order_krw',
         'guard_max_daily_real_orders',
         'guard_daily_loss_limit_pct',
@@ -273,6 +277,7 @@ export class SettingsController {
         'guard_auto_reset_next_day',
       ]);
       const GUARD_BOOL_KEYS = new Set([
+        'guard_virtual_unique',
         'guard_stoploss_ban_same_day',
         'guard_auto_reset_next_day',
         'guard_us_extended_hours_enabled',
@@ -293,6 +298,9 @@ export class SettingsController {
           const num = Number(v);
           if (!Number.isFinite(num)) {
             return sendError(res, 400, `가드 설정(${k})은 유한한 숫자여야 합니다.`);
+          }
+          if (k === 'guard_virtual_symbol_krw' && (!Number.isSafeInteger(num) || num < 0)) {
+            return sendError(res, 400, 'guard_virtual_symbol_krw는 0 이상의 정수여야 합니다.');
           }
           if (k === 'guard_max_single_order_krw' && (num < 10000 || num > 1000000000)) {
             return sendError(res, 400, 'guard_max_single_order_krw 범위(10,000~1,000,000,000)를 벗어났습니다.');

@@ -220,6 +220,14 @@ export function syncRealHoldingsWithDbImpl(db, activeRealBots, tossBal, nowIso, 
             db.prepare("UPDATE trades SET bot_id = COALESCE(?, bot_id), buy_price = ?, buy_qty = ?, buy_amount = ? WHERE id = ? AND status = 'HOLDING'")
               .run(primary.bot_id || null, resolvedAvgPrice, qty, buyAmt, primary.trade_id);
           }
+          // 로컬 포지션이 이미 실계좌와 동기화되었으므로 잔류 LEDGER_SYNC_FAILED 매수 인텐트 잠금을 해소
+          db.prepare(`
+            UPDATE order_intents
+            SET status = 'CONFIRMED',
+                error_msg = COALESCE(error_msg, '실계좌 잔고 동기화로 원장 일치 확인'),
+                updated_at = ?
+            WHERE symbol = ? AND side = 'BUY' AND status = 'LEDGER_SYNC_FAILED'
+          `).run(nowIso, holding.stockCode);
         });
         continue;
       }
@@ -233,7 +241,8 @@ export function syncRealHoldingsWithDbImpl(db, activeRealBots, tossBal, nowIso, 
         const intentCutoffIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
         const candidates = db.prepare(`
           SELECT * FROM order_intents
-          WHERE symbol = ? AND side = 'BUY' AND status IN ('CONFIRMED', 'LEDGER_SYNC_FAILED') AND (created_at >= ? OR updated_at >= ?)
+          WHERE symbol = ? AND side = 'BUY'
+            AND (status = 'LEDGER_SYNC_FAILED' OR (status = 'CONFIRMED' AND (created_at >= ? OR updated_at >= ?)))
           ORDER BY id DESC LIMIT 5
         `).all(holding.stockCode, intentCutoffIso, intentCutoffIso);
         for (const it of candidates) {

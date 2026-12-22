@@ -281,7 +281,7 @@ export function getGuardSettings(db = getDb()) {
   // [Antigravity-Comment] DB 수동 조작 등으로 비정상적인 최소치가 들어와도 방화벽이 무력화되지 않도록 하한 클램핑 적용
   return {
     guard_virtual_unique: readSystemSetting(db, 'guard_virtual_unique', 'true') !== 'false',
-    guard_virtual_symbol_krw: Math.max(0, safeFinite(readSystemSetting(db, 'guard_virtual_symbol_krw', '0'), 0)),
+    guard_virtual_symbol_krw: Math.max(0, Math.round(safeFinite(readSystemSetting(db, 'guard_virtual_symbol_krw', '0'), 0))),
     guard_max_single_order_krw: Math.max(10000, Math.round(maxSingle)),
     guard_max_daily_real_orders: Math.max(1, Math.round(maxDaily)),
     guard_daily_loss_limit_pct: lossLimitNum === 0 ? -3.0 : -Math.abs(lossLimitNum),
@@ -1942,6 +1942,43 @@ export async function reconcileLocalWithBroker({
     }
   } catch (_) {}
 
+  // 실계좌 보유·로컬 원장이 모두 대사된 시점에 잔류 LEDGER_SYNC_FAILED 매수 인텐트 영구 차단 해소
+  // (단, 브로커에 보유 중이나 로컬 미등록 상태는 원장 복원이 필요하므로 차단을 유지)
+  const clearedLedgerSyncIntents = [];
+  try {
+    const failedBuyIntents = db.prepare(`
+      SELECT client_order_id, bot_id, symbol, created_at, updated_at
+      FROM order_intents
+      WHERE side = 'BUY' AND status = 'LEDGER_SYNC_FAILED'
+    `).all();
+    for (const it of failedBuyIntents) {
+      const sym = String(it.symbol || '').trim();
+      const inLocal = localMap.has(sym);
+      const inBroker = brokerHoldingMap.has(sym);
+      const refMs = Date.parse(it.updated_at || it.created_at || '');
+      const agedEnough = !Number.isFinite(refMs) || (nowMs - refMs) >= 120000;
+      if (inLocal || (!inBroker && agedEnough)) {
+        updateOrderIntentStatus(db, it.client_order_id, {
+          status: 'CONFIRMED',
+          errorMsg: inLocal
+            ? '실계좌 대사: 로컬 포지션 동기화 확인으로 원장 미동기화 잠금 해소'
+            : '실계좌 대사: 브로커 미보유 확인으로 원장 미동기화 잠금 해소',
+          nowIso,
+        });
+        clearedLedgerSyncIntents.push({ clientOrderId: it.client_order_id, symbol: sym });
+        logRiskGuardEvent(db, {
+          eventType: 'RECONCILE_CLEARED',
+          botId: it.bot_id,
+          stockCode: sym,
+          ruleCode: 'LEDGER_SYNC_FAILED_CLEARED',
+          reason: `[${sym}] 실계좌 대사 후 잔류 LEDGER_SYNC_FAILED 매수 잠금 해제`,
+          payload: { clientOrderId: it.client_order_id, inLocal, inBroker },
+          nowIso,
+        });
+      }
+    }
+  } catch (_) {}
+
   if (mismatches.length > 0 && typeof onReconciled === 'function') {
     try {
       await onReconciled(db, balance, mismatches);
@@ -1955,6 +1992,7 @@ export async function reconcileLocalWithBroker({
     localOpenCount: localOpen.length,
     mismatches,
     clearedReconcileLocks,
+    clearedLedgerSyncIntents,
     message: mismatches.length > 0
       ? `실계좌 원장 대사 완료: 불일치 ${mismatches.length}건 탐지 및 동기화`
       : `실계좌 원장 대사 완료: 불일치 0건 (보유 ${brokerHoldingMap.size}종목 일치)`,
