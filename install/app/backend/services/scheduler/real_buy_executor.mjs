@@ -183,11 +183,14 @@ export async function executeDefaultPriorityRealBuy({
     return false;
   }
 
+  const krRealTradingRow = db?.prepare?.("SELECT value FROM system_settings WHERE key = 'kr_real_trading_enabled'")?.get();
+  const krRealTradingDisabled = krRealTradingRow && String(krRealTradingRow.value).toLowerCase() === 'false';
+
   for (const priority of priorityList) {
     if (realExecuted) break;
 
     if (priority === 'KR_UNIT') {
-      if (krHalt || krHeldCount >= MAX_KR_SLOTS) continue;
+      if (krRealTradingDisabled || krHalt || krHeldCount >= MAX_KR_SLOTS) continue;
       const candidate = entryCandidates.find((c) => c.market === 'KR' && !reservedSymbolsInCycle.has(c.stock.code));
       if (!candidate) continue;
 

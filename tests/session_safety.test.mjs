@@ -239,3 +239,82 @@ test('TossClient.getApiHealth는 403 IP차단·점검·API오류를 배지 상�
   assert.equal(health.code, 'ok');
   assert.equal(health.badgeText, '실시간연동');
 });
+
+test('resolveWeeklyBotCountByBalance 및 rotateWeeklyTopBotsByFamily는 예수금 구간별 봇 수를 자동 선택한다', async () => {
+  const { BotService, resolveWeeklyBotCountByBalance } = await import('../backend/services/bot_service.mjs');
+  assert.equal(resolveWeeklyBotCountByBalance(0), 1);
+  assert.equal(resolveWeeklyBotCountByBalance(96825), 1);
+  assert.equal(resolveWeeklyBotCountByBalance(199999), 1);
+  assert.equal(resolveWeeklyBotCountByBalance(200000), 2);
+  assert.equal(resolveWeeklyBotCountByBalance(1499999), 2);
+  assert.equal(resolveWeeklyBotCountByBalance(1500000), 3);
+  assert.equal(resolveWeeklyBotCountByBalance(5000000), 3);
+
+  // 1) 9.7만원 실계좌 -> 1개 봇 선출 (비중 100%)
+  const res1 = await BotService.rotateWeeklyTopBotsByFamily([], {
+    db,
+    skipTossSync: true,
+    tossBal: { isMock: false, availableCash: 8, availableUsd: 72.29, usdRate: 1339.3, totalAssetAmount: 96825 },
+  });
+  assert.equal(res1.targetBotCount, 1);
+  assert.equal(res1.winners.length, 1);
+  assert.equal(res1.winners[0].ratio, 100);
+
+  // 2) 50만원 실계좌 -> 2개 봇 선출 (비중 합계 100%)
+  const res2 = await BotService.rotateWeeklyTopBotsByFamily([], {
+    db,
+    skipTossSync: true,
+    tossBal: { isMock: false, availableCash: 500000, availableUsd: 0, usdRate: 1350, totalAssetAmount: 500000 },
+  });
+  assert.equal(res2.targetBotCount, 2);
+  assert.equal(res2.winners.length, 2);
+  assert.equal(Number(res2.winners.reduce((s, w) => s + w.ratio, 0).toFixed(1)), 100);
+
+  // 3) 200만원 실계좌 -> 3개 봇 선출 (비중 합계 100%)
+  const res3 = await BotService.rotateWeeklyTopBotsByFamily([], {
+    db,
+    skipTossSync: true,
+    tossBal: { isMock: false, availableCash: 2000000, availableUsd: 0, usdRate: 1350, totalAssetAmount: 2000000 },
+  });
+  assert.equal(res3.targetBotCount, 3);
+  assert.equal(res3.winners.length, 3);
+  assert.equal(Number(res3.winners.reduce((s, w) => s + w.ratio, 0).toFixed(1)), 100);
+});
+
+test('kr_real_trading_enabled=false이면 실전 자동매수가 KR_UNIT을 건너뛰고 미국장만 대상으로 유지한다', async () => {
+  const { executeDefaultPriorityRealBuy } = await import('../backend/services/scheduler/real_buy_executor.mjs');
+  const nowIso = new Date().toISOString();
+  db.prepare(`INSERT INTO system_settings (key, value, updated_at) VALUES ('kr_real_trading_enabled', 'false', ?)
+    ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`).run(nowIso);
+  const bot = db.prepare("SELECT * FROM bots WHERE bot_id = 'bot_03_bb_rsi_reversion'").get();
+  const executed = await executeDefaultPriorityRealBuy({
+    db,
+    realBot: bot,
+    entryCandidates: [{
+      market: 'KR',
+      stock: { code: '005930', name: '삼성전자', current_price: 70000, isMock: false, isSyntheticCandles: false },
+      quantSig: { action: 'BUY', score: 95, reason: 'KR 테스트' },
+      gate: { regime: 'NORMAL', regimeMultiplier: 1.0, reason: 'OK' },
+    }],
+    priorityList: ['KR_UNIT'],
+    remainingCap: 200000,
+    krHalt: false,
+    krMult: 1.0,
+    krHeldCount: 0,
+    MAX_KR_SLOTS: 2,
+    usHalt: false,
+    usMult: 1.0,
+    usHeldCount: 0,
+    MAX_US_SLOTS: 2,
+    tossBal: { isMock: false, availableCash: 200000, krwCashVerified: true, availableUsd: 0, usdCashVerified: true },
+    marketStatus: { kr: { phase: 'REGULAR' } },
+    usMarket: { phase: 'CLOSED' },
+    defaultUsdRate: 1350,
+    minFractionalKrw: 1000,
+    pendingBotSellMsgs: new Map(),
+    reservedSymbolsInCycle: new Set(),
+    nowIso,
+  });
+  assert.equal(executed, false);
+  db.prepare("DELETE FROM system_settings WHERE key = 'kr_real_trading_enabled'").run();
+});

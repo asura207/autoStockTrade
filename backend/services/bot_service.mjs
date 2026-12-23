@@ -31,6 +31,22 @@ const STRATEGY_FAMILIES = ['BREAKOUT', 'TREND', 'REVERSION'];
 
 /**
  * [Antigravity-Comment]
+ * 실계좌 통합 예수금(원화 + 달러 환산 또는 총 평가자산) 기준으로 매주 월요일 실전 배정할 봇 개수를 산출합니다.
+ * - 20만원 미만: 1개 (미국 소수점 집중)
+ * - 20만원 이상 ~ 150만원 미만: 2개 (장세 보완 분산)
+ * - 150만원 이상: 3개 (추세·돌파·회귀 3전략 풀 분산)
+ * @param {number} balanceKrw - 기준 자산(원)
+ * @returns {1|2|3} 권장 실전 봇 수
+ */
+export function resolveWeeklyBotCountByBalance(balanceKrw) {
+  const amount = Math.max(0, Number(balanceKrw) || 0);
+  if (amount < 200000) return 1;
+  if (amount < 1500000) return 2;
+  return 3;
+}
+
+/**
+ * [Antigravity-Comment]
  * Date 객체를 KST(`Asia/Seoul`) 기준 `'YYYY-MM-DD'` 문자열로 포맷팅합니다.
  * @param {Date} [date=new Date()] 변환할 시각
  * @returns {string} `'YYYY-MM-DD'` 형식의 KST 날짜
@@ -1518,6 +1534,27 @@ export class BotService {
       } catch (_) {}
     }
 
+    // 0. 실계좌 예수금(또는 총예산) 기준 이번 주 선출 봇 개수 자동 산출 (20만 미만: 1개, 20만~150만 미만: 2개, 150만 이상: 3개)
+    const isLiveBrokerBalPre = isLiveVerifiedCashBalance(resolvedTossBal);
+    let balanceBasisKrw = 0;
+    if (isLiveBrokerBalPre) {
+      const availKrw = Number(resolvedTossBal.availableCash || 0);
+      const availUsd = Number(resolvedTossBal.availableUsd || 0);
+      const usdRate = Number(resolvedTossBal.usdRate || 1345);
+      const availUsdKrw = resolvedTossBal.availableUsd !== undefined && resolvedTossBal.availableUsd !== null
+        ? Math.floor(availUsd * usdRate)
+        : Number(resolvedTossBal.availableUsdKrw || 0);
+      const liveCashSum = Math.max(0, availKrw + availUsdKrw);
+      const totalAssetAmt = Number(resolvedTossBal.totalAssetAmount || 0);
+      balanceBasisKrw = totalAssetAmt > 0 ? Math.max(totalAssetAmt, liveCashSum) : liveCashSum;
+    } else {
+      const preBudgetRow = db.prepare("SELECT value FROM system_settings WHERE key = 'real_total_budget'").get();
+      balanceBasisKrw = preBudgetRow ? Number(preBudgetRow.value) : 10000000;
+    }
+    const targetBotCount = Number.isFinite(Number(opts.targetBotCount))
+      ? Math.max(1, Math.min(STRATEGY_FAMILIES.length, Math.round(Number(opts.targetBotCount))))
+      : resolveWeeklyBotCountByBalance(balanceBasisKrw);
+
     // 1. 11대 봇 7일 시가 평가 성과 산출 및 전략군별 1위 선출
     const evaluatedBots = this.getAllBotsWithArenaMetrics(quotes, db);
     const qualified = trigger === 'AUTO_MONDAY_0830' ? qualifiedBots(db, nowDate.getTime()) : null;
@@ -1537,20 +1574,31 @@ export class BotService {
       }
     }
 
-    // 일부 전략군만 통과했을 때 남은 봇으로 예산이 집중되는 것을 방지한다.
-    if (qualified && winners.length < STRATEGY_FAMILIES.length) {
+    // 목표 봇 수(targetBotCount)만큼 적격 전략군 후보를 확보하지 못한 경우 기존 실전 배정을 유지한다.
+    if (qualified && winners.length < targetBotCount) {
       db.prepare(`INSERT INTO system_settings (key,value,updated_at) VALUES ('last_weekly_rotation_date',?,?)
         ON CONFLICT (key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).run(rotatedDateKst, nowIso);
       return { success: true, skippedNoQualifiedWinner: true, reason: 'INSUFFICIENT_CURRENT_VERSION_RESULTS',
-        selectedBots: [], date: rotatedDateKst, message: '현 버전에서 세 전략군 모두 적격 후보를 확보하지 못해 기존 실전 배정 유지' };
+        targetBotCount, balanceBasisKrw,
+        selectedBots: [], date: rotatedDateKst, message: `현 버전에서 목표 봇 수(${targetBotCount}개)만큼 적격 전략군 후보를 확보하지 못해 기존 실전 배정 유지` };
     }
     if (winners.length === 0) {
       throw new Error('전략군별 주간 1위 후보 봇이 존재하지 않습니다.');
     }
 
+    // 전략군별 1위 후보 중 종합 성과 상위 targetBotCount개 선출
+    const rankedWinners = [...winners].sort((a, b) => (
+      (qualified ? qualified.get(b.bot_id) - qualified.get(a.bot_id) : 0) ||
+      Number(b.weekly_composite_score || 0) - Number(a.weekly_composite_score || 0) ||
+      Number(b.weekly_return_pct || 0) - Number(a.weekly_return_pct || 0) ||
+      Number(b.virtual_return_pct || 0) - Number(a.virtual_return_pct || 0) ||
+      String(a.bot_id).localeCompare(String(b.bot_id))
+    ));
+    const selectedWinners = rankedWinners.slice(0, targetBotCount);
+
     // 주간 로테이션 하한: 전원 주간수익률 음수이거나 (자동 로테이션 시) 전원 거래 0건·수익률<=0이면 선출 없음(현금 보유)
-    const allNegative = winners.every((b) => Number(b.weekly_return_pct || 0) < 0);
-    const allZeroTrades = opts.trigger === 'AUTO_MONDAY_0830' && winners.every(
+    const allNegative = selectedWinners.every((b) => Number(b.weekly_return_pct || 0) < 0);
+    const allZeroTrades = opts.trigger === 'AUTO_MONDAY_0830' && selectedWinners.every(
       (b) => (Number(b.weekly_trade_count || 0) + Number(b.virtual_open_count || 0)) === 0 && Number(b.weekly_return_pct || 0) <= 0
     );
     if (allNegative || allZeroTrades) {
@@ -1566,6 +1614,8 @@ export class BotService {
         success: true,
         skippedNoQualifiedWinner: true,
         reason: allNegative ? 'ALL_WINNERS_NEGATIVE_RETURN' : 'ALL_WINNERS_ZERO_TRADES',
+        targetBotCount,
+        balanceBasisKrw,
         date: rotatedDateKst,
         selectedBots: [],
         message: '전략군별 1위 봇 전원 성과 하한 미달로 이번 주 실전 선출 없음(현금 관망) 처리되었습니다.',
@@ -1573,7 +1623,7 @@ export class BotService {
     }
 
     // 2. 성과 기반 가중치 산정 (Floor 필터: 주간 수익률 <= -1.0% 또는 표본 부족 시 15.0 축소, 우수 >= +2.0%: 40.0, 기본: 33.3) -> 정확히 100.0% 정규화
-    const weighted = winners.map((bot) => {
+    const weighted = selectedWinners.map((bot) => {
       const wRet = Number(bot.weekly_return_pct || 0);
       const wTrades = Number(bot.weekly_trade_count || 0) + Number(bot.virtual_open_count || 0);
       let rawWeight = 33.3;
@@ -1709,6 +1759,8 @@ export class BotService {
         rotatedDateKst,
         trigger,
         inheritedRunning: targetRunningFlag === 1,
+        targetBotCount,
+        balanceBasisKrw,
         totalBudget: distributableBudget,
         deselectedLockedBudget,
         stickinessCount: stickinessBots.length,

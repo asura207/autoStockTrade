@@ -57,6 +57,7 @@ const ALLOWED_SYSTEM_SETTING_KEYS = new Set([
   'daily_loss_limit_pct',
   'virtual_fast_cycle_mode',
   'weekly_auto_rotation_enabled',
+  'kr_real_trading_enabled',
   'telegram_bot_token',
   'telegram_chat_id',
   'discord_webhook_url',

@@ -670,6 +670,7 @@ export class SchedulerService {
               .join('\n');
             NotificationService.broadcast(
               `<b>🏆 [autoStockTrader] 매주 월요일 08:30 전략군별 주간 1위 자동 로테이션 완료</b>\n` +
+              `• 기준 자산: ${Number(rotRes.balanceBasisKrw || rotRes.totalBudget || 0).toLocaleString()}원 → 자동 선출 봇 수: <b>${rotRes.targetBotCount || (rotRes.winners || []).length}개</b>\n` +
               `${summaryLines}\n` +
               `🛡️ 탈락 봇 미청산 포지션: ${rotRes.stickinessCount || 0}건 끝까지 책임 청산 감시`
             ).catch(() => {});

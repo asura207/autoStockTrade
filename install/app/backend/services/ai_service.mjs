@@ -925,6 +925,10 @@ export class AiService {
                   });
                 }
               } else {
+                const krRealTradingRow = db.prepare("SELECT value FROM system_settings WHERE key = 'kr_real_trading_enabled'").get();
+                if (krRealTradingRow && String(krRealTradingRow.value).toLowerCase() === 'false') {
+                  throw new Error('미국장 전용 실전 운용 설정(kr_real_trading_enabled=false)으로 국내 주식은 분석만 수행하며 실전 매수는 보류됩니다.');
+                }
                 const krMarket = kiwoomClient.getMarketStatus?.();
                 const krPhase = krMarket?.kr?.phase || krMarket?.phase;
                 if (krPhase && krPhase !== 'REGULAR') {

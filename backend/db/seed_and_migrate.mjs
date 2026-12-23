@@ -20,6 +20,7 @@ const WEEKLY_ROTATION_DEFAULT_SETTINGS = [
  * 미국 23시간 거래(데이·프리·정규·애프터마켓) 및 한·미 시장별 포지션 슬롯 분리 기본 설정 목록입니다.
  */
 const US_23H_DEFAULT_SETTINGS = [
+  { key: 'kr_real_trading_enabled', value: process.env.AUTOSTOCK_TEST_MODE === '1' ? 'true' : 'false' }, // 국내 실전 신규 매수 허용 여부 ('false': 국내는 분석만 수행, 실전은 미국장 전용)
   { key: 'us_23h_trading_enabled', value: 'true' },
   { key: 'us_allow_ats_only_buy', value: 'false' },         // 10:00~11:00 KST (20:00~21:00 ET) 대체거래소 단독 구간 신규 매수 여부
   { key: 'us_extended_max_spread_pct', value: '0.45' },     // 데이/프리/애프터마켓 최대 허용 호가 스프레드(%)
