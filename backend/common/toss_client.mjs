@@ -51,6 +51,71 @@ export class TossClient {
     this.priceCache = new Map(); // 단기(1.5초) 시세 캐시
     /** @type {Map<string, string>} 종목 코드별 한글/영문 종목명 보조 캐시 */
     this.stockInfoCache = new Map();
+    /** @type {{ code: string, httpStatus: number, message: string, endpoint: string, timestamp: number } | null} 최근 계좌·주문 API 장애 상태 */
+    this._lastApiError = null;
+    /** @type {number} 마지막 계좌·주문 API 정상 응답 시각 (ms) */
+    this._lastApiSuccessAt = 0;
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 토스 API 응답 오류 본문을 분석해 헬스 배지 표기용 장애 상태를 기록합니다.
+   * @param {number} httpStatus - HTTP 응답 상태 코드
+   * @param {string} [errBody=''] - 응답 본문 문자열
+   * @param {string} [endpoint=''] - 호출된 API 경로
+   */
+  recordApiHttpError(httpStatus, errBody = '', endpoint = '') {
+    const bodyStr = String(errBody || '');
+    const lower = bodyStr.toLowerCase();
+    const now = Date.now();
+    if (lower.includes('ip-not-allowed') || bodyStr.includes('허용되지 않은 IP')) {
+      this._lastApiError = {
+        code: 'ip-not-allowed',
+        httpStatus,
+        message: '토스증권 허용 IP 차단 (403 ip-not-allowed) — 허용 IP 설정을 확인하세요',
+        endpoint,
+        timestamp: now,
+      };
+      return;
+    }
+    if (lower.includes('"maintenance"') || lower.includes('maintenance')) {
+      this._lastApiError = {
+        code: 'maintenance',
+        httpStatus,
+        message: '토스증권 API 정기점검 중입니다.',
+        endpoint,
+        timestamp: now,
+      };
+      return;
+    }
+    if (httpStatus === 401 || httpStatus === 403) {
+      this._lastApiError = {
+        code: 'auth-error',
+        httpStatus,
+        message: `토스증권 API 인증/권한 오류 (HTTP ${httpStatus})`,
+        endpoint,
+        timestamp: now,
+      };
+      return;
+    }
+    if (httpStatus >= 500) {
+      this._lastApiError = {
+        code: 'api-error',
+        httpStatus,
+        message: `토스증권 API 서버 오류 (HTTP ${httpStatus})`,
+        endpoint,
+        timestamp: now,
+      };
+    }
+  }
+
+  /**
+   * [Antigravity-Comment]
+   * 계좌·주문 API 정상 응답 시 기록된 장애 상태를 해제합니다.
+   */
+  clearApiError() {
+    this._lastApiError = null;
+    this._lastApiSuccessAt = Date.now();
   }
 
   /**
@@ -314,6 +379,15 @@ export class TossClient {
         continue;
       }
 
+      if (resp.status === 403) {
+        const clonedBody = typeof resp.clone === 'function' ? await resp.clone().text().catch(() => '') : '';
+        this.recordApiHttpError(403, clonedBody, urlPath);
+      } else if (resp.ok && (needAccountSeq || String(urlPath).includes('/api/v1/accounts'))) {
+        if (this._lastApiError && (this._lastApiError.code === 'ip-not-allowed' || this._lastApiError.code === 'auth-error')) {
+          this.clearApiError();
+        }
+      }
+
       return resp;
     }
   }
@@ -337,6 +411,7 @@ export class TossClient {
       const resp = await this.fetchWithAuth('/api/v1/accounts', { method: 'GET' }, false);
       if (!resp.ok) {
         const errText = await resp.text().catch(() => '');
+        this.recordApiHttpError(resp.status, errText, '/api/v1/accounts');
         throw new Error(`토스 계좌 목록 조회 실패 (HTTP ${resp.status}): ${errText}`);
       }
       const data = await resp.json();
@@ -457,8 +532,8 @@ export class TossClient {
 
   /**
    * [Antigravity-Comment]
-   * 4. 토스증권 API 설정 및 OAuth 토큰 인증 상태를 대시보드 상태 배지 형식으로 반환합니다.
-   * @returns {Promise<{status: 'green'|'yellow', label: string, hasKeys: boolean}>}
+   * 4. 토스증권 API 설정, OAuth 토큰 인증 및 최근 계좌·주문 API 장애 상태를 대시보드 상태 배지 형식으로 반환합니다.
+   * @returns {Promise<{status: 'green'|'yellow'|'red', code: string, badgeText: string, label: string, hasKeys: boolean, lastErrorAt?: number}>}
    */
   // 4. 토스증권 API 통신 및 인증 상태 확인
   async getApiHealth() {
@@ -466,16 +541,96 @@ export class TossClient {
     if (!config.api_key || !config.account_no) {
       return {
         status: 'yellow',
+        code: 'unconfigured',
+        badgeText: '가상대기',
         label: '토스증권 API 미설정 (가상 매매 체결 엔진 가동)',
         hasKeys: false,
       };
     }
 
     const token = await this.getAuthToken();
-    if (token) {
-      return { status: 'green', label: '토스증권 Open API 정상 연동 완료 (미국 실시간 시세 지원)', hasKeys: true };
+    if (!token) {
+      return {
+        status: 'yellow',
+        code: 'no-token',
+        badgeText: '인증대기',
+        label: '토스증권 통신 대기 중',
+        hasKeys: true,
+      };
     }
-    return { status: 'yellow', label: '토스증권 통신 대기 중', hasKeys: true };
+
+    const now = Date.now();
+    const err = this._lastApiError;
+    const isFreshError = Boolean(err && (now - err.timestamp) <= 10 * 60 * 1000 && err.timestamp >= this._lastApiSuccessAt);
+    if (isFreshError) {
+      if (err.code === 'ip-not-allowed') {
+        return {
+          status: 'red',
+          code: 'ip-not-allowed',
+          badgeText: 'IP차단',
+          label: err.message,
+          hasKeys: true,
+          lastErrorAt: err.timestamp,
+        };
+      }
+      if (err.code === 'maintenance') {
+        return {
+          status: 'yellow',
+          code: 'maintenance',
+          badgeText: '점검중',
+          label: err.message,
+          hasKeys: true,
+          lastErrorAt: err.timestamp,
+        };
+      }
+      if (err.code === 'auth-error') {
+        return {
+          status: 'red',
+          code: 'auth-error',
+          badgeText: '인증오류',
+          label: err.message,
+          hasKeys: true,
+          lastErrorAt: err.timestamp,
+        };
+      }
+      return {
+        status: 'red',
+        code: err.code || 'api-error',
+        badgeText: 'API오류',
+        label: err.message || '토스증권 계좌/주문 API 오류',
+        hasKeys: true,
+        lastErrorAt: err.timestamp,
+      };
+    }
+
+    if (this._partialBalanceCache?.isPartialError && (now - (this._partialBalanceCacheTime || 0)) <= 2 * 60 * 1000) {
+      if (this._partialBalanceCache.isMaintenance) {
+        return {
+          status: 'yellow',
+          code: 'maintenance',
+          badgeText: '점검중',
+          label: '토스증권 API 정기점검 중',
+          hasKeys: true,
+          lastErrorAt: this._partialBalanceCacheTime,
+        };
+      }
+      return {
+        status: 'red',
+        code: 'partial-error',
+        badgeText: 'API오류',
+        label: '토스증권 계좌 잔고/보유종목 조회 실패 (부분 장애)',
+        hasKeys: true,
+        lastErrorAt: this._partialBalanceCacheTime,
+      };
+    }
+
+    return {
+      status: 'green',
+      code: 'ok',
+      badgeText: '실시간연동',
+      label: '토스증권 Open API 정상 연동 완료 (미국 실시간 시세 지원)',
+      hasKeys: true,
+    };
   }
 
   /**
@@ -949,6 +1104,7 @@ export class TossClient {
               availableCash = parseInt(bpData.result?.cashBuyingPower || '0', 10);
             } else {
               const errBody = await bpResp.text();
+              this.recordApiHttpError(bpResp.status, errBody, '/api/v1/buying-power?currency=KRW');
               if (String(errBody).includes('"maintenance"')) {
                 isMaintenance = true;
               }
@@ -963,6 +1119,9 @@ export class TossClient {
             if (bpUsdResp.ok) {
               const bpUsdData = await bpUsdResp.json();
               availableUsd = parseFloat(bpUsdData.result?.cashBuyingPower || '0');
+            } else {
+              const usdErrBody = await bpUsdResp.text().catch(() => '');
+              this.recordApiHttpError(bpUsdResp.status, usdErrBody, '/api/v1/buying-power?currency=USD');
             }
           } catch (e) {
             if (!this._lastKrwBpWarnTime || Date.now() - this._lastKrwBpWarnTime >= 60000) {
@@ -1020,7 +1179,9 @@ export class TossClient {
                 };
               });
             } else {
-              console.warn('[Toss] holdings 조회 실패:', holdResp.status, await holdResp.text());
+              const holdErrBody = await holdResp.text();
+              this.recordApiHttpError(holdResp.status, holdErrBody, '/api/v1/holdings');
+              console.warn('[Toss] holdings 조회 실패:', holdResp.status, holdErrBody);
             }
           } catch (e) {
             console.warn('[Toss] holdings 호출 오류:', e.message);
@@ -1118,8 +1279,9 @@ export class TossClient {
             isMaintenance,
             daytimeExchange,
           };
-          // [Antigravity-Comment] 모든 하위 조회(KRW/USD 예수금, 보유종목)가 검증된 경우에만 정상 5초 캐시 갱신
+          // [Antigravity-Comment] 모든 하위 조회(KRW/USD 예수금, 보유종목)가 검증된 경우에만 정상 5초 캐시 갱신 및 장애 상태 해제
           if (cashVerified && holdingsVerified) {
+            this.clearApiError();
             this._balanceCache = resObj;
             this._balanceCacheTime = Date.now();
             this._partialBalanceCache = null;

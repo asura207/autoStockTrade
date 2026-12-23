@@ -199,3 +199,43 @@ test('getGuardSettings는 소수 저장된 종목 한도를 정수로 보정해 
   const saved = saveGuardSettings({ guard_virtual_unique: true }, db);
   assert.equal(saved.guard_virtual_symbol_krw, 12346);
 });
+
+test('TossClient.getApiHealth는 403 IP차단·점검·API오류를 배지 상태에 반영하고 정상 응답 시 복구한다', async () => {
+  const { TossClient } = await import('../backend/common/toss_client.mjs');
+  const client = new TossClient(process.cwd());
+  client.loadConfig = () => ({ api_key: 'k', api_secret: 's', account_no: '1234', base_url: 'https://openapi.tossinvest.com' });
+  client.getAuthToken = async () => 'valid-cached-token';
+
+  // 초기 정상 상태
+  let health = await client.getApiHealth();
+  assert.equal(health.status, 'green');
+  assert.equal(health.badgeText, '실시간연동');
+
+  // 403 ip-not-allowed 발생 시 빨간색 IP차단
+  client.recordApiHttpError(403, '{"error":{"code":"ip-not-allowed","message":"허용되지 않은 IP 주소입니다."}}', '/api/v1/buying-power');
+  health = await client.getApiHealth();
+  assert.equal(health.status, 'red');
+  assert.equal(health.code, 'ip-not-allowed');
+  assert.equal(health.badgeText, 'IP차단');
+
+  // 정기점검 발생 시 노란색 점검중
+  client.recordApiHttpError(500, '{"error":{"code":"maintenance"}}', '/api/v1/buying-power');
+  health = await client.getApiHealth();
+  assert.equal(health.status, 'yellow');
+  assert.equal(health.code, 'maintenance');
+  assert.equal(health.badgeText, '점검중');
+
+  // 일반 403 권한 오류 시 빨간색 인증오류
+  client.recordApiHttpError(403, '{"error":{"code":"forbidden"}}', '/api/v1/orders');
+  health = await client.getApiHealth();
+  assert.equal(health.status, 'red');
+  assert.equal(health.code, 'auth-error');
+  assert.equal(health.badgeText, '인증오류');
+
+  // 정상 응답으로 복구 시 다시 녹색 실시간연동
+  client.clearApiError();
+  health = await client.getApiHealth();
+  assert.equal(health.status, 'green');
+  assert.equal(health.code, 'ok');
+  assert.equal(health.badgeText, '실시간연동');
+});

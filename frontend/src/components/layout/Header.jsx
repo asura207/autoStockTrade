@@ -152,11 +152,21 @@ export default function Header({
             ● {healthData?.kiwoomHealth?.status === 'green' ? '정상연결' : healthData?.kiwoomHealth?.status === 'yellow' ? '가상대기' : '미연결'}
           </span>
         </div>
-        {/* [Antigravity-Comment] 토스증권(미국 시세 및 실전 매매) 연결 상태 */}
+        {/* [Antigravity-Comment] 토스증권(미국 시세 및 실전 매매) 연결 상태: green(실시간연동) / yellow(가상대기·점검중) / red(IP차단·인증오류·API오류) */}
         <div className="status-row">
           <span className="status-label">토스 시세/매매(US)</span>
-          <span className={`status-pill ${healthData?.tossHealth?.status || 'gray'}`}>
-            ● {healthData?.tossHealth?.status === 'green' ? '실시간연동' : healthData?.tossHealth?.status === 'yellow' ? '가상대기' : '미연결'}
+          <span
+            className={`status-pill ${healthData?.tossHealth?.status || 'gray'}`}
+            title={healthData?.tossHealth?.label || ''}
+          >
+            ● {healthData?.tossHealth?.badgeText
+              || (healthData?.tossHealth?.status === 'green'
+                ? '실시간연동'
+                : healthData?.tossHealth?.status === 'red'
+                ? 'API오류'
+                : healthData?.tossHealth?.status === 'yellow'
+                ? '가상대기'
+                : '미연결')}
           </span>
         </div>
         {/* [Antigravity-Comment] 로컬/원격 맥북 Ollama AI 상태: 비활성 시 Gemini 백업, 도달 가능 시 연결됨, 미도달 시 오프라인(백업) */}
